@@ -125,10 +125,10 @@ fuyukiverse-heartland-rts/
 
 ## 4. Layer 1 — Grand Strategy World Simulation
 
-### 4.1 High-Definition Vector SVG World Map & 1935 Province Generation
+### 4.1 High-Definition Variable-Density Voronoi SVG World Map & 1935 Borders
 - **Projection & Zero Modern Borders**: `d3-geo` `geoNaturalEarth1` fitted to `3200×1640`, excluding Antarctica (`ISO numeric 010`). `topojson-client`'s `merge()` fuses all modern country polygons into pure continental/island coastlines (`LANDMASS_SVG_PATH`), eliminating **100% of modern country borderlines**.
-- **Dynamic 1935 National Borders**: Starting ownership of all **1,238 land provinces** is aligned with the canonical `1935 (2024).png` FuyukiVerse State Map (including German Mittelafrika/East Prussia/Sumatra, Greater Hungary, British Cyrenaica/Aden/PNG, unified Iraq/Syria/Jordan, Japanese Manchuria/Korea/Sakhalin/Taiwan, and Dutch East Indies). National borders are drawn dynamically in SVG strictly along shared edges between differently-owned provinces.
-- **Zero-Aliasing Vector Zoom**: `StrategicMapRenderer.ts` renders directly to a native `<svg>` with `shape-rendering="geometricPrecision"`, `vector-effect="non-scaling-stroke"`, and live `viewBox` camera panning/zooming up to **12x zoom** — guaranteeing zero raster pixelation or aliasing on any screen, paired with O(1) spatial hash picking in `worldMap.ts`.
+- **Variable-Density Organic Voronoi Provinces (1,787+)**: `scripts/generateProvinces.mjs` uses `d3-delaunay` Voronoi tessellation with strategic density weighting (`11px` spacing in the European Heartland = **259 dense provinces**, `12.5px` in East Asia, `15.5–16px` in India/SE Asia/Eastern USA vs `60–72px` in Siberia = **65 massive frontier provinces**, Sahara, Northern Canada, and Outback). Because Voronoi partitions 100% of the map plane, clipping to `#fv-earth-50m-clip` guarantees **100% solid coastline & island coloring with ZERO beige gaps** (Scotland, Brittany, Sicily, Sardinia, Corsica, Jutland, Taiwan, Japan, Sumatra, Java, NZ).
+- **Dynamic 1935 Borders & Cartographic Overlays**: Shared Voronoi polygon edges dynamically draw exact 1935 national borders aligned with `1935 (2024).png`. `StrategicMapRenderer.ts` renders directly to a native `<svg>` with `shape-rendering="geometricPrecision"`, `vector-effect="non-scaling-stroke"`, uppercase territory nation labels, animated marching arrows, pulsing frontline battle rings, desktop hover tooltips, and smooth inertial `viewBox` zooming up to **16x zoom** with zero aliasing.
 
 ### 4.2 All 54 Playable Nations & 5 Power Blocs
 Every nation from the Entity Stats sheet is playable and grouped into 5 canonical blocs plus `NON_ALIGNED`:

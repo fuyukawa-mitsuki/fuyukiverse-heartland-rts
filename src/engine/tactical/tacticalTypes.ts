@@ -227,6 +227,15 @@ export interface TacticalUnit {
   attackMoveTarget: Point2D | null;
   selected: boolean;
   facing: number; // radians
+  // AAA Tactical Depth fields
+  suppression: number; // 0..100 (>=50 slows move 45% & fire rate 30%)
+  xp: number;
+  vetRank: 0 | 1 | 2 | 3; // +10% HP & DMG per rank
+  inCover: boolean; // +30% damage reduction on forest / ruins tiles
+  kills: number;
+  controlGroup: 1 | 2 | 3 | 4 | null;
+  recoilTimer: number;
+  moveBobPhase: number;
 }
 
 export interface ProductionItem {
@@ -248,6 +257,8 @@ export interface TacticalBuilding {
   queue: ProductionItem[];
   rallyPoint: Point2D;
   selected: boolean;
+  /** 0..1 — starting structures begin at 1, newly constructed field buildings build over ~5s */
+  buildProgress: number;
 }
 
 export interface VictoryPoint {
@@ -261,6 +272,8 @@ export interface VictoryPoint {
 export interface Projectile {
   id: string;
   team: TacticalTeam;
+  sourceUnitId?: string;
+  weaponKind: UnitKind | 'bunker';
   fromX: number;
   fromY: number;
   x: number;
@@ -270,8 +283,10 @@ export interface Projectile {
   speed: number;
   damage: number;
   splashRadius: number;
+  suppressionAmount: number;
   bonusVs?: 'light' | 'heavy' | 'building';
   color: number;
+  isArcing?: boolean;
 }
 
 export interface ParticleEffect {
@@ -283,6 +298,55 @@ export interface ParticleEffect {
   life: number;
   maxLife: number;
   color: number;
+}
+
+export interface MuzzleFlash {
+  id: string;
+  x: number;
+  y: number;
+  angle: number;
+  life: number;
+  maxLife: number;
+  size: number;
+}
+
+export interface ScorchDecal {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  alpha: number;
+}
+
+export interface FloatingCallout {
+  id: string;
+  x: number;
+  y: number;
+  text: string;
+  color: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface BattleMetrics {
+  playerUnitsLost: number;
+  enemyUnitsLost: number;
+  playerBuildingsLost: number;
+  enemyBuildingsLost: number;
+  damageDealt: number;
+  mvpUnit: { kind: UnitKind; kills: number; vetRank: number } | null;
+}
+
+export interface TacticalTickEvents {
+  firedSfx: boolean;
+  explosionSfx: boolean;
+  firedKinds: (UnitKind | 'bunker')[];
+  lightExplosions: number;
+  heavyExplosions: number;
+  unitReady: boolean;
+  buildComplete: boolean;
+  vetUp: boolean;
+  combatIntensity: number;
 }
 
 export interface TacticalBattleConfig {
@@ -324,6 +388,11 @@ export interface TacticalState {
   victoryPoints: VictoryPoint[];
   projectiles: Projectile[];
   particles: ParticleEffect[];
+  muzzleFlashes: MuzzleFlash[];
+  scorchDecals: ScorchDecal[];
+  floatingCallouts: FloatingCallout[];
+  cameraShake: number;
+  metrics: BattleMetrics;
   buildPlacementKind: BuildingKind | null;
   abilityTargeting: boolean;
   winner: TacticalTeam | null;

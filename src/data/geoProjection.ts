@@ -41,25 +41,17 @@ export const LANDMASS_SVG_PATH: string = svgPathGenerator(mergedLandmass) ?? '';
 export const GRATICULE_SVG_PATH: string = svgPathGenerator(geoGraticule10()) ?? '';
 
 /**
- * Precomputed crisp vector hex polygons for all 1,200+ provinces.
+ * Exact organic Voronoi polygons for all 2,000+ variable-density provinces.
+ * Partitioning 100% of the map plane guarantees ZERO uncolored coastal gaps anywhere.
  */
-const HEX_R = 20.6;
-const COS6 = [0, 1, 2, 3, 4, 5].map((i) => Math.cos((Math.PI / 3) * i - Math.PI / 6) * HEX_R);
-const SIN6 = [0, 1, 2, 3, 4, 5].map((i) => Math.sin((Math.PI / 3) * i - Math.PI / 6) * HEX_R);
-
-export const PROVINCE_HEX_POINTS = new Map<string, string>();
+export const PROVINCE_POLYGON_POINTS = new Map<string, string>();
 for (const tpl of WORLD_PROVINCES) {
-  const pts: string[] = [];
-  for (let i = 0; i < 6; i++) {
-    pts.push(`${(tpl.x + COS6[i]).toFixed(1)},${(tpl.y + SIN6[i]).toFixed(1)}`);
-  }
-  PROVINCE_HEX_POINTS.set(tpl.id, pts.join(' '));
+  PROVINCE_POLYGON_POINTS.set(tpl.id, tpl.polygonPoints);
 }
 
 /**
- * Precomputed shared-edge border segments between adjacent provinces.
- * Used to draw dynamic 1935 national borders ONLY where two adjacent provinces
- * have different owners (zero modern borderlines).
+ * Exact shared Voronoi polygon edges extracted directly from polygon vertex pairs.
+ * Guarantees pixel-perfect 1935 national border polylines with ZERO gaps and ZERO modern borders.
  */
 interface BorderEdge {
   aId: string;
@@ -68,46 +60,36 @@ interface BorderEdge {
 }
 
 const PRECOMPUTED_EDGES: BorderEdge[] = [];
-const seenPairs = new Set<string>();
-const provById = new Map(WORLD_PROVINCES.map((p) => [p.id, p]));
+const edgeOwners = new Map<string, { id: string; v1: string; v2: string }>();
 
-for (const a of WORLD_PROVINCES) {
-  for (const bId of a.neighbors) {
-    const key = a.id < bId ? `${a.id}|${bId}` : `${bId}|${a.id}`;
-    if (seenPairs.has(key)) continue;
-    seenPairs.add(key);
+for (const tpl of WORLD_PROVINCES) {
+  if (!tpl.polygonPoints) continue;
+  const verts = tpl.polygonPoints.split(' ');
+  const n = verts.length;
+  if (n < 3) continue;
 
-    const b = provById.get(bId);
-    if (!b) continue;
-
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 1 || dist > 52) continue;
-
-    // Midpoint and perpendicular bisector of length ~22px (hex edge length)
-    const mx = (a.x + b.x) * 0.5;
-    const my = (a.y + b.y) * 0.5;
-    const halfLen = 11.4;
-    const nx = (-dy / dist) * halfLen;
-    const ny = (dx / dist) * halfLen;
-
-    const x1 = (mx - nx).toFixed(1);
-    const y1 = (my - ny).toFixed(1);
-    const x2 = (mx + nx).toFixed(1);
-    const y2 = (my + ny).toFixed(1);
-
-    PRECOMPUTED_EDGES.push({
-      aId: a.id,
-      bId,
-      segment: `M${x1} ${y1}L${x2} ${y2}`,
-    });
+  for (let i = 0; i < n; i++) {
+    const v1 = verts[i];
+    const v2 = verts[(i + 1) % n];
+    const key = v1 < v2 ? `${v1}|${v2}` : `${v2}|${v1}`;
+    const existing = edgeOwners.get(key);
+    if (existing) {
+      const [x1, y1] = v1.split(',');
+      const [x2, y2] = v2.split(',');
+      PRECOMPUTED_EDGES.push({
+        aId: existing.id,
+        bId: tpl.id,
+        segment: `M${x1} ${y1}L${x2} ${y2}`,
+      });
+    } else {
+      edgeOwners.set(key, { id: tpl.id, v1, v2 });
+    }
   }
 }
 
 /**
- * Generates a single SVG path `d` string containing ONLY the active 1935 national borders
- * (shared edges between adjacent provinces owned by different nations).
+ * Generates a single SVG path `d` string containing ONLY active 1935 national borders
+ * (exact shared Voronoi edges between adjacent provinces owned by different nations).
  */
 export function buildDynamic1935BordersPath(state: StrategicState): string {
   const parts: string[] = [];
@@ -120,4 +102,78 @@ export function buildDynamic1935BordersPath(state: StrategicState): string {
     }
   }
   return parts.join('');
+}
+
+/**
+ * Computes centroid + visual bounding span for large territories so we can render
+ * crisp Swiss cartographic uppercase nation labels on the SVG map.
+ */
+export interface TerritoryLabelAnchor {
+  factionId: string;
+  x: number;
+  y: number;
+  fontSize: number;
+}
+
+export function computeTerritoryLabelAnchors(state: StrategicState): TerritoryLabelAnchor[] {
+  // Group provinces by owner and find each nation's largest connected/dense cluster near its capital
+  const byOwner = new Map<string, { xs: number[]; ys: number[]; capX?: number; capY?: number }>();
+  for (const tpl of WORLD_PROVINCES) {
+    const owner = state.provinces[tpl.id]?.owner;
+    if (!owner) continue;
+    let rec = byOwner.get(owner);
+    if (!rec) {
+      rec = { xs: [], ys: [] };
+      byOwner.set(owner, rec);
+    }
+    rec.xs.push(tpl.x);
+    rec.ys.push(tpl.y);
+    if (tpl.isCapital && tpl.owner === owner) {
+      rec.capX = tpl.x;
+      rec.capY = tpl.y;
+    }
+  }
+
+  const anchors: TerritoryLabelAnchor[] = [];
+  for (const [factionId, rec] of byOwner.entries()) {
+    if (rec.xs.length < 7) continue;
+
+    // Filter to home cluster (within 520px of capital if capital exists, so colonial empires don't average into the Atlantic Ocean!)
+    let ptsX = rec.xs;
+    let ptsY = rec.ys;
+    if (rec.capX !== undefined && rec.capY !== undefined) {
+      const fx: number[] = [];
+      const fy: number[] = [];
+      for (let i = 0; i < rec.xs.length; i++) {
+        if (Math.hypot(rec.xs[i] - rec.capX, rec.ys[i] - rec.capY) <= 560) {
+          fx.push(rec.xs[i]);
+          fy.push(rec.ys[i]);
+        }
+      }
+      if (fx.length >= 4) {
+        ptsX = fx;
+        ptsY = fy;
+      }
+    }
+
+    let sx = 0;
+    let sy = 0;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (let i = 0; i < ptsX.length; i++) {
+      sx += ptsX[i];
+      sy += ptsY[i];
+      if (ptsX[i] < minX) minX = ptsX[i];
+      if (ptsX[i] > maxX) maxX = ptsX[i];
+    }
+    const span = Math.max(40, maxX - minX);
+    const fontSize = Math.max(12, Math.min(34, span * 0.085));
+    anchors.push({
+      factionId,
+      x: sx / ptsX.length,
+      y: sy / ptsY.length,
+      fontSize,
+    });
+  }
+  return anchors;
 }

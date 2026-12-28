@@ -11,6 +11,8 @@ import {
   Users,
   Plus,
   Minus,
+  Settings,
+  Square,
 } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
 import { UI_STRINGS, tText } from '../data/i18n';
@@ -23,11 +25,14 @@ import {
   UnitKind,
 } from '../engine/tactical/tacticalTypes';
 import {
+  assignControlGroup,
   createInitialTacticalState,
+  issueStopOrder,
   orderUnitsAttackTarget,
   orderUnitsMove,
   placeBuilding,
   queueUnitProduction,
+  selectControlGroup,
   summarizeSurvivingForce,
   tickTactical,
   triggerPlayerGeneralAbility,
@@ -35,6 +40,7 @@ import {
 import { applyBattleOutcomeToStrategic } from '../engine/strategic/strategicEngine';
 import { IsometricBattleRenderer } from '../renderers/IsometricBattleRenderer';
 import { audioService } from '../services/audioService';
+import { AfterActionModal } from './AfterActionModal';
 
 const BUILDABLE_KINDS: BuildingKind[] = [
   'supply_depot',
@@ -55,6 +61,9 @@ export const TacticalView: React.FC = () => {
     toggleLang,
     muted,
     setMuted,
+    quality,
+    setSettingsOpen,
+    startSkirmishBattle,
     exitTacticalToStrategic,
   } = useGameStore();
 
@@ -63,8 +72,13 @@ export const TacticalView: React.FC = () => {
   const mobileMinimapRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<IsometricBattleRenderer | null>(null);
   const stateRef = useRef<TacticalState | null>(null);
+  const lastGroupTapRef = useRef<{ group: number; at: number }>({ group: 0, at: 0 });
+  const fanfarePlayedRef = useRef(false);
+
   const [touchMode, setTouchModeState] = useState<TouchMode>('select');
+  const [attackMoveArmed, setAttackMoveArmed] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileDockTab>('cmd');
+  const [showRetreatReport, setShowRetreatReport] = useState(false);
   const [, setTick] = useState(0);
 
   const setTouchMode = (m: TouchMode) => {
@@ -73,10 +87,17 @@ export const TacticalView: React.FC = () => {
     audioService.playClick();
   };
 
+  // Sync live Graphics Quality changes from SettingsDrawer into PixiJS renderer
+  useEffect(() => {
+    rendererRef.current?.setQuality(quality);
+  }, [quality]);
+
   useEffect(() => {
     const el = mountRef.current;
     if (!el || !activeTacticalConfig) return;
 
+    fanfarePlayedRef.current = false;
+    setShowRetreatReport(false);
     const initial = createInitialTacticalState(activeTacticalConfig);
     stateRef.current = initial;
 
@@ -92,6 +113,7 @@ export const TacticalView: React.FC = () => {
       onRightClickGround: (gx, gy) => {
         const st = stateRef.current;
         if (!st) return;
+        setAttackMoveArmed(false);
         const selUnits = st.units.filter((u) => u.selected && u.team === 'player');
         if (selUnits.length > 0) {
           orderUnitsMove(
@@ -113,6 +135,7 @@ export const TacticalView: React.FC = () => {
       onRightClickEnemy: (entityId) => {
         const st = stateRef.current;
         if (!st) return;
+        setAttackMoveArmed(false);
         const selUnits = st.units.filter((u) => u.selected && u.team === 'player');
         if (selUnits.length > 0) {
           orderUnitsAttackTarget(
@@ -135,16 +158,80 @@ export const TacticalView: React.FC = () => {
         const st = stateRef.current;
         if (!st) return;
         if (triggerPlayerGeneralAbility(st, gx, gy)) {
-          audioService.playExplosion();
+          audioService.playExplosion(true);
           setTick((t) => t + 1);
         }
       },
     });
     rendererRef.current = renderer;
 
-    renderer.init(el, initial).then(() => {
+    renderer.init(el, initial, useGameStore.getState().quality).then(() => {
       renderer.render(initial);
     });
+
+    // AAA Command Hotkeys: Ctrl+1..4, 1..4 (double-tap focus), A, S, H, Space, Esc
+    const onKeyDown = (e: KeyboardEvent) => {
+      const st = stateRef.current;
+      if (!st || st.winner) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      const key = e.key.toLowerCase();
+      if (key >= '1' && key <= '4') {
+        const grp = Number(key) as 1 | 2 | 3 | 4;
+        if (e.ctrlKey || e.metaKey) {
+          e.preventDefault();
+          if (assignControlGroup(st, grp) > 0) {
+            audioService.playOrder();
+            setTick((t) => t + 1);
+          }
+        } else {
+          const res = selectControlGroup(st, grp);
+          if (res.count > 0) {
+            audioService.playClick();
+            const now = Date.now();
+            if (lastGroupTapRef.current.group === grp && now - lastGroupTapRef.current.at < 360 && res.centroid) {
+              renderer.centerOnGrid(res.centroid.x, res.centroid.y);
+            }
+            lastGroupTapRef.current = { group: grp, at: now };
+            setTick((t) => t + 1);
+          }
+        }
+        return;
+      }
+
+      if (key === 'a' && !e.ctrlKey && !e.metaKey) {
+        const hasUnits = st.units.some((u) => u.selected && u.team === 'player');
+        if (hasUnits) {
+          setAttackMoveArmed((prev) => {
+            const next = !prev;
+            renderer.setAttackMoveArmed(next);
+            return next;
+          });
+          audioService.playClick();
+        }
+      } else if (key === 's' && !e.ctrlKey && !e.metaKey) {
+        const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
+        if (selIds.length > 0) {
+          issueStopOrder(st, selIds);
+          audioService.playClick();
+        }
+      } else if (key === 'h') {
+        renderer.centerOnGrid(7, 31);
+        audioService.playClick();
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        st.paused = !st.paused;
+        audioService.playClick();
+        setTick((t) => t + 1);
+      } else if (key === 'escape') {
+        st.buildPlacementKind = null;
+        st.abilityTargeting = false;
+        setAttackMoveArmed(false);
+        renderer.setAttackMoveArmed(false);
+        setTick((t) => t + 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
 
     let rafId = 0;
     let lastTime = performance.now();
@@ -156,16 +243,29 @@ export const TacticalView: React.FC = () => {
 
       const st = stateRef.current;
       if (st) {
-        const { firedSfx, explosionSfx } = tickTactical(st, dt);
-        if (firedSfx) audioService.playGunshot();
-        if (explosionSfx) audioService.playExplosion();
+        const ev = tickTactical(st, dt);
+        for (const wk of ev.firedKinds) audioService.playWeaponFire(wk);
+        if (ev.heavyExplosions > 0) audioService.playExplosion(true);
+        else if (ev.lightExplosions > 0) audioService.playExplosion(false);
+        if (ev.buildComplete) audioService.playBuildComplete();
+        if (ev.unitReady) audioService.playUnitReady();
+        if (ev.vetUp) audioService.playVeterancyUp();
+        audioService.setCombatIntensity(ev.combatIntensity);
+
+        if (st.winner && !fanfarePlayedRef.current) {
+          fanfarePlayedRef.current = true;
+          audioService.playVictoryFanfare(st.winner === 'player');
+          setTick((t) => t + 1);
+        }
+
         renderer.render(st);
 
         hudAccum += dt;
         if (hudAccum >= 0.14) {
           hudAccum = 0;
-          drawMinimap(minimapRef.current, st);
-          drawMinimap(mobileMinimapRef.current, st);
+          const bounds = renderer.getVisibleGridBounds();
+          drawMinimap(minimapRef.current, st, bounds);
+          drawMinimap(mobileMinimapRef.current, st, bounds);
           setTick((t) => t + 1);
         }
       }
@@ -175,6 +275,7 @@ export const TacticalView: React.FC = () => {
     rafId = requestAnimationFrame(loop);
 
     return () => {
+      window.removeEventListener('keydown', onKeyDown);
       cancelAnimationFrame(rafId);
       renderer.destroy();
       rendererRef.current = null;
@@ -195,6 +296,37 @@ export const TacticalView: React.FC = () => {
     for (const u of st.units) u.selected = u.team === 'player';
     setTouchMode('order');
     setTick((t) => t + 1);
+  };
+
+  const handleStopSelected = () => {
+    if (!st) return;
+    const ids = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
+    if (ids.length > 0) {
+      issueStopOrder(st, ids);
+      audioService.playClick();
+    }
+  };
+
+  const handleControlGroupChip = (grp: 1 | 2 | 3 | 4) => {
+    if (!st) return;
+    const hasMembers = st.units.some((u) => u.team === 'player' && u.controlGroup === grp);
+    const hasSelected = st.units.some((u) => u.team === 'player' && u.selected);
+    if (!hasMembers && hasSelected) {
+      assignControlGroup(st, grp);
+      audioService.playOrder();
+      setTick((t) => t + 1);
+      return;
+    }
+    const res = selectControlGroup(st, grp);
+    if (res.count > 0) {
+      audioService.playClick();
+      const now = Date.now();
+      if (lastGroupTapRef.current.group === grp && now - lastGroupTapRef.current.at < 360 && res.centroid) {
+        rendererRef.current?.centerOnGrid(res.centroid.x, res.centroid.y);
+      }
+      lastGroupTapRef.current = { group: grp, at: now };
+      setTick((t) => t + 1);
+    }
   };
 
   const handleFinishBattle = (forcedRetreat = false) => {
@@ -288,13 +420,28 @@ export const TacticalView: React.FC = () => {
             {lang === 'en' ? 'TH' : 'EN'}
           </button>
           <button
+            onClick={() => {
+              audioService.playClick();
+              setSettingsOpen(true);
+            }}
+            className="px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer flex items-center"
+            title="Settings & Hotkeys"
+            aria-label="Open Settings"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+          <button
             onClick={() => setMuted(audioService.toggleMute())}
             className="hidden sm:flex items-center px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
           >
             {muted ? <VolumeX className="w-4 h-4 text-[#D92B2B]" /> : <Volume2 className="w-4 h-4" />}
           </button>
           <button
-            onClick={() => handleFinishBattle(true)}
+            onClick={() => {
+              if (st) st.paused = true;
+              audioService.playClick();
+              setShowRetreatReport(true);
+            }}
             className="px-2.5 md:px-3 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -307,43 +454,74 @@ export const TacticalView: React.FC = () => {
       <div className="relative flex-1 min-h-0 w-full overflow-hidden">
         <div ref={mountRef} className="absolute inset-0 touch-none" />
 
-        {/* SWISS TOUCH-SCREEN RTS CONTROL STRIP pinned cleanly inside battlefield */}
-        <div className="absolute bottom-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between pointer-events-none">
-          <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
-            <button
-              onClick={() => setTouchMode('select')}
-              className={`px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
-                touchMode === 'select' ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
-              }`}
-            >
-              <MousePointer2 className="w-3.5 h-3.5" />
-              <span>{lang === 'th' ? 'เลือก' : 'SELECT'}</span>
-            </button>
-            <button
-              onClick={() => setTouchMode('order')}
-              className={`px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
-                touchMode === 'order' ? 'bg-[#D92B2B] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
-              }`}
-            >
-              <Crosshair className="w-3.5 h-3.5" />
-              <span>{lang === 'th' ? 'เดิน/ตี' : 'MOVE/ATK'}</span>
-            </button>
-            <button
-              onClick={() => setTouchMode('pan')}
-              className={`px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
-                touchMode === 'pan' ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
-              }`}
-            >
-              <Hand className="w-3.5 h-3.5" />
-              <span>{lang === 'th' ? 'เลื่อน' : 'PAN'}</span>
-            </button>
-            <button
-              onClick={handleSelectAllUnits}
-              className="px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>ALL</span>
-            </button>
+        {/* SWISS TOUCH-SCREEN & HOTKEY RTS CONTROL STRIP pinned cleanly inside battlefield */}
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 pointer-events-none">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+            <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+              <button
+                onClick={() => setTouchMode('select')}
+                className={`px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                  touchMode === 'select' && !attackMoveArmed ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                }`}
+              >
+                <MousePointer2 className="w-3.5 h-3.5" />
+                <span>{lang === 'th' ? 'เลือก' : 'SELECT'}</span>
+              </button>
+              <button
+                onClick={() => setTouchMode('order')}
+                className={`px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                  touchMode === 'order' || attackMoveArmed ? 'bg-[#D92B2B] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                }`}
+              >
+                <Crosshair className="w-3.5 h-3.5" />
+                <span>{attackMoveArmed ? 'A-MOVE' : lang === 'th' ? 'เดิน/ตี' : 'MOVE/ATK'}</span>
+              </button>
+              <button
+                onClick={() => setTouchMode('pan')}
+                className={`px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                  touchMode === 'pan' ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                }`}
+              >
+                <Hand className="w-3.5 h-3.5" />
+                <span>{lang === 'th' ? 'เลื่อน' : 'PAN'}</span>
+              </button>
+              <button
+                onClick={handleSelectAllUnits}
+                className="px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>ALL</span>
+              </button>
+              <button
+                onClick={handleStopSelected}
+                className="hidden sm:flex px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
+                title="Stop Selected Units (S)"
+              >
+                <Square className="w-3 h-3" />
+                <span>STOP</span>
+              </button>
+            </div>
+
+            {/* Control Group Chips [1]..[4] */}
+            {st && (
+              <div className="hidden md:flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+                {([1, 2, 3, 4] as const).map((grp) => {
+                  const count = st.units.filter((u) => u.team === 'player' && u.controlGroup === grp).length;
+                  return (
+                    <button
+                      key={grp}
+                      onClick={() => handleControlGroupChip(grp)}
+                      title={`Control Group ${grp} (Ctrl+${grp} to assign, ${grp} to select)`}
+                      className={`px-2 py-1.5 font-mono-num text-[10px] font-black cursor-pointer ${
+                        count > 0 ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'bg-[#F4F2EC] text-[#525252] hover:bg-[#111111] hover:text-white'
+                      }`}
+                    >
+                      [{grp}]{count > 0 ? `·${count}` : ''}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
@@ -671,44 +849,36 @@ export const TacticalView: React.FC = () => {
         </footer>
       )}
 
-      {/* VICTORY / DEFEAT SWISS MODAL */}
-      {st && st.winner && (
-        <div className="fixed inset-0 z-50 bg-[#111111]/80 flex items-center justify-center p-4">
-          <div className="w-full max-w-md border-2 border-[#111111] bg-[#FAFAF7] p-8 text-center">
-            <h2
-              className={`font-display text-4xl font-black uppercase tracking-tight mb-2 ${
-                st.winner === 'player' ? 'text-[#111111]' : 'text-[#D92B2B]'
-              }`}
-            >
-              {st.winner === 'player'
-                ? tText(UI_STRINGS.battle.victory, lang)
-                : tText(UI_STRINGS.battle.defeat, lang)}
-            </h2>
-            <p className="text-sm text-[#444444] mb-6">
-              {st.winner === 'player'
-                ? lang === 'th'
-                  ? 'กองทัพของคุณยึดครองสมรภูมิได้อย่างสมบูรณ์'
-                  : 'Your forces have secured total control of the battlefield.'
-                : lang === 'th'
-                  ? 'กองบัญชาการสนามถูกทำลาย'
-                  : 'Your field command has fallen.'}
-            </p>
-            <button
-              onClick={() => handleFinishBattle(false)}
-              className="w-full py-3.5 bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-mono-num text-xs font-bold uppercase tracking-widest cursor-pointer"
-            >
-              {activeTacticalConfig.mode === 'campaign'
-                ? tText(UI_STRINGS.battle.returnToMap, lang)
-                : tText(UI_STRINGS.battle.returnToTitle, lang)}
-            </button>
-          </div>
-        </div>
+      {/* SWISS AFTER-ACTION REPORT MODAL (Victory, Defeat, or Tactical Retreat) */}
+      {st && (st.winner || showRetreatReport) && (
+        <AfterActionModal
+          state={st}
+          lang={lang}
+          forcedRetreat={!st.winner && showRetreatReport}
+          onContinue={() => handleFinishBattle(!st.winner && showRetreatReport)}
+          onRematch={
+            activeTacticalConfig.mode === 'skirmish'
+              ? () => {
+                  audioService.playOrder();
+                  startSkirmishBattle(
+                    activeTacticalConfig.playerFaction,
+                    activeTacticalConfig.enemyFaction,
+                    activeTacticalConfig.biome
+                  );
+                }
+              : undefined
+          }
+        />
       )}
     </div>
   );
 };
 
-function drawMinimap(canvas: HTMLCanvasElement | null, st: TacticalState): void {
+function drawMinimap(
+  canvas: HTMLCanvasElement | null,
+  st: TacticalState,
+  viewBounds: { minX: number; maxX: number; minY: number; maxY: number } | null
+): void {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -731,9 +901,13 @@ function drawMinimap(canvas: HTMLCanvasElement | null, st: TacticalState): void 
           ? '#8A867C'
           : t === 'resource_node'
             ? '#D92B2B'
-            : f === 2
-              ? '#4A5D4E'
-              : '#273129';
+            : t === 'forest' || t === 'ruins'
+              ? f === 2
+                ? '#314D36'
+                : '#1E2C20'
+              : f === 2
+                ? '#4A5D4E'
+                : '#273129';
       ctx.fillRect(x * sx, y * sy, Math.ceil(sx), Math.ceil(sy));
     }
   }
@@ -755,5 +929,16 @@ function drawMinimap(canvas: HTMLCanvasElement | null, st: TacticalState): void 
     if (u.team === 'enemy' && st.fog[gy * st.width + gx] < 2) continue;
     ctx.fillStyle = u.team === 'player' ? '#FAFAF7' : '#D92B2B';
     ctx.fillRect(u.x * sx - 1.5, u.y * sy - 1.5, 3, 3);
+  }
+
+  // Live crisp white Camera Viewport Box
+  if (viewBounds) {
+    const rx = Math.max(0, viewBounds.minX * sx);
+    const ry = Math.max(0, viewBounds.minY * sy);
+    const rw = Math.min(w - rx, Math.max(8, (viewBounds.maxX - viewBounds.minX) * sx));
+    const rh = Math.min(h - ry, Math.max(8, (viewBounds.maxY - viewBounds.minY) * sy));
+    ctx.strokeStyle = '#FAFAF7';
+    ctx.lineWidth = 1.4;
+    ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
   }
 }

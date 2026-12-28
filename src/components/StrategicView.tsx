@@ -11,11 +11,12 @@ import {
   Minus,
   Maximize2,
   Menu,
+  Settings,
 } from 'lucide-react';
 import { FACTIONS, FactionId } from '../data/factions';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { TECH_TREE, TechBranch } from '../data/techTree';
-import { WORLD_PROVINCES } from '../data/worldMap';
+import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { useGameStore } from '../store/gameStore';
 import { formatCampaignDate } from '../engine/strategic/types';
@@ -48,6 +49,7 @@ export const StrategicView: React.FC = () => {
     toggleLang,
     muted,
     setMuted,
+    setSettingsOpen,
     selectedProvinceId,
     selectedArmyId,
     mapMode,
@@ -66,6 +68,7 @@ export const StrategicView: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [hoverTip, setHoverTip] = useState<{ pid: string; x: number; y: number } | null>(null);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -89,6 +92,9 @@ export const StrategicView: React.FC = () => {
           useGameStore.getState().setSelectedArmy(null);
           useGameStore.getState().bumpRev();
         }
+      },
+      onHoverProvince: (pid, x, y) => {
+        setHoverTip(pid ? { pid, x, y } : null);
       },
     });
     rendererRef.current = renderer;
@@ -304,6 +310,17 @@ export const StrategicView: React.FC = () => {
               className="px-2 md:px-3 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
             >
               {lang === 'en' ? 'TH' : 'EN'}
+            </button>
+            <button
+              onClick={() => {
+                audioService.playClick();
+                setSettingsOpen(true);
+              }}
+              className="px-2 md:px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer flex items-center"
+              title="Settings"
+              aria-label="Open Settings"
+            >
+              <Settings className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => setMuted(audioService.toggleMute())}
@@ -861,6 +878,48 @@ export const StrategicView: React.FC = () => {
           onAutoResolve={handleAutoResolve}
         />
       )}
+
+      {/* SWISS CARTOGRAPHIC HOVER PROVINCE TOOLTIP (Desktop) */}
+      {hoverTip && (() => {
+        const hp = strategic.provinces[hoverTip.pid];
+        const hTpl = PROVINCE_BY_ID.get(hoverTip.pid);
+        if (!hp || !hTpl) return null;
+        const ownerDef = FACTIONS[hp.owner];
+        const blocId = strategic.factions[hp.owner]?.blocId ?? 'NON_ALIGNED';
+        return (
+          <div
+            className="hidden md:block fixed z-30 pointer-events-none border-2 border-[#111111] bg-[#FAFAF7] px-2.5 py-2 text-[#111111] max-w-[240px]"
+            style={{
+              left: Math.min(window.innerWidth - 255, hoverTip.x + 16),
+              top: Math.min(window.innerHeight - 110, hoverTip.y + 16),
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[#111111]/20 pb-1">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span
+                  className="w-2.5 h-2.5 border border-[#111111] shrink-0"
+                  style={{ backgroundColor: ownerDef?.color ?? '#94A3B8' }}
+                />
+                <span className="font-display text-[11px] font-black uppercase truncate">
+                  {tText(hTpl.name, lang)}
+                </span>
+              </div>
+              <span className="font-mono-num text-[9px] font-black bg-[#111111] text-[#FAFAF7] px-1">
+                {hp.vp} VP
+              </span>
+            </div>
+            <div className="font-mono-num text-[9px] text-[#525252] mt-1 flex items-center justify-between gap-2">
+              <span className="truncate">
+                {hp.owner} • {blocId.replace('_', ' ')}
+              </span>
+              <span className="uppercase font-bold">{hp.biome}</span>
+            </div>
+            <div className="font-mono-num text-[9px] font-bold mt-0.5 text-[#1B3B6F]">
+              FAC:{hp.factories} • FRT:{hp.forts} • IC:{hp.baseIndustry}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

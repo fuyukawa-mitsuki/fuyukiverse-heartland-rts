@@ -7,13 +7,82 @@ import { createInitialStrategicState } from '../engine/strategic/strategicEngine
 import { getFactionCombatModifiers } from '../engine/strategic/autoResolve';
 import { TacticalBattleConfig } from '../engine/tactical/tacticalTypes';
 import { StrategicMapMode } from '../renderers/StrategicMapRenderer';
+import { audioService, AudioVolumes } from '../services/audioService';
 
 export type ScreenMode = 'title' | 'nation_select' | 'skirmish_setup' | 'strategic' | 'tactical';
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
+export interface DispatchTransition {
+  titleEn: string;
+  titleTh: string;
+  subtitleEn: string;
+  subtitleTh: string;
+  code: string;
+}
+
+const SETTINGS_KEY = 'fv_settings_v1';
+
+interface PersistedSettings {
+  quality: GraphicsQuality;
+  volumes: AudioVolumes;
+  muted: boolean;
+}
+
+function detectDefaultQuality(): GraphicsQuality {
+  if (typeof window === 'undefined') return 'high';
+  const isTouchOrCompact = window.innerWidth < 1024 || (navigator.maxTouchPoints ?? 0) > 1;
+  return isTouchOrCompact ? 'medium' : 'high';
+}
+
+function loadSettings(): PersistedSettings {
+  const fallback: PersistedSettings = {
+    quality: detectDefaultQuality(),
+    volumes: { master: 0.75, music: 0.38, sfx: 0.85 },
+    muted: false,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<PersistedSettings>;
+    const quality: GraphicsQuality =
+      parsed.quality === 'low' || parsed.quality === 'medium' || parsed.quality === 'high'
+        ? parsed.quality
+        : fallback.quality;
+    const volumes: AudioVolumes = {
+      master: typeof parsed.volumes?.master === 'number' ? parsed.volumes.master : fallback.volumes.master,
+      music: typeof parsed.volumes?.music === 'number' ? parsed.volumes.music : fallback.volumes.music,
+      sfx: typeof parsed.volumes?.sfx === 'number' ? parsed.volumes.sfx : fallback.volumes.sfx,
+    };
+    const muted = Boolean(parsed.muted);
+    audioService.setVolumes(volumes);
+    audioService.setMuted(muted);
+    return { quality, volumes, muted };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveSettings(s: PersistedSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    // Ignore quota errors in private mode
+  }
+}
+
+const initialSettings = loadSettings();
 
 interface GameStore {
   screen: ScreenMode;
   lang: Language;
   muted: boolean;
+  quality: GraphicsQuality;
+  volumes: AudioVolumes;
+  settingsOpen: boolean;
+  dispatchTransition: DispatchTransition | null;
+
   strategic: StrategicState | null;
   selectedProvinceId: string | null;
   selectedArmyId: string | null;
@@ -25,6 +94,11 @@ interface GameStore {
   setLang: (lang: Language) => void;
   toggleLang: () => void;
   setMuted: (muted: boolean) => void;
+  setQuality: (quality: GraphicsQuality) => void;
+  setAudioVolumes: (volumes: Partial<AudioVolumes>) => void;
+  setSettingsOpen: (open: boolean) => void;
+  clearDispatchTransition: () => void;
+
   goToScreen: (screen: ScreenMode) => void;
   startGrandCampaign: (factionId: FactionId) => void;
   loadCampaignState: (state: StrategicState) => void;
@@ -41,7 +115,12 @@ interface GameStore {
 export const useGameStore = create<GameStore>((set, get) => ({
   screen: 'title',
   lang: 'en',
-  muted: false,
+  muted: initialSettings.muted,
+  quality: initialSettings.quality,
+  volumes: initialSettings.volumes,
+  settingsOpen: false,
+  dispatchTransition: null,
+
   strategic: null,
   selectedProvinceId: null,
   selectedArmyId: null,
@@ -51,7 +130,30 @@ export const useGameStore = create<GameStore>((set, get) => ({
 
   setLang: (lang) => set({ lang }),
   toggleLang: () => set((s) => ({ lang: s.lang === 'en' ? 'th' : 'en' })),
-  setMuted: (muted) => set({ muted }),
+  setMuted: (muted) => {
+    audioService.setMuted(muted);
+    const { quality, volumes } = get();
+    saveSettings({ quality, volumes, muted });
+    set({ muted });
+  },
+  setQuality: (quality) => {
+    const { volumes, muted } = get();
+    saveSettings({ quality, volumes, muted });
+    set({ quality });
+  },
+  setAudioVolumes: (partial) => {
+    const nextVolumes: AudioVolumes = {
+      ...get().volumes,
+      ...partial,
+    };
+    audioService.setVolumes(nextVolumes);
+    const { quality, muted } = get();
+    saveSettings({ quality, volumes: nextVolumes, muted });
+    set({ volumes: nextVolumes });
+  },
+  setSettingsOpen: (open) => set({ settingsOpen: open }),
+  clearDispatchTransition: () => set({ dispatchTransition: null }),
+
   goToScreen: (screen) => set({ screen }),
 
   startGrandCampaign: (factionId) => {
@@ -121,7 +223,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
       seed: Math.floor(st.day * 97 + pb.provinceId.length * 31) || 1935,
     };
 
-    set({ activeTacticalConfig: cfg, screen: 'tactical' });
+    set({
+      activeTacticalConfig: cfg,
+      screen: 'tactical',
+      dispatchTransition: {
+        titleEn: cfg.provinceNameEn.toUpperCase(),
+        titleTh: cfg.provinceNameTh,
+        subtitleEn: `${st.playerFaction} VS ${enemyFaction} // ${pb.biome.toUpperCase()} SECTOR`,
+        subtitleTh: `${st.playerFaction} ปะทะ ${enemyFaction} // สมรภูมิ ${pb.biome.toUpperCase()}`,
+        code: 'DEPLOYING TO SECTOR // 1935',
+      },
+    });
   },
 
   startSkirmishBattle: (playerFaction, enemyFaction, biome) => {
@@ -143,7 +255,17 @@ export const useGameStore = create<GameStore>((set, get) => ({
       enemyDefenseMult: 1.0,
       seed: Date.now() % 100000,
     };
-    set({ activeTacticalConfig: cfg, screen: 'tactical' });
+    set({
+      activeTacticalConfig: cfg,
+      screen: 'tactical',
+      dispatchTransition: {
+        titleEn: 'HEARTLAND SKIRMISH SECTOR',
+        titleTh: 'สมรภูมิฮาร์ทแลนด์ (SKIRMISH)',
+        subtitleEn: `${playerFaction} VS ${enemyFaction} // ${biome.toUpperCase()} OPERATION`,
+        subtitleTh: `${playerFaction} ปะทะ ${enemyFaction} // ยุทธการ ${biome.toUpperCase()}`,
+        code: 'TACTICAL DISPATCH // 1935',
+      },
+    });
   },
 
   exitTacticalToStrategic: () => {

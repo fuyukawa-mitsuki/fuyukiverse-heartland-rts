@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { geoNaturalEarth1, geoContains, geoCentroid } from 'd3-geo';
 import { feature } from 'topojson-client';
+import { Delaunay } from 'd3-delaunay';
 
 const ROOT = path.resolve(process.cwd());
 const topoPath = path.join(ROOT, 'node_modules/world-atlas/countries-50m.json');
@@ -80,6 +81,40 @@ const CAPITALS = [
   { id: 'wellington', en: 'Wellington', owner: 'NZL', lon: 174.78, lat: -41.29, vp: 10 },
 ];
 
+// Strategic island & peninsula anchor seeds to guarantee clean 1935 sovereignty on coastlines/islands
+const GEO_ANCHORS = [
+  { id: 'anc_scotland', en: 'Edinburgh', owner: 'GBR', lon: -3.2, lat: 56.2 },
+  { id: 'anc_ireland', en: 'Dublin', owner: 'GBR', lon: -7.5, lat: 53.3 },
+  { id: 'anc_brittany', en: 'Brest', owner: 'FRA', lon: -3.4, lat: 48.2 },
+  { id: 'anc_corsica', en: 'Ajaccio', owner: 'FRA', lon: 9.0, lat: 42.1 },
+  { id: 'anc_sardinia', en: 'Cagliari', owner: 'ITA', lon: 9.0, lat: 40.0 },
+  { id: 'anc_sicily', en: 'Palermo', owner: 'ITA', lon: 14.1, lat: 37.6 },
+  { id: 'anc_jutland', en: 'Copenhagen', owner: 'NOR', lon: 9.5, lat: 56.0 },
+  { id: 'anc_iceland', en: 'Reykjavik', owner: 'NOR', lon: -19.0, lat: 64.9 },
+  { id: 'anc_greenland', en: 'Nuuk', owner: 'NOR', lon: -44.0, lat: 67.5 },
+  { id: 'anc_crete', en: 'Heraklion', owner: 'GRC', lon: 24.9, lat: 35.2 },
+  { id: 'anc_cyprus', en: 'Nicosia', owner: 'GBR', lon: 33.3, lat: 35.1 },
+  { id: 'anc_gibraltar', en: 'Tangier', owner: 'FRA', lon: -5.8, lat: 35.2 },
+  { id: 'anc_sri_lanka', en: 'Colombo', owner: 'IND', lon: 80.7, lat: 7.8 },
+  { id: 'anc_taiwan', en: 'Taipei', owner: 'JPN', lon: 121.0, lat: 23.7 },
+  { id: 'anc_hokkaido', en: 'Sapporo', owner: 'JPN', lon: 142.5, lat: 43.3 },
+  { id: 'anc_kyushu', en: 'Nagasaki', owner: 'JPN', lon: 130.8, lat: 32.8 },
+  { id: 'anc_sakhalin', en: 'Toyohara', owner: 'JPN', lon: 142.8, lat: 48.5 },
+  { id: 'anc_luzon', en: 'Manila', owner: 'USA', lon: 121.0, lat: 15.5 },
+  { id: 'anc_mindanao', en: 'Davao', owner: 'USA', lon: 125.0, lat: 7.8 },
+  { id: 'anc_sumatra_n', en: 'Medan', owner: 'DEU', lon: 99.0, lat: 2.5 },
+  { id: 'anc_sumatra_s', en: 'Palembang', owner: 'DEU', lon: 103.5, lat: -2.8 },
+  { id: 'anc_java', en: 'Batavia', owner: 'BNL', lon: 110.0, lat: -7.3 },
+  { id: 'anc_borneo_n', en: 'Kuching', owner: 'GBR', lon: 115.5, lat: 4.5 },
+  { id: 'anc_borneo_s', en: 'Balikpapan', owner: 'BNL', lon: 114.5, lat: -1.5 },
+  { id: 'anc_sulawesi', en: 'Makassar', owner: 'BNL', lon: 120.2, lat: -2.0 },
+  { id: 'anc_png', en: 'Port Moresby', owner: 'GBR', lon: 145.5, lat: -6.5 },
+  { id: 'anc_madagascar', en: 'Antananarivo', owner: 'DEU', lon: 46.8, lat: -19.0 },
+  { id: 'anc_cuba', en: 'Havana', owner: 'CAR', lon: -79.5, lat: 22.0 },
+  { id: 'anc_tasmania', en: 'Hobart', owner: 'AUS', lon: 146.6, lat: -42.0 },
+  { id: 'anc_nz_south', en: 'Christchurch', owner: 'NZL', lon: 170.5, lat: -44.0 },
+];
+
 // Natural Earth ISO numeric -> canonical 54-nation 1935 owner (aligned with 1935 (2024).png)
 const ISO_OWNER = {
   '826': 'GBR', '372': 'GBR', '250': 'FRA', '276': 'DEU', '040': 'DEU', '203': 'DEU',
@@ -129,19 +164,49 @@ function inferBiome(lon, lat) {
 }
 
 function resolveOwner(iso, lon, lat) {
-  // Manchuria under Empire of Japan (1920 Treaty of Takayama)
   if (iso === '156' && lon > 120.5 && lat > 40.5) return 'JPN';
-  // East Prussia & Pomerania/Silesia under Germany (1935)
   if (iso === '616' && ((lon > 19.2 && lat > 53.3) || lon < 16.3)) return 'DEU';
-  // Transylvania under Greater Hungary (1935)
   if (iso === '642' && lon < 25.0 && lat > 45.3) return 'HUN';
-  // Eastern Libya (Cyrenaica/Kufra) under Britain (1935 reference map)
   if (iso === '434' && lon > 19.5 && lat < 29.8) return 'GBR';
-  // Sumatra under Germany (1935 reference map)
   if (iso === '360' && lon < 106.0 && lat > -6.0) return 'DEU';
-  // Sakhalin under Japan (1935)
   if (iso === '643' && lon > 141.0 && lon < 145.5 && lat > 45.5 && lat < 54.5) return 'JPN';
   return ISO_OWNER[iso] || 'GBR';
+}
+
+/**
+ * Strategic Importance Density Function (target inter-province spacing in map px).
+ * Dense small provinces in European Heartland, East Asia, India, and Eastern USA;
+ * Massive frontier provinces in Siberia, Sahara, Northern Canada, Greenland, Outback & Amazon.
+ */
+function getTargetSpacing(lon, lat) {
+  // Tier 1: European Heartland (UK, France, Germany, Benelux, Italy, Poland, Balkans, Iberia)
+  if (lon >= -11 && lon <= 31 && lat >= 35.5 && lat <= 60.5) return 11;
+  // Tier 1b: East Asia Core (Eastern China, Japan, Korea, Taiwan)
+  if (lon >= 104 && lon <= 146 && lat >= 19.5 && lat <= 43.5) return 12.5;
+  // Tier 2: India, SE Asia, Anatolia/Levant, Eastern USA/Great Lakes
+  if (lon >= 68 && lon <= 108 && lat >= 6 && lat <= 33) return 15.5;
+  if (lon >= 26 && lon <= 50 && lat >= 29 && lat <= 42) return 16;
+  if (lon >= -95 && lon <= -66 && lat >= 28 && lat <= 47) return 16;
+  // Tier 3: European Russia (west of Urals), Manchuria, Coastal North Africa, Western USA, Mexico, Brazil Coast, S. Cone
+  if (lon >= 31 && lon <= 56 && lat >= 44 && lat <= 61) return 22;
+  if (lon >= 115 && lon <= 136 && lat >= 40 && lat <= 51) return 22;
+  if (lon >= -10 && lon <= 36 && lat >= 29 && lat <= 36) return 23;
+  if (lon >= -125 && lon <= -95 && lat >= 28 && lat <= 49) return 26;
+  if (lon >= -106 && lon <= -82 && lat >= 13 && lat <= 28) return 24;
+  if (lon >= -56 && lon <= -34 && lat >= -35 && lat <= -4) return 25;
+  if (lon >= -74 && lon <= -54 && lat >= -42 && lat <= -18) return 28;
+  if (lon >= 14 && lon <= 34 && lat >= -35 && lat <= -22) return 26;
+  if (lon >= 140 && lon <= 155 && lat >= -39 && lat <= -24) return 26;
+  // Tier 5: Ultra-Sparse Frontiers (Siberia, Far North Canada, Greenland, Sahara, Outback, Deep Amazon)
+  if (lat > 62) return 72;
+  if (lon > 58 && lat > 48) return 68; // Siberia & Far East
+  if (lon < -52 && lat > 52) return 66; // Northern Canada / Yukon / Nunavut
+  if (lon >= -17 && lon <= 36 && lat >= 14 && lat < 29) return 60; // Sahara
+  if (lon >= 114 && lon <= 141 && lat >= -32 && lat <= -16) return 58; // Australian Outback
+  if (lon >= -74 && lon <= -52 && lat >= -14 && lat <= 4) return 52; // Amazon interior
+  if (lon >= 50 && lon <= 104 && lat >= 36 && lat <= 50) return 48; // Central Asian steppe & Western desert
+  // Tier 4: General Rest of World
+  return 32;
 }
 
 function hashNum(s) {
@@ -153,13 +218,46 @@ function hashNum(s) {
   return (h >>> 0) / 4294967296;
 }
 
+// Spatial hash for fast variable-density Poisson acceptance checks
+const ACCEPT_CELL = 40;
+const acceptGrid = new Map();
+function addAcceptedPoint(x, y, spacing) {
+  const cx = Math.floor(x / ACCEPT_CELL);
+  const cy = Math.floor(y / ACCEPT_CELL);
+  const key = `${cx},${cy}`;
+  let arr = acceptGrid.get(key);
+  if (!arr) {
+    arr = [];
+    acceptGrid.set(key, arr);
+  }
+  arr.push({ x, y, spacing });
+}
+function isTooClose(x, y, spacing) {
+  const cx = Math.floor(x / ACCEPT_CELL);
+  const cy = Math.floor(y / ACCEPT_CELL);
+  const rCells = Math.ceil(spacing / ACCEPT_CELL) + 1;
+  for (let dy = -rCells; dy <= rCells; dy++) {
+    for (let dx = -rCells; dx <= rCells; dx++) {
+      const arr = acceptGrid.get(`${cx + dx},${cy + dy}`);
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i++) {
+        const p = arr[i];
+        const minD = Math.min(spacing, p.spacing) * 0.84;
+        if (Math.hypot(p.x - x, p.y - y) < minD) return true;
+      }
+    }
+  }
+  return false;
+}
+
 const provinces = [];
-const capPositions = [];
 
 // 1. Add all 54 canonical De Jure Capitals
 for (const c of CAPITALS) {
   const pt = projection([c.lon, c.lat]);
   if (!pt) continue;
+  const sp = getTargetSpacing(c.lon, c.lat);
+  addAcceptedPoint(pt[0], pt[1], sp);
   provinces.push({
     id: c.id,
     n: c.en,
@@ -180,42 +278,75 @@ for (const c of CAPITALS) {
     cap: 1,
     nb: [],
     sea: [],
+    pg: '',
   });
-  capPositions.push({ x: pt[0], y: pt[1] });
 }
 
-// 2. Sample dense staggered hex-lattice over Natural Earth 50m landmasses (~1,200+ provinces)
-const DX = 34;
-const DY = 29;
+// 2. Add strategic island & peninsula anchors
+for (const a of GEO_ANCHORS) {
+  const pt = projection([a.lon, a.lat]);
+  if (!pt) continue;
+  const sp = getTargetSpacing(a.lon, a.lat);
+  if (isTooClose(pt[0], pt[1], sp * 0.65)) continue;
+  addAcceptedPoint(pt[0], pt[1], sp);
+  const biome = inferBiome(a.lon, a.lat);
+  provinces.push({
+    id: a.id,
+    n: a.en,
+    th: a.en,
+    o: a.owner,
+    b: biome,
+    x: Math.round(pt[0] * 10) / 10,
+    y: Math.round(pt[1] * 10) / 10,
+    lon: Math.round(a.lon * 100) / 100,
+    lat: Math.round(a.lat * 100) / 100,
+    vp: 4,
+    ic: 6,
+    mp: 5,
+    oil: 3,
+    fac: 1,
+    frt: 0,
+    air: 1,
+    cap: 0,
+    nb: [],
+    sea: [],
+    pg: '',
+  });
+}
+
+// 3. Variable-density jittered sampling over Natural Earth 50m landmasses (2,000+ provinces)
+const BASE_STEP = 9;
 const countryCounters = new Map();
 
-for (let row = 0; row * DY + 40 < MAP_HEIGHT - 30; row++) {
-  const py = 40 + row * DY;
-  const xOffset = (row % 2) * (DX / 2);
-  for (let px = 50 + xOffset; px < MAP_WIDTH - 40; px += DX) {
-    let tooClose = false;
-    for (let i = 0; i < capPositions.length; i++) {
-      if (Math.hypot(capPositions[i].x - px, capPositions[i].y - py) < 20) {
-        tooClose = true;
-        break;
-      }
-    }
-    if (tooClose) continue;
+for (let row = 0; row * BASE_STEP + 34 < MAP_HEIGHT - 30; row++) {
+  const baseY = 34 + row * BASE_STEP;
+  for (let col = 0; col * BASE_STEP + 44 < MAP_WIDTH - 40; col++) {
+    const baseX = 44 + col * BASE_STEP;
+    const jx = (hashNum(`jx_${row}_${col}`) - 0.5) * 6.5;
+    const jy = (hashNum(`jy_${row}_${col}`) - 0.5) * 6.5;
+    const px = baseX + jx;
+    const py = baseY + jy;
 
     const lonLat = projection.invert([px, py]);
     if (!lonLat || Number.isNaN(lonLat[0]) || Number.isNaN(lonLat[1])) continue;
     const [lon, lat] = lonLat;
-    if (lon < -180 || lon > 180 || lat < -58 || lat > 76) continue;
+    if (lon < -180 || lon > 180 || lat < -58 || lat > 78) continue;
+    const checkPt = projection([lon, lat]);
+    if (!checkPt || Math.hypot(checkPt[0] - px, checkPt[1] - py) > 2.5) continue;
+
+    const spacing = getTargetSpacing(lon, lat);
+    if (isTooClose(px, py, spacing)) continue;
 
     let matched = null;
-    for (const c of countryBoxes) {
-      if (geoContains(c.feature, [lon, lat])) {
-        matched = c;
+    for (let i = 0; i < countryBoxes.length; i++) {
+      if (geoContains(countryBoxes[i].feature, [lon, lat])) {
+        matched = countryBoxes[i];
         break;
       }
     }
     if (!matched) continue;
 
+    addAcceptedPoint(px, py, spacing);
     const owner = resolveOwner(matched.iso, lon, lat);
     const count = (countryCounters.get(matched.name) || 0) + 1;
     countryCounters.set(matched.name, count);
@@ -223,6 +354,9 @@ for (let row = 0; row * DY + 40 < MAP_HEIGHT - 30; row++) {
     const pid = `p_${matched.iso}_${count}`;
     const r = hashNum(pid);
     const biome = inferBiome(lon, lat);
+
+    // Core high-density regions carry richer IC/MP than sparse frontier provinces
+    const densityFactor = spacing <= 18 ? 1.35 : spacing <= 26 ? 1.0 : 0.7;
 
     provinces.push({
       id: pid,
@@ -234,37 +368,57 @@ for (let row = 0; row * DY + 40 < MAP_HEIGHT - 30; row++) {
       y: Math.round(py * 10) / 10,
       lon: Math.round(lon * 100) / 100,
       lat: Math.round(lat * 100) / 100,
-      vp: r > 0.88 ? 4 : r > 0.6 ? 2 : 1,
-      ic: Math.round(2 + r * 5),
-      mp: Math.round(2 + ((r * 7) % 1) * 5),
-      oil: biome === 'desert' || ['RUS', 'USA', 'IRN', 'HEJ', 'IRQ', 'VEN', 'MEX'].includes(owner)
-        ? Math.round(3 + r * 7)
-        : Math.round(1 + r * 3),
-      fac: r > 0.85 ? 1 : 0,
+      vp: r > 0.9 ? 4 : r > 0.65 ? 2 : 1,
+      ic: Math.max(1, Math.round((2 + r * 5) * densityFactor)),
+      mp: Math.max(1, Math.round((2 + ((r * 7) % 1) * 5) * densityFactor)),
+      oil:
+        biome === 'desert' || ['RUS', 'USA', 'IRN', 'HEJ', 'IRQ', 'VEN', 'MEX'].includes(owner)
+          ? Math.round(3 + r * 7)
+          : Math.round(1 + r * 3),
+      fac: r > 0.87 ? 1 : 0,
       frt: 0,
-      air: r > 0.94 ? 1 : 0,
+      air: r > 0.95 ? 1 : 0,
       cap: 0,
       nb: [],
       sea: [],
+      pg: '',
     });
   }
 }
 
-// 3. Spatial neighbor graph (land adjacency within 48px)
-const MAX_NEIGHBOR_DIST = 48;
+// 4. Compute exact Voronoi polygons & Delaunay land adjacency graph (100% land fill, ZERO gaps!)
+const coords = provinces.map((p) => [p.x, p.y]);
+const delaunay = Delaunay.from(coords);
+const voronoi = delaunay.voronoi([0, 0, MAP_WIDTH, MAP_HEIGHT]);
+
 for (let i = 0; i < provinces.length; i++) {
+  const poly = voronoi.cellPolygon(i);
+  if (poly && poly.length >= 3) {
+    // Drop closing duplicate vertex for compact SVG <polygon points="...">
+    const pts = [];
+    for (let k = 0; k < poly.length - 1; k++) {
+      pts.push(`${poly[k][0].toFixed(1)},${poly[k][1].toFixed(1)}`);
+    }
+    provinces[i].pg = pts.join(' ');
+  }
+
+  // Natural land neighbors via Delaunay triangulation (filtered by max reasonable overland spacing)
   const a = provinces[i];
-  for (let j = i + 1; j < provinces.length; j++) {
+  const spA = getTargetSpacing(a.lon, a.lat);
+  for (const j of delaunay.neighbors(i)) {
+    if (j <= i) continue;
     const b = provinces[j];
+    const spB = getTargetSpacing(b.lon, b.lat);
+    const maxLandDist = Math.max(spA, spB) * 1.95;
     const d = Math.hypot(a.x - b.x, a.y - b.y);
-    if (d <= MAX_NEIGHBOR_DIST) {
+    if (d <= maxLandDist) {
       a.nb.push(b.id);
       b.nb.push(a.id);
     }
   }
 }
 
-// 4. Key trans-oceanic sea lanes connecting major capitals/hubs
+// 5. Key trans-oceanic sea lanes connecting major capitals/hubs
 const SEA_PAIRS = [
   ['london', 'paris'], ['london', 'antwerp'], ['london', 'oslo'], ['london', 'ottawa'], ['london', 'washington'],
   ['lisbon', 'brazilia'], ['madrid', 'rome'], ['rome', 'athens'], ['rome', 'constantinople'],
@@ -305,4 +459,10 @@ for (const p of provinces) {
 
 const outPath = path.join(ROOT, 'src/data/generatedProvinces.json');
 fs.writeFileSync(outPath, JSON.stringify(provinces));
-console.log(`Generated ${provinces.length} real Natural Earth 50m land provinces across 54 nations -> ${outPath}`);
+
+const euCount = provinces.filter((p) => p.lon >= -11 && p.lon <= 31 && p.lat >= 35.5 && p.lat <= 60.5).length;
+const sibCount = provinces.filter((p) => p.lon > 58 && p.lat > 48).length;
+const ownerSet = new Set(provinces.map((p) => p.o));
+console.log(
+  `Generated ${provinces.length} variable-density Voronoi provinces across ${ownerSet.size} nations (Europe Heartland: ${euCount}, Siberia: ${sibCount}) -> ${outPath}`
+);

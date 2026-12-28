@@ -24,6 +24,7 @@ interface RawGeneratedProvince {
   cap: number;
   nb: string[];
   sea: string[];
+  pg: string;
 }
 
 export interface ProvinceTemplate {
@@ -45,6 +46,8 @@ export interface ProvinceTemplate {
   neighbors: string[];
   seaLinks: string[];
   isCapital: boolean;
+  /** Exact SVG Voronoi polygon points ("x0,y0 x1,y1 ...") */
+  polygonPoints: string;
 }
 
 export const WORLD_PROVINCES: ProvinceTemplate[] = (rawProvinces as RawGeneratedProvince[]).map((p) => ({
@@ -66,14 +69,15 @@ export const WORLD_PROVINCES: ProvinceTemplate[] = (rawProvinces as RawGenerated
   neighbors: p.nb,
   seaLinks: p.sea,
   isCapital: p.cap === 1,
+  polygonPoints: p.pg,
 }));
 
 export const PROVINCE_BY_ID: Map<string, ProvinceTemplate> = new Map(
   WORLD_PROVINCES.map((p) => [p.id, p])
 );
 
-// Fast spatial grid index for O(1) click/tap picking across 1,100+ provinces
-const CELL_SIZE = 60;
+// Fast spatial grid index for O(1) Voronoi nearest-seed picking across 2,000+ variable-density provinces
+const CELL_SIZE = 75;
 const SPATIAL_GRID = new Map<string, ProvinceTemplate[]>();
 for (const p of WORLD_PROVINCES) {
   const cx = Math.floor(p.x / CELL_SIZE);
@@ -87,14 +91,15 @@ for (const p of WORLD_PROVINCES) {
   bucket.push(p);
 }
 
-export function findNearestProvinceAtWorld(wx: number, wy: number, maxDist = 36): ProvinceTemplate | null {
+export function findNearestProvinceAtWorld(wx: number, wy: number, maxDist = 110): ProvinceTemplate | null {
   const cx = Math.floor(wx / CELL_SIZE);
   const cy = Math.floor(wy / CELL_SIZE);
   let best: ProvinceTemplate | null = null;
   let bestD = maxDist;
+  const ring = Math.ceil(maxDist / CELL_SIZE);
 
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
+  for (let dy = -ring; dy <= ring; dy++) {
+    for (let dx = -ring; dx <= ring; dx++) {
       const bucket = SPATIAL_GRID.get(`${cx + dx},${cy + dy}`);
       if (!bucket) continue;
       for (const p of bucket) {
