@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FuyukiVerse 1935: The Promise of Heartland — Official Landing Page</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background: #F4F2EC;
+      color: #111111;
+      font-family: "Helvetica Neue", Helvetica, Arial, "Noto Sans Thai", system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .container { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+
+    /* Top Masthead */
+    .masthead {
+      position: sticky; top: 0; z-index: 40;
+      background: #FAFAF7; border-bottom: 2px solid #111111;
+    }
+    .masthead-inner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      min-height: 58px; padding: 8px 0; flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-icon {
+      width: 36px; height: 36px; border: 1.5px solid #111111; background: #F4F2EC;
+      padding: 3px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .brand-title { font-weight: 900; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; line-height: 1.1; }
+    .brand-sub { font-size: 10px; color: #525252; letter-spacing: 0.14em; text-transform: uppercase; }
+    .nav-links { display: flex; align-items: center; gap: 18px; font-size: 11px; font-weight: 800; letter-spacing: 0.13em; text-transform: uppercase; }
+    .nav-links a:hover { color: #D92B2B; }
+    .nav-actions { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border: 2px solid #111111; font-weight: 900; text-transform: uppercase;
+      letter-spacing: 0.08em; cursor: pointer; transition: background 0.15s, color 0.15s;
+    }
+    .btn-sm { padding: 7px 12px; font-size: 11px; }
+    .btn-lg { padding: 15px 22px; font-size: 14px; }
+    .btn-red { background: #D92B2B; color: #FAFAF7; }
+    .btn-red:hover { background: #111111; }
+    .btn-blue { background: #1B3B6F; color: #FAFAF7; }
+    .btn-blue:hover { background: #111111; }
+    .btn-paper { background: #F4F2EC; color: #111111; }
+    .btn-paper:hover { background: #111111; color: #FAFAF7; }
+    .btn-ink { background: #111111; color: #FAFAF7; }
+    .btn-ink:hover { background: #D92B2B; }
+
+    /* Hero */
+    .hero { border-bottom: 2px solid #111111; background: #FAFAF7; }
+    .hero-grid { display: grid; grid-template-columns: 7fr 5fr; }
+    .hero-left { padding: 48px 40px 44px 0; border-right: 2px solid #111111; display: flex; flex-direction: column; justify-content: space-between; }
+    .kicker {
+      display: inline-flex; align-items: center; gap: 8px; border: 1.5px solid #111111;
+      background: #F4F2EC; padding: 5px 10px; font-size: 11px; font-weight: 800;
+      letter-spacing: 0.14em; text-transform: uppercase; width: fit-content; margin-bottom: 20px;
+    }
+    .dot-red { width: 9px; height: 9px; background: #D92B2B; display: inline-block; }
+    .hero-year { font-size: 92px; font-weight: 900; line-height: 0.82; letter-spacing: -0.05em; color: #D92B2B; margin-bottom: 12px; }
+    .hero-h1 { font-size: 46px; font-weight: 900; line-height: 0.94; letter-spacing: -0.03em; text-transform: uppercase; }
+    .hero-desc {
+      margin-top: 20px; font-size: 15px; color: #2b2b2b; border-left: 4px solid #111111;
+      padding-left: 16px; max-width: 600px;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+    .stats-strip {
+      display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 24px;
+      border: 2px solid #111111; background: #F4F2EC;
+    }
+    .stat-cell { padding: 12px 14px; border-right: 2px solid #111111; }
+    .stat-cell:last-child { border-right: 0; }
+    .stat-val { font-size: 20px; font-weight: 900; line-height: 1; }
+    .stat-lbl { font-size: 10px; font-weight: 800; color: #525252; text-transform: uppercase; letter-spacing: 0.08em; margin-top: 4px; }
+
+    /* Hero Right Theater Panel */
+    .hero-right {
+      background: #111111; color: #FAFAF7; padding: 32px;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 20px;
+    }
+    .panel-bar {
+      display: flex; align-items: center; justify-content: space-between;
+      border-bottom: 1px solid rgba(250,250,247,0.25); padding-bottom: 12px;
+      font-size: 11px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase;
+    }
+    .radar-box { border: 1px solid rgba(250,250,247,0.25); background: #181B20; padding: 14px; }
+    .sprite-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px solid rgba(250,250,247,0.2); }
+    .sprite-card { background: #F4F2EC; color: #111111; border: 1px solid #111111; padding: 8px 4px; text-align: center; }
+    .sprite-card img { width: 44px; height: 44px; object-fit: contain; display: block; margin: 0 auto 4px; }
+    .sprite-card span { font-size: 9px; font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; display: block; }
+
+    /* Sections */
+    .section { border-bottom: 2px solid #111111; padding: 52px 0; }
+    .section-alt { background: #FAFAF7; }
+    .sec-kicker { font-size: 12px; font-weight: 900; letter-spacing: 0.18em; text-transform: uppercase; color: #D92B2B; margin-bottom: 8px; }
+    .sec-title { font-size: 32px; font-weight: 900; text-transform: uppercase; letter-spacing: -0.02em; line-height: 1.05; margin-bottom: 28px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); border: 2px solid #111111; background: #F4F2EC; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+
+    .card { border: 2px solid #111111; background: #FAFAF7; padding: 22px; display: flex; flex-direction: column; justify-content: space-between; }
+    .card-paper { background: #F4F2EC; }
+    .card-code { font-size: 10px; font-weight: 900; letter-spacing: 0.16em; color: #525252; text-transform: uppercase; border-bottom: 1px solid rgba(17,17,17,0.2); padding-bottom: 8px; margin-bottom: 12px; }
+    .card h3 { font-size: 18px; font-weight: 900; text-transform: uppercase; line-height: 1.15; margin-bottom: 10px; }
+    .card p { font-size: 13px; color: #333333; }
+
+    .bloc-card { border: 2px solid #111111; background: #F4F2EC; display: flex; flex-direction: column; }
+    .bloc-stripe { height: 10px; border-bottom: 1.5px solid #111111; }
+    .bloc-body { padding: 14px; flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
+    .bloc-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(17,17,17,0.2); }
+    .tag { font-size: 10px; font-weight: 900; padding: 2px 6px; border: 1px solid #111111; background: #FAFAF7; }
+
+    .timeline-cell { padding: 20px; border-right: 2px solid #111111; }
+    .timeline-cell:last-child { border-right: 0; }
+    .timeline-year { font-size: 30px; font-weight: 900; color: #D92B2B; line-height: 1; margin-bottom: 8px; }
+
+    .ctrl-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .ctrl-box { border: 2px solid #111111; background: #FAFAF7; padding: 12px; }
+    .ctrl-key { font-size: 12px; font-weight: 900; color: #D92B2B; }
+    .ctrl-desc { font-size: 12px; color: #222222; margin-top: 2px; }
+
+    footer { background: #111111; color: #FAFAF7; padding: 34px 0; }
+    .footer-inner { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+
+    @media (max-width: 960px) {
+      .hero-grid, .grid-3, .grid-5, .grid-4, .grid-2 { grid-template-columns: 1fr; }
+      .hero-left { padding: 32px 0; border-right: 0; border-bottom: 2px solid #111111; }
+      .hero-year { font-size: 64px; }
+      .hero-h1 { font-size: 32px; }
+      .nav-links { display: none; }
+      .timeline-cell { border-right: 0; border-bottom: 2px solid #111111; }
+      .timeline-cell:last-child { border-bottom: 0; }
+      .stats-strip { grid-template-columns: repeat(2, 1fr); }
+      .stat-cell:nth-child(2) { border-right: 0; }
+      .stat-cell:nth-child(1), .stat-cell:nth-child(2) { border-bottom: 2px solid #111111; }
+      .ctrl-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <!-- MASTHEAD -->
+  <header class="masthead">
+    <div class="container masthead-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-label="FuyukiVerse Double-Headed Eagle">
+          <svg viewBox="0 0 120 120" width="28" height="28" role="img">
+            <g transform="translate(0 -2)">
+              <path d="M57 71C46 70 39 66 33 60L5 37C4 45 8 52 13 56L26 66L7 54C7 61 11 67 16 70L28 77L12 68C14 75 20 81 31 84L19 81C24 88 32 91 42 90L35 94C44 96 53 93 60 87Z" fill="#111111"/>
+              <path d="M57 71C46 70 39 66 33 60L5 37C4 45 8 52 13 56L26 66L7 54C7 61 11 67 16 70L28 77L12 68C14 75 20 81 31 84L19 81C24 88 32 91 42 90L35 94C44 96 53 93 60 87Z" fill="#111111" transform="translate(120 0) scale(-1 1)"/>
+              <path d="M59 76C48 71 44 64 43 57C42 52 38 48 32 48L23 49L28 43L23 42L29 35C31 32 36 31 41 32C51 34 57 44 58 53L61 63Z" fill="#111111"/>
+              <path d="M59 76C48 71 44 64 43 57C42 52 38 48 32 48L23 49L28 43L23 42L29 35C31 32 36 31 41 32C51 34 57 44 58 53L61 63Z" fill="#111111" transform="translate(120 0) scale(-1 1)"/>
+              <path d="M46 67C48 59 54 55 60 55C66 55 72 59 74 67L78 84L70 91L79 105L68 102L60 110L52 102L41 105L50 91L42 84Z" fill="#111111"/>
+              <path d="M49 17L54 21L60 13L66 21L71 17L69 30H51Z" fill="#111111"/>
+            </g>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">FUYUKIVERSE 1935</div>
+          <div class="brand-sub mono">A003 SEASON 6 • CODENAME RRR</div>
+        </div>
+      </div>
+
+      <nav class="nav-links">
+        <a href="#systems" data-en="Systems" data-th="ระบบเกม">Systems</a>
+        <a href="#blocs" data-en="5 Blocs" data-th="5 กลุ่มอำนาจ">5 Blocs</a>
+        <a href="#lore" data-en="1935 Lore" data-th="เนื้อเรื่อง">1935 Lore</a>
+        <a href="#controls" data-en="Controls" data-th="การควบคุม">Controls</a>
+        <a href="#platforms" data-en="Download" data-th="ดาวน์โหลด">Download</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="langToggle" class="btn btn-sm btn-paper mono" type="button">EN / ไทย</button>
+        <a class="btn btn-sm btn-red" href="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/#play" target="_blank" rel="noopener noreferrer" data-en="Play Now ↗" data-th="เล่นเลย ↗">Play Now ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="container hero-grid">
+      <div class="hero-left">
+        <div>
+          <div class="kicker mono">
+            <span class="dot-red"></span>
+            <span data-en="DUAL-LAYER 1935 GRAND RTS • WEB &amp; OFFLINE ANDROID" data-th="มหาสงครามยุทธศาสตร์สองชั้น 1935 • เว็บและแอนดรอยด์ออฟไลน์">DUAL-LAYER 1935 GRAND RTS • WEB &amp; OFFLINE ANDROID</span>
+          </div>
+          <div class="hero-year mono">1935</div>
+          <h1 class="hero-h1" data-en="FUYUKIVERSE: THE PROMISE OF HEARTLAND" data-th="ฟุยุกิเวิร์ส: คำสัญญาแห่งฮาร์ทแลนด์">FUYUKIVERSE: THE PROMISE OF HEARTLAND</h1>
+          <p class="hero-desc" data-en="Command any of 54 canonical 1935 nations across 1,787 razor-sharp Voronoi SVG provinces, manage global diplomacy and supply lines, then zoom directly into Company of Heroes–inspired 2D isometric tactical RTS battles." data-th="บัญชาการชาติใดก็ได้จากทั้งหมด 54 ชาติในจักรวาลปี 1935 บนแผนที่เวกเตอร์ SVG 1,787 จังหวัด คุมการทูตและเส้นทางส่งกำลังบำรุง แล้วซูมเข้าสู่สมรภูมิไอโซเมตริกสไตล์ Company of Heroes แบบเรียลไทม์">Command any of 54 canonical 1935 nations across 1,787 razor-sharp Voronoi SVG provinces, manage global diplomacy and supply lines, then zoom directly into Company of Heroes–inspired 2D isometric tactical RTS battles.</p>
+        </div>
+
+        <div>
+          <div class="cta-row">
+            <a class="btn btn-lg btn-red" href="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/" target="_blank" rel="noopener noreferrer" data-en="▶ PLAY FREE IN BROWSER" data-th="▶ เล่นฟรีทันทีบนเว็บ">▶ PLAY FREE IN BROWSER</a>
+            <a class="btn btn-lg btn-blue" href="https://github.com/fuyukawa-mitsuki/fuyukiverse-heartland-rts/releases/latest/download/FuyukiVerse-1935-latest.apk" target="_blank" rel="noopener noreferrer" data-en="⬇ DOWNLOAD ANDROID APK" data-th="⬇ ดาวน์โหลด APK แอนดรอยด์">⬇ DOWNLOAD ANDROID APK</a>
+            <a class="btn btn-lg btn-paper" href="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/#skirmish" target="_blank" rel="noopener noreferrer" data-en="⚡ QUICK SKIRMISH" data-th="⚡ ศึกยุทธวิธีด่วน">⚡ QUICK SKIRMISH</a>
+          </div>
+
+          <div class="stats-strip mono">
+            <div class="stat-cell">
+              <div class="stat-val">1,787</div>
+              <div class="stat-lbl" data-en="SVG Provinces" data-th="จังหวัด SVG">SVG Provinces</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-val">54</div>
+              <div class="stat-lbl" data-en="Playable Nations" data-th="ชาติที่เล่นได้">Playable Nations</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-val">40×40</div>
+              <div class="stat-lbl" data-en="Isometric RTS" data-th="สมรภูมิ CoH">Isometric RTS</div>
+            </div>
+            <div class="stat-cell">
+              <div class="stat-val">100%</div>
+              <div class="stat-lbl" data-en="Free &amp; Offline" data-th="ฟรีและออฟไลน์">Free &amp; Offline</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Dark Theater Box -->
+      <div class="hero-right">
+        <div class="panel-bar mono">
+          <span><span class="dot-red"></span> <span data-en="THEATER DISPATCH // HEARTLAND" data-th="ศูนย์ปฏิบัติการฮาร์ทแลนด์">THEATER DISPATCH // HEARTLAND</span></span>
+          <span>v2.1</span>
+        </div>
+
+        <div class="radar-box">
+          <svg viewBox="0 0 420 205" width="100%" role="img" aria-label="1935 Heartland Strategic Theater">
+            <defs>
+              <pattern id="g" width="28" height="28" patternUnits="userSpaceOnUse">
+                <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#FAFAF7" stroke-opacity="0.08" stroke-width="1"/>
+              </pattern>
+            </defs>
+            <rect width="420" height="205" fill="url(#g)"/>
+            <polygon points="30,150 86,74 162,62 212,106 168,162 82,172" fill="#1B3B6F" fill-opacity="0.52" stroke="#FAFAF7" stroke-width="1.5"/>
+            <polygon points="162,62 260,40 362,72 386,144 290,166 212,106" fill="#D92B2B" fill-opacity="0.48" stroke="#FAFAF7" stroke-width="1.5"/>
+            <polygon points="168,162 212,106 290,166 234,192" fill="#B8860B" fill-opacity="0.45" stroke="#FAFAF7" stroke-width="1.2"/>
+            <polyline points="162,62 212,106 168,162" fill="none" stroke="#D92B2B" stroke-width="3.5" stroke-dasharray="6 4"/>
+            <path d="M 110 116 Q 170 84 242 94" fill="none" stroke="#FAFAF7" stroke-width="2" stroke-dasharray="4 4"/>
+            <circle cx="110" cy="116" r="5" fill="#FAFAF7"/>
+            <circle cx="242" cy="94" r="6" fill="#D92B2B" stroke="#FAFAF7" stroke-width="2"/>
+            <text x="58" y="102" fill="#FAFAF7" font-size="11" font-family="monospace" font-weight="bold">BERLIN • ATO</text>
+            <text x="252" y="86" fill="#FAFAF7" font-size="11" font-family="monospace" font-weight="bold">HEARTLAND</text>
+            <text x="190" y="182" fill="#E8E4DA" font-size="10" font-family="monospace">TREATY OF ROME</text>
+          </svg>
+
+          <div class="sprite-row mono">
+            <div class="sprite-card">
+              <img src="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/sprites/unit_infantry.png" alt="Infantry" onerror="this.style.display='none'"/>
+              <span data-en="Infantry" data-th="ทหารราบ">Infantry</span>
+            </div>
+            <div class="sprite-card">
+              <img src="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/sprites/unit_tank.png" alt="Tank" onerror="this.style.display='none'"/>
+              <span data-en="Armor" data-th="รถถังกลาง">Armor</span>
+            </div>
+            <div class="sprite-card">
+              <img src="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/sprites/unit_artillery.png" alt="Artillery" onerror="this.style.display='none'"/>
+              <span data-en="Artillery" data-th="ปืนใหญ่">Artillery</span>
+            </div>
+            <div class="sprite-card">
+              <img src="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/sprites/bld_hq.png" alt="HQ" onerror="this.style.display='none'"/>
+              <span data-en="Base HQ" data-th="ฐานบัญชาการ">Base HQ</span>
+            </div>
+          </div>
+        </div>
+
+        <a class="btn btn-sm btn-paper mono" style="width:100%;" href="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/#campaign" target="_blank" rel="noopener noreferrer" data-en="PICK ANY OF 54 NATIONS →" data-th="เลือกเล่น 54 ชาติทันที →">PICK ANY OF 54 NATIONS →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- 01 SYSTEMS -->
+  <section id="systems" class="section">
+    <div class="container">
+      <div class="sec-kicker mono" data-en="01 // DUAL-LAYER WARFARE" data-th="01 // สงครามยุทธศาสตร์สองระดับ">01 // DUAL-LAYER WARFARE</div>
+      <h2 class="sec-title" data-en="Global Grand Strategy Meets Company of Heroes RTS" data-th="แผนที่ยุทธศาสตร์โลก ผสานสมรภูมิเรียลไทม์สไตล์ Company of Heroes">Global Grand Strategy Meets Company of Heroes RTS</h2>
+      <div class="grid-3">
+        <article class="card">
+          <div>
+            <div class="card-code mono">LAYER 01 // GRAND STRATEGY</div>
+            <h3 data-en="1,787 Voronoi SVG Provinces" data-th="แผนที่เวกเตอร์ SVG 1,787 จังหวัด">1,787 Voronoi SVG Provinces</h3>
+            <p data-en="Zero modern borders, dense European Heartland theaters, sea-lane island bridges, multi-hop BFS army marches, Supply Lines &amp; Encirclement (-35% combat penalty), Campaign Victory/Defeat, and pulsing red active war frontlines." data-th="ไร้เส้นเขตแดนยุคใหม่ จังหวัดหนาแน่นในยุโรปและเอเชีย เชื่อมทุกเกาะด้วยเส้นทางเดินเรือ ระบบเส้นทางส่งกำลังบำรุงและการปิดล้อม (-35%) พร้อมแนวรบสีแดงกะพริบสด">Zero modern borders, dense European Heartland theaters, sea-lane island bridges, multi-hop BFS army marches, Supply Lines &amp; Encirclement (-35% combat penalty), Campaign Victory/Defeat, and pulsing red active war frontlines.</p>
+          </div>
+        </article>
+
+        <article class="card">
+          <div>
+            <div class="card-code mono">LAYER 02 // TACTICAL RTS</div>
+            <h3 data-en="Painterly 2D Isometric Combat" data-th="สมรภูมิไอโซเมตริกสร้างฐานแบบเรียลไทม์">Painterly 2D Isometric Combat</h3>
+            <p data-en="Build HQs, Barracks, Armor Foundries, Artillery Parks &amp; Bunkers across 7 biomes with fordable rivers &amp; bridges. Master Cover (+30%), Suppression (-45% speed), Tank Flank Armor (+40% FLANK!), 3-Rank Veterancy, Retreat to HQ, and Atomic Strike." data-th="สร้างฐานทัพ โรงทหาร โรงงานรถถัง และป้อมปราการใน 7 ภูมิประเทศ พร้อมแม่น้ำและสะพาน ใช้ที่กำบัง (+30%) การกดดัน ยิงขนาบข้างรถถัง (+40%) ยศทหารผ่านศึก ถอนกำลังกลับ HQ และอาวุธปรมาณู">Build HQs, Barracks, Armor Foundries, Artillery Parks &amp; Bunkers across 7 biomes with fordable rivers &amp; bridges. Master Cover (+30%), Suppression (-45% speed), Tank Flank Armor (+40% FLANK!), 3-Rank Veterancy, Retreat to HQ, and Atomic Strike.</p>
+          </div>
+        </article>
+
+        <article class="card">
+          <div>
+            <div class="card-code mono">DUAL-PLATFORM // 60 FPS</div>
+            <h3 data-en="Instant Web + Offline Android APK" data-th="เล่นได้ทันทีบนเว็บและ APK ออฟไลน์">Instant Web + Offline Android APK</h3>
+            <p data-en="Powered by a pooled zero-leak PixiJS v8 engine, smooth blurred Fog-of-War, and procedural 1935 Web Audio. Loads in <235 KB on Web and ships as a signed offline Android APK that auto-updates from main." data-th="เอนจิน PixiJS v8 แบบ Pooled ลื่นไหล 60 FPS หมอกสงครามนุ่มนวล เพลงประกอบปี 1935 สังเคราะห์สด โหลดไวบนเว็บ (<235 KB) พร้อมไฟล์ Android APK เล่นออฟไลน์ได้ 100%">Powered by a pooled zero-leak PixiJS v8 engine, smooth blurred Fog-of-War, and procedural 1935 Web Audio. Loads in &lt;235 KB on Web and ships as a signed offline Android APK that auto-updates from main.</p>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 BLOCS -->
+  <section id="blocs" class="section section-alt">
+    <div class="container">
+      <div class="sec-kicker mono" data-en="02 // FIVE IDEOLOGICAL BLOCS OF 1935" data-th="02 // ห้ากลุ่มมหาอำนาจแห่งปี 1935">02 // FIVE IDEOLOGICAL BLOCS OF 1935</div>
+      <h2 class="sec-title" data-en="Every Single Nation Is Playable (All 54 Countries)" data-th="เลือกบัญชาการได้ทุกประเทศทั้ง 54 ชาติในจักรวาลฟุยุกิเวิร์ส">Every Single Nation Is Playable (All 54 Countries)</h2>
+      <div class="grid-5">
+        <div class="bloc-card">
+          <div class="bloc-stripe" style="background:#1B3B6F;"></div>
+          <div class="bloc-body">
+            <div>
+              <div class="mono" style="font-size:10px;font-weight:900;color:#525252;">ATO</div>
+              <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin:4px 0;">Atlantic Treaty Org</h3>
+              <p style="font-size:12px;color:#444;" data-en="Trans-Atlantic democratic &amp; industrial powerhouse anchored by London, Paris, Berlin &amp; Washington." data-th="พันธมิตรมหาอำนาจแอตแลนติก นำโดยอังกฤษ ฝรั่งเศส เยอรมนี และสหรัฐอเมริกา">Trans-Atlantic democratic &amp; industrial powerhouse anchored by London, Paris, Berlin &amp; Washington.</p>
+            </div>
+            <div class="bloc-tags mono"><span class="tag">GBR</span><span class="tag">FRA</span><span class="tag">DEU</span><span class="tag">USA</span></div>
+          </div>
+        </div>
+
+        <div class="bloc-card">
+          <div class="bloc-stripe" style="background:#2E7D32;"></div>
+          <div class="bloc-body">
+            <div>
+              <div class="mono" style="font-size:10px;font-weight:900;color:#525252;">IFN</div>
+              <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin:4px 0;">Imperial Federation</h3>
+              <p style="font-size:12px;color:#444;" data-en="Global maritime commonwealth spanning Canada, India, Australia, South Africa &amp; New Zealand." data-th="เครือจักรภพและสหพันธรัฐจักรวรรดิครอบคลุมแคนาดา อินเดีย ออสเตรเลีย และแอฟริกาใต้">Global maritime commonwealth spanning Canada, India, Australia, South Africa &amp; New Zealand.</p>
+            </div>
+            <div class="bloc-tags mono"><span class="tag">IND</span><span class="tag">CAN</span><span class="tag">AUS</span><span class="tag">ZAF</span></div>
+          </div>
+        </div>
+
+        <div class="bloc-card">
+          <div class="bloc-stripe" style="background:#D92B2B;"></div>
+          <div class="bloc-body">
+            <div>
+              <div class="mono" style="font-size:10px;font-weight:900;color:#525252;">EURASIAN UNION</div>
+              <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin:4px 0;">Eurasian Union</h3>
+              <p style="font-size:12px;color:#444;" data-en="Continental Heartland juggernaut driven by Tri-Directorate Russia and Eastern steppe mobilization." data-th="ยักษ์ใหญ่แห่งยูเรเซียฮาร์ทแลนด์ นำโดยคณะไตรผู้นำรัสเซียและกำลังพลมหาศาล">Continental Heartland juggernaut driven by Tri-Directorate Russia and Eastern steppe mobilization.</p>
+            </div>
+            <div class="bloc-tags mono"><span class="tag">RUS</span><span class="tag">HUN</span><span class="tag">BGR</span></div>
+          </div>
+        </div>
+
+        <div class="bloc-card">
+          <div class="bloc-stripe" style="background:#B8860B;"></div>
+          <div class="bloc-body">
+            <div>
+              <div class="mono" style="font-size:10px;font-weight:900;color:#525252;">TREATY OF ROME</div>
+              <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin:4px 0;">Treaty of Rome</h3>
+              <p style="font-size:12px;color:#444;" data-en="Mediterranean revisionist axis forged around Italy's Imperium Secundum ambitions." data-th="แกนอำนาจเมดิเตอร์เรเนียนและจักรวรรดิโรมันที่สองภายใต้การนำของอิตาลี">Mediterranean revisionist axis forged around Italy's Imperium Secundum ambitions.</p>
+            </div>
+            <div class="bloc-tags mono"><span class="tag">ITA</span><span class="tag">ESP</span><span class="tag">PRT</span></div>
+          </div>
+        </div>
+
+        <div class="bloc-card">
+          <div class="bloc-stripe" style="background:#8E24AA;"></div>
+          <div class="bloc-body">
+            <div>
+              <div class="mono" style="font-size:10px;font-weight:900;color:#525252;">AUF</div>
+              <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin:4px 0;">Asian United Front</h3>
+              <p style="font-size:12px;color:#444;" data-en="Rising Pacific and East Asian coalition uniting Imperial Japan, China's Steel Cavalry, and Siam." data-th="แนวร่วมเอเชียที่ผสานราชนาวีญี่ปุ่น ทหารม้าเหล็กจีน และสยามเข้าด้วยกัน">Rising Pacific and East Asian coalition uniting Imperial Japan, China's Steel Cavalry, and Siam.</p>
+            </div>
+            <div class="bloc-tags mono"><span class="tag">JPN</span><span class="tag">CHI</span><span class="tag">THA</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 LORE TIMELINE -->
+  <section id="lore" class="section">
+    <div class="container">
+      <div class="sec-kicker mono" data-en="03 // THE PROMISE OF HEARTLAND (1919–1935)" data-th="03 // เส้นเวลาประวัติศาสตร์ (1919–1935)">03 // THE PROMISE OF HEARTLAND (1919–1935)</div>
+      <h2 class="sec-title" data-en="Canonical FuyukiVerse A003 Season 6 Timeline" data-th="เส้นเวลาประวัติศาสตร์จักรวาลฟุยุกิเวิร์ส ซีซัน 6">Canonical FuyukiVerse A003 Season 6 Timeline</h2>
+      <div class="grid-4">
+        <div class="timeline-cell">
+          <div class="timeline-year mono">1919</div>
+          <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin-bottom:6px;" data-en="Conrad's Peace" data-th="สันติภาพแห่งคอนราด">Conrad's Peace</h3>
+          <p style="font-size:12px;color:#333;" data-en="The Great War concludes in an uneasy armistice, leaving empires half-reformed and borders primed for flashpoints." data-th="มหาสงครามยุติลงอย่างเปราะบาง ทิ้งจักรวรรดิและพรมแดนยุโรปให้เต็มไปด้วยความตึงเครียด">The Great War concludes in an uneasy armistice, leaving empires half-reformed and borders primed for flashpoints.</p>
+        </div>
+        <div class="timeline-cell">
+          <div class="timeline-year mono">1929</div>
+          <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin-bottom:6px;" data-en="Five Rival Blocs" data-th="ห้ากลุ่มมหาอำนาจ">Five Rival Blocs</h3>
+          <p style="font-size:12px;color:#333;" data-en="ATO, IFN, the Eurasian Union, Treaty of Rome, and the Asian United Front lock the globe in a five-way arms race." data-th="ห้าขั้วอำนาจโลกแบ่งแยกทวีปและแข่งขันสะสมกำลังรบอย่างดุเดือด">ATO, IFN, the Eurasian Union, Treaty of Rome, and the Asian United Front lock the globe in a five-way arms race.</p>
+        </div>
+        <div class="timeline-cell">
+          <div class="timeline-year mono">1933</div>
+          <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin-bottom:6px;" data-en="Schism &amp; Tri-Directorate" data-th="วิกฤตศาสนจักรและรัสเซีย">Schism &amp; Tri-Directorate</h3>
+          <p style="font-size:12px;color:#333;" data-en="The Catholic Schism shakes Central Europe while Moscow rallies under a military Tri-Directorate." data-th="วิกฤตศาสนจักรสั่นคลอนยุโรปกลาง ขณะที่มอสโกผนึกกำลังภายใต้คณะไตรผู้นำ">The Catholic Schism shakes Central Europe while Moscow rallies under a military Tri-Directorate.</p>
+        </div>
+        <div class="timeline-cell">
+          <div class="timeline-year mono">1935</div>
+          <h3 style="font-size:15px;font-weight:900;text-transform:uppercase;margin-bottom:6px;" data-en="Codename RRR" data-th="รหัสปฏิบัติการ RRR">Codename RRR</h3>
+          <p style="font-size:12px;color:#333;" data-en="Crises erupt from Mongolia to Palestine. Whoever commands the Eurasian Heartland commands the world." data-th="วิกฤตปะทุตั้งแต่มองโกเลียถึงปาเลสไตน์ ผู้ใดครองฮาร์ทแลนด์ ผู้นั้นคือผู้ครองโลก">Crises erupt from Mongolia to Palestine. Whoever commands the Eurasian Heartland commands the world.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 04 CONTROLS -->
+  <section id="controls" class="section section-alt">
+    <div class="container">
+      <div class="sec-kicker mono" data-en="04 // MODERN RTS HYBRID &amp; TOUCH CONTROLS" data-th="04 // การควบคุม (พีซีและมือถือ)">04 // MODERN RTS HYBRID &amp; TOUCH CONTROLS</div>
+      <h2 class="sec-title" data-en="Precision Command on Desktop, Tablet &amp; Android" data-th="ควบคุมแม่นยำทั้งคีย์บอร์ดและหน้าจอสัมผัส">Precision Command on Desktop, Tablet &amp; Android</h2>
+      <div class="ctrl-grid mono">
+        <div class="ctrl-box"><div class="ctrl-key">WASD / ARROWS</div><div class="ctrl-desc" data-en="Pan Battlefield Camera" data-th="เลื่อนกล้องสนามรบ">Pan Battlefield Camera</div></div>
+        <div class="ctrl-box"><div class="ctrl-key">LMB / DRAG</div><div class="ctrl-desc" data-en="Select / Box Select Squads" data-th="เลือก / ลากกรอบหน่วยรบ">Select / Box Select Squads</div></div>
+        <div class="ctrl-box"><div class="ctrl-key">RMB</div><div class="ctrl-desc" data-en="Move / Disengage / Attack" data-th="เคลื่อนที่ / ถอนตัว / โจมตี">Move / Disengage / Attack</div></div>
+        <div class="ctrl-box"><div class="ctrl-key">Q / SHIFT+RMB</div><div class="ctrl-desc" data-en="Attack-Move Order" data-th="คำสั่งบุกโจมตี">Attack-Move Order</div></div>
+        <div class="ctrl-box"><div class="ctrl-key">R / G / X</div><div class="ctrl-desc" data-en="Retreat to HQ / Hold / Stop" data-th="ถอนกลับ HQ / ตรึงแนว / หยุด">Retreat to HQ / Hold / Stop</div></div>
+        <div class="ctrl-box"><div class="ctrl-key">CTRL+1..4 / TOUCH</div><div class="ctrl-desc" data-en="Control Groups &amp; Pinch Zoom" data-th="กลุ่มควบคุมและซูมสองนิ้ว">Control Groups &amp; Pinch Zoom</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 PLATFORMS -->
+  <section id="platforms" class="section">
+    <div class="container">
+      <div class="sec-kicker mono" data-en="05 // PLAY EVERYWHERE — AUTO-UPDATED" data-th="05 // เล่นได้ทุกแพลตฟอร์ม — อัปเดตอัตโนมัติ">05 // PLAY EVERYWHERE — AUTO-UPDATED</div>
+      <h2 class="sec-title" data-en="Play Instantly on Web or Install Offline Android APK" data-th="เล่นบนเว็บได้ทันที หรือติดตั้ง APK แอนดรอยด์แบบออฟไลน์">Play Instantly on Web or Install Offline Android APK</h2>
+      <div class="grid-2">
+        <div class="card">
+          <div>
+            <div class="card-code mono">PLATFORM 01 // WEB BROWSER (PC / MAC / MOBILE)</div>
+            <h3 data-en="Instant Browser Play (No Install)" data-th="เล่นบนเบราว์เซอร์ทันที (ไม่ต้องติดตั้ง)">Instant Browser Play (No Install)</h3>
+            <p data-en="Runs directly in Chrome, Edge, Safari, or Firefox with <235 KB initial entry payload, full SVG zoom, and local campaign saves." data-th="เปิดเล่นได้ทันทีบน Chrome, Safari, Edge หรือ Firefox โหลดไว (<235 KB) พร้อมระบบเซฟแคมเปญในเครื่อง">Runs directly in Chrome, Edge, Safari, or Firefox with &lt;235 KB initial entry payload, full SVG zoom, and local campaign saves.</p>
+          </div>
+          <div style="margin-top:20px;">
+            <a class="btn btn-lg btn-red" style="width:100%;" href="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/" target="_blank" rel="noopener noreferrer" data-en="▶ LAUNCH WEB VERSION" data-th="▶ เปิดเล่นเวอร์ชันเว็บ">▶ LAUNCH WEB VERSION</a>
+          </div>
+        </div>
+
+        <div class="card card-paper">
+          <div>
+            <div class="card-code mono">PLATFORM 02 // ANDROID APK (com.fuyukiverse.heartland1935)</div>
+            <h3 data-en="Signed Offline Android APK (~5 MB)" data-th="ไฟล์ APK แอนดรอยด์ออฟไลน์ (~5 MB)">Signed Offline Android APK (~5 MB)</h3>
+            <p data-en="100% offline playable with sticky fullscreen immersion, auto-rotate, FuyukiVerse Black Eagle icons, in-app update alerts, and in-place upgrades that keep your saved campaigns." data-th="เล่นออฟไลน์ได้ 100% เต็มจอไร้แถบเกะกะ ไอคอนนกอินทรีฟุยุกิเวิร์ส แจ้งเตือนอัปเดตในแอป และอัปเดตทับได้โดยเซฟไม่หาย">100% offline playable with sticky fullscreen immersion, auto-rotate, FuyukiVerse Black Eagle icons, in-app update alerts, and in-place upgrades that keep your saved campaigns.</p>
+          </div>
+          <div style="margin-top:20px;">
+            <a class="btn btn-lg btn-blue" style="width:100%;" href="https://github.com/fuyukawa-mitsuki/fuyukiverse-heartland-rts/releases/latest/download/FuyukiVerse-1935-latest.apk" target="_blank" rel="noopener noreferrer" data-en="⬇ DOWNLOAD LATEST APK" data-th="⬇ ดาวน์โหลด APK ล่าสุด">⬇ DOWNLOAD LATEST APK</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FOOTER -->
+  <footer>
+    <div class="container footer-inner">
+      <div class="brand">
+        <div class="brand-icon" style="border-color:#FAFAF7;">
+          <svg viewBox="0 0 120 120" width="26" height="26" role="img">
+            <g transform="translate(0 -2)">
+              <path d="M57 71C46 70 39 66 33 60L5 37C4 45 8 52 13 56L26 66L7 54C7 61 11 67 16 70L28 77L12 68C14 75 20 81 31 84L19 81C24 88 32 91 42 90L35 94C44 96 53 93 60 87Z" fill="#111111"/>
+              <path d="M57 71C46 70 39 66 33 60L5 37C4 45 8 52 13 56L26 66L7 54C7 61 11 67 16 70L28 77L12 68C14 75 20 81 31 84L19 81C24 88 32 91 42 90L35 94C44 96 53 93 60 87Z" fill="#111111" transform="translate(120 0) scale(-1 1)"/>
+              <path d="M59 76C48 71 44 64 43 57C42 52 38 48 32 48L23 49L28 43L23 42L29 35C31 32 36 31 41 32C51 34 57 44 58 53L61 63Z" fill="#111111"/>
+              <path d="M59 76C48 71 44 64 43 57C42 52 38 48 32 48L23 49L28 43L23 42L29 35C31 32 36 31 41 32C51 34 57 44 58 53L61 63Z" fill="#111111" transform="translate(120 0) scale(-1 1)"/>
+              <path d="M46 67C48 59 54 55 60 55C66 55 72 59 74 67L78 84L70 91L79 105L68 102L60 110L52 102L41 105L50 91L42 84Z" fill="#111111"/>
+              <path d="M49 17L54 21L60 13L66 21L71 17L69 30H51Z" fill="#111111"/>
+            </g>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">FUYUKIVERSE: THE PROMISE OF HEARTLAND</div>
+          <div class="brand-sub mono" style="color:#AAAAAA;">FUYUKIVERSE NETWORK • A003 SEASON 6 • CODENAME RRR</div>
+        </div>
+      </div>
+
+      <div class="mono" style="font-size:11px;display:flex;gap:16px;flex-wrap:wrap;">
+        <a href="https://fuyukawa-mitsuki.github.io/fuyukiverse-heartland-rts/" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">Web App</a>
+        <a href="https://github.com/fuyukawa-mitsuki/fuyukiverse-heartland-rts/releases/latest" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">Android Releases</a>
+        <a href="https://github.com/fuyukawa-mitsuki/fuyukiverse-heartland-rts" target="_blank" rel="noopener noreferrer" style="text-decoration:underline;">GitHub Repo</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      var lang = 'en';
+      var btn = document.getElementById('langToggle');
+      function applyLang() {
+        var nodes = document.querySelectorAll('[data-en][data-th]');
+        for (var i = 0; i < nodes.length; i++) {
+          nodes[i].textContent = nodes[i].getAttribute(lang === 'th' ? 'data-th' : 'data-en');
+        }
+        btn.textContent = lang === 'en' ? 'EN / ไทย' : 'ไทย / EN';
+        document.documentElement.lang = lang;
+      }
+      btn.addEventListener('click', function () {
+        lang = lang === 'en' ? 'th' : 'en';
+        applyLang();
+      });
+    })();
+  </script>
+</body>
+</html>

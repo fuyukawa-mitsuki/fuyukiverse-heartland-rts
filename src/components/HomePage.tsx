@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Play,
@@ -15,6 +15,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { BLOCS, BlocId, FACTIONS } from '../data/factions';
+import {
+  FACTION_ART_METADATA,
+  MAJOR_ART_FACTIONS,
+  MajorArtFactionId,
+  getBuildingSpriteUrl,
+  getUnitSpriteUrl,
+} from '../data/factionSprites';
 import { PROVINCE_COUNT, TOTAL_NATIONS } from '../data/worldStats';
 import { UI_STRINGS, tText, tr } from '../data/i18n';
 import { QuickFlashpointPreset, useGameStore } from '../store/gameStore';
@@ -154,6 +161,7 @@ export const HomePage: React.FC = () => {
     startQuickFlashpoint,
   } = useGameStore();
 
+  const [showcaseFaction, setShowcaseFaction] = useState<MajorArtFactionId>('DEU');
   const isTh = lang === 'th';
   const nativeAndroid = isNativeAndroid();
   const appVersion = getAppVersion();
@@ -434,24 +442,66 @@ export const HomePage: React.FC = () => {
                   </text>
                 </svg>
 
-                {/* Painterly WWII Sprite Strip */}
-                <div className="grid grid-cols-4 gap-2 mt-3 pt-3 border-t border-[#FAFAF7]/20">
-                  {[
-                    ['./sprites/unit_infantry.png', isTh ? 'ทหารราบ' : 'INFANTRY'],
-                    ['./sprites/unit_tank.png', isTh ? 'รถถังกลาง' : 'ARMOR'],
-                    ['./sprites/unit_artillery.png', isTh ? 'ปืนใหญ่' : 'ARTILLERY'],
-                    ['./sprites/bld_hq.png', isTh ? 'ฐานบัญชาการ' : 'BASE HQ'],
-                  ].map(([src, label]) => (
-                    <div
-                      key={label}
-                      className="bg-[#F4F2EC] text-[#111111] border border-[#111111] p-1.5 flex flex-col items-center"
-                    >
-                      <img src={src} alt={label} className="w-11 h-11 object-contain" loading="lazy" />
-                      <span className="font-mono-num text-[9px] font-bold uppercase mt-1 truncate">
-                        {label}
-                      </span>
+                {/* Interactive 8 Great Powers 1935 Arsenal Showcase (local ./sprites/ assets) */}
+                <div className="mt-3 pt-3 border-t border-[#FAFAF7]/20">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 mb-2">
+                    <span className="font-mono-num text-[9px] font-bold uppercase tracking-[0.14em] text-[#FAFAF7]/80">
+                      {isTh ? 'ชุดยุทโธปกรณ์ 8 มหาอำนาจ 1935' : '8 GREAT POWERS ARSENAL'} // {tText(FACTION_ART_METADATA[showcaseFaction].kitBadge, lang)}
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {MAJOR_ART_FACTIONS.map((fid) => {
+                        const active = showcaseFaction === fid;
+                        return (
+                          <button
+                            key={fid}
+                            type="button"
+                            onClick={() => {
+                              audioService.playClick();
+                              setShowcaseFaction(fid);
+                            }}
+                            className={`px-1.5 py-0.5 font-mono-num text-[9px] font-black uppercase border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-[#D92B2B] text-[#FAFAF7] border-[#FAFAF7]'
+                                : 'bg-[#111111]/60 text-[#FAFAF7]/80 border-[#FAFAF7]/35 hover:bg-[#FAFAF7] hover:text-[#111111]'
+                            }`}
+                          >
+                            {fid}
+                          </button>
+                        );
+                      })}
                     </div>
-                  ))}
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {[
+                      [
+                        getUnitSpriteUrl(showcaseFaction, 'infantry'),
+                        tText(FACTION_ART_METADATA[showcaseFaction].unitLabels.infantry, lang),
+                      ],
+                      [
+                        getUnitSpriteUrl(showcaseFaction, 'medium_tank'),
+                        tText(FACTION_ART_METADATA[showcaseFaction].unitLabels.medium_tank, lang),
+                      ],
+                      [
+                        getUnitSpriteUrl(showcaseFaction, 'artillery'),
+                        tText(FACTION_ART_METADATA[showcaseFaction].unitLabels.artillery, lang),
+                      ],
+                      [
+                        getBuildingSpriteUrl(showcaseFaction, 'hq'),
+                        tText(FACTION_ART_METADATA[showcaseFaction].buildingLabels.hq, lang),
+                      ],
+                    ].map(([src, label]) => (
+                      <div
+                        key={`${showcaseFaction}-${label}`}
+                        className="bg-[#F4F2EC] text-[#111111] border border-[#111111] p-1.5 flex flex-col items-center"
+                        title={label}
+                      >
+                        <img src={src} alt={label} className="w-11 h-11 object-contain" loading="lazy" />
+                        <span className="font-mono-num text-[8px] font-bold uppercase mt-1 truncate max-w-full">
+                          {label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
 

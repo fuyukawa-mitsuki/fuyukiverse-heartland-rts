@@ -1,0 +1,160 @@
+{
+  "style_suffix": "2D isometric RTS game asset, crisp 3/4 top-down angled orthographic view, Company of Heroes and Hearts of Iron IV painterly 1935 interwar military illustration, rich weathered metal and fabric textures, crisp dark ink silhouette, isolated cleanly on a pure solid #FFFFFF white studio background, zero text, zero watermarks, zero UI frames, zero ground grid lines",
+  "wave_order": ["DEU", "GBR", "RUS", "JPN", "USA", "FRA", "ITA", "CHI"],
+  "drive_root_folder_id": "1jCdP_A1-WoUyW2o6AAOD3HhfcTSCtk_y",
+  "drive_subfolder_name": "FuyukiVerse_1935_2K_Art_Assets",
+  "factions": {
+    "DEU": {
+      "name": "German Reich (ATO Parliamentary Republic)",
+      "units": {
+        "infantry": "1935 German Reichswehr three-soldier rifle squad in feldgrau wool tunics and Stahlhelm steel helmets advancing with Kar98k rifles and MG34 light machine gun",
+        "anti_tank": "1935 German 3.7cm PaK 36 anti-tank gun painted dark panzer grey with spoked artillery shield and two Stahlhelm crewmen loading a shell",
+        "mechanized": "1935 German Sd.Kfz. 251 armored halftrack troop carrier in dark feldgrau with angled faceted hull plates, front wheels, rear caterpillar tracks, and forward pintle machine gun",
+        "medium_tank": "1935 German Panzer III / IV medium battle tank in dark panzer grey with boxy armored turret, short-medium 50mm cannon, crisp black-white-gold Republican cross insignia on turret side",
+        "artillery": "1935 German 10.5cm leFH 18 field howitzer in panzer grey with split-trail carriage, gun shield, brass shell crates, and two artillery crewmen",
+        "air_recon": "1935 German Bf 109 prototype low-wing monoplane fighter-bomber in sleek feldgrau and yellow nose trim, banked slightly in 3/4 top-down flight with spinning propeller blur"
+      },
+      "buildings": {
+        "hq": "1935 German Ruhr concrete-and-steel military field headquarters citadel, geometric brutalist bunker architecture with radio mast, armored observation cupola, sandbags, and black-red-gold Reichswehr command pennant",
+        "supply_depot": "1935 German Reichsbahn military field supply depot with timber loading dock, canvas tarpaulin crates, fuel drums, and narrow-gauge rail cart",
+        "barracks": "1935 German Kaserne red-brick and dark slate-roof military field barracks with courtyard sandbags and weapon racks",
+        "armor_foundry": "1935 German Krupp heavy armor workshop and tank repair foundry with sawtooth steel factory roof, overhead gantry crane, smokestack, and spare tank treads",
+        "artillery_battery": "1935 German Rheinmetall fortified artillery fire-base emplacement with octagonal concrete gun pit, camouflage netting, ammo bunker, and rangefinder tower",
+        "bunker": "1935 German steel-and-concrete pillbox casemate bunker with recessed machine-gun firing slit, barbed wire coils, and sandbag berm"
+      }
+    },
+    "GBR": {
+      "name": "United Kingdom of Great Britain and Ireland (IFN / ATO)",
+      "units": {
+        "infantry": "1935 British Royal Rifle three-soldier squad in khaki wool battle dress and flat-brimmed Brodie helmets advancing with Lee-Enfield rifles and Bren gun",
+        "anti_tank": "1935 British QF 2-pounder anti-tank gun on cruciform wheeled carriage in khaki green with two Brodie-helmet crewmen",
+        "mechanized": "1935 British Universal Bren Gun Carrier open-topped tracked armored scout vehicle in olive khaki with twin crewmen and Bren gun",
+        "medium_tank": "1935 British Cruiser Mk I / Matilda medium tank in khaki brown-green with multi-faceted riveted turret, side skirt plates, and subtle red-white-blue tactical flash",
+        "artillery": "1935 British QF 25-pounder field gun-howitzer on circular firing turntable in olive khaki with ammo limber and two Brodie-helmet gunners",
+        "air_recon": "1935 British RAF Hurricane-Spitfire prototype low-wing monoplane fighter in earth-and-green camouflage with crisp RAF red-white-blue wing roundels, banked in 3/4 flight"
+      },
+      "buildings": {
+        "hq": "1935 British Imperial field command headquarters in weathered Victorian red brick with sandbag parapet, wireless radio antenna, map tent annex, and Union crimson command pennant",
+        "supply_depot": "1935 British Royal Arsenal supply depot with corrugated iron Nissen storage shed, stacked wooden ammo boxes, petrol tins, and canvas awning",
+        "barracks": "1935 British regimental field barracks with stone-and-timber billet hut, pitched corrugated roof, sandbag entrance, and parade rifle rack",
+        "armor_foundry": "1935 British Vickers heavy vehicle motor pool and armor foundry with arched corrugated hangar, chain hoist, oil barrels, and spare bogie wheels",
+        "artillery_battery": "1935 British Royal Artillery gun park emplacement with semicircular sandbag revetment, canvas camouflage net, ammo dump, and spotting tripod",
+        "bunker": "1935 British hexagonal concrete-and-brick pillbox redoubt with embrasure slits, sandbag roof reinforcement, and barbed wire entanglement"
+      }
+    },
+    "RUS": {
+      "name": "Russian Federation (Eurasian Union)",
+      "units": {
+        "infantry": "1935 Russian Federation Eurasian Guard three-soldier rifle squad in long earthy olive-green greatcoats and round steel helmets with Mosin-Nagant rifles and DP-28 pan-magazine machine gun",
+        "anti_tank": "1935 Russian 45mm M1932 anti-tank gun in dark forest green with wide curved gun shield and two greatcoat crewmen",
+        "mechanized": "1935 Russian BA-10 six-wheeled heavy armored car in Eurasian forest green with sloping armored hood, rear twin wheels, and light turret gun",
+        "medium_tank": "1935 Russian BT-7 / T-28 medium battle tank in deep Eurasian olive-green with Christie large road wheels, sloped glacis, cylindrical turret, and crisp white-blue-red tricolor chevron",
+        "artillery": "1935 Russian 122mm M-30 heavy field howitzer in Eurasian green with stout barrel, spoked steel wheels, and two crewmen loading heavy shells",
+        "air_recon": "1935 Russian Polikarpov I-16 / Pe-2 compact tactical strike monoplane in dark Eurasian green with radial engine cowling, banked in 3/4 top-down flight"
+      },
+      "buildings": {
+        "hq": "1935 Russian Petrograd Constructivist concrete-and-granite military headquarters with bold angular tower, tall steel radio mast, sandbag barricades, and Eurasian green-gold pennant",
+        "supply_depot": "1935 Russian Trans-Siberian military supply depot with heavy timber log warehouse, snow-dusted tarpaulin crates, and fuel barrels",
+        "barracks": "1935 Russian Heartland Guard military barracks built of stout timber logs and green iron roof with stove chimney and sandbag sentry post",
+        "armor_foundry": "1935 Russian Ural tractor-and-tank heavy foundry with massive brick-and-steel industrial hall, twin tall smokestacks, and overhead crane",
+        "artillery_battery": "1935 Russian heavy howitzer earthen-and-timber fortified gun pit with stacked log revetment, ammunition dugout, and observation periscope",
+        "bunker": "1935 Russian reinforced concrete-and-timber DOT pillbox bunker with thick rounded dome embrasure and anti-tank hedgehog obstacles"
+      }
+    },
+    "JPN": {
+      "name": "Empire of Japan (Asian United Front)",
+      "units": {
+        "infantry": "1935 Imperial Japanese three-soldier infantry squad in mustard-khaki uniforms, Type 90 helmets with cloth neck flaps, Arisaka rifles with bayonets, and Type 11 light machine gun",
+        "anti_tank": "1935 Japanese Type 94 37mm low-profile anti-tank gun in mustard olive with wide angled shield and two crouching crewmen",
+        "mechanized": "1935 Japanese Type 1 Ho-Ha armored halftrack carrier in brown-ochre camouflage with curved open troop compartment and twin machine guns",
+        "medium_tank": "1935 Japanese Type 97 Chi-Ha medium battle tank in tri-tone mustard-ochre, earth-brown, and dark-green camouflage with horseshoe turret antenna and crisp crimson sun emblem",
+        "artillery": "1935 Japanese Type 91 105mm field howitzer in mustard-olive with spoked wheels, gun shield, wicker shell baskets, and two artillerymen",
+        "air_recon": "1935 Japanese Imperial low-wing monoplane fighter-bomber (A6M / Ki-27 prototype) in pale pearl-grey and dark green top camouflage with crimson wing roundels, banked in 3/4 flight"
+      },
+      "buildings": {
+        "hq": "1935 Imperial Japanese military command fortress headquarters combining dark curved-tile roof eaves over reinforced concrete lower bunker walls, radio mast, and vermilion sun command banner",
+        "supply_depot": "1935 Imperial Japanese field supply depot with timber-framed storehouse, woven bamboo mats over crates, fuel drums, and handcart",
+        "barracks": "1935 Imperial Japanese garrison barracks with dark timber siding, pitched gray tiled roof, sliding shutters, and sandbagged entrance",
+        "armor_foundry": "1935 Imperial Japanese Mitsubishi military tank foundry with dark steel-framed industrial bay, corrugated roof, gantry hoist, and spare road wheels",
+        "artillery_battery": "1935 Imperial Japanese fortified siege battery emplacement with timber-and-sandbag gun pit, woven camouflage canopy, and ammo crates",
+        "bunker": "1935 Imperial Japanese low-slung reinforced concrete and palm-log camouflaged pillbox bunker draped with foliage netting"
+      }
+    },
+    "USA": {
+      "name": "United States of America (Pax Americana)",
+      "units": {
+        "infantry": "1935 United States Federal three-soldier rifle squad in olive-drab field uniforms and M1917A1/M1 steel helmets with Springfield/Garand rifles and BAR automatic rifle",
+        "anti_tank": "1935 American 37mm M3 anti-tank gun on pneumatic rubber tires in olive drab with two helmeted crewmen",
+        "mechanized": "1935 American M2 / M3 White armored halftrack in olive drab with armored louvers, front winch bumper, rear rubber tracks, and white star emblem",
+        "medium_tank": "1935 American M2 / M3 early medium battle tank in olive drab with high riveted hull, cast-steel turret, crisp white five-point star marking, and heavy suspension",
+        "artillery": "1935 American M2A1 105mm field howitzer on heavy pneumatic tires in olive drab with split trails, fiber shell tubes, and two gunners",
+        "air_recon": "1935 American P-36 / P-38 tactical fighter-bomber in olive drab and silver aluminum finish with blue-white-red star wing insignia, banked in 3/4 flight"
+      },
+      "buildings": {
+        "hq": "1935 American field command headquarters featuring curved corrugated-steel Quonset command hut with timber porch, tall radio lattice tower, sandbag perimeter, and navy-blue star pennant",
+        "supply_depot": "1935 American mechanized logistics supply depot with open steel-truss canopy, palletized wooden crates, olive-drab fuel drums, and cargo truck trailer",
+        "barracks": "1935 American Federal camp barracks with neat prefabricated clapboard timber-and-tar-paper troop building, brick chimney, and gear racks",
+        "armor_foundry": "1935 American Detroit modular steel tank repair foundry with wide hangar doors, overhead yellow crane beam, welding booth, and armored hulls",
+        "artillery_battery": "1935 American 105mm fire base emplacement with circular sandbagged gun pit, stacked ammo pallets, field telephone wire reels, and camouflage net",
+        "bunker": "1935 American reinforced concrete machine-gun pillbox with wide stepped roof overhang, sandbag apron, and steel blast door"
+      }
+    },
+    "FRA": {
+      "name": "French Republic (ATO / Bastion of Verdun)",
+      "units": {
+        "infantry": "1935 French Republic Poilu three-soldier infantry squad in horizon-blue-olive greatcoats and crested Adrian steel helmets with MAS-36 rifles and FM 24/29 machine gun",
+        "anti_tank": "1935 French 25mm Hotchkiss anti-tank gun in matte French olive with low wheeled carriage and two Adrian-helmet crewmen",
+        "mechanized": "1935 French Citroën-Kégresse P17 halftrack carrier in blue-grey-olive with curved hood, rubber-band rear tracks, and light machine gun mount",
+        "medium_tank": "1935 French Char B1 bis heavy-medium battle tank in classic French olive-ochre-blue camouflage with tall cast APX turret, wrap-around caterpillar tracks, and tricolor roundel",
+        "artillery": "1935 French Canon de 75 mle 1897 quick-firing field gun in horizon blue-grey with hydropneumatic recoil cylinder and two Adrian-helmet crewmen",
+        "air_recon": "1935 French Dewoitine D.520 sleek low-wing monoplane fighter in French blue-grey and earth camouflage with blue-white-red wing roundels, banked in 3/4 flight"
+      },
+      "buildings": {
+        "hq": "1935 French Verdun-Maginot reinforced concrete casemate command headquarters with recessed steel turret cupola, armored blast doors, radio spire, and French tricolor pennant",
+        "supply_depot": "1935 French Maginot stone-and-concrete supply vault with arched depot doorway, wooden munitions crates, wine-and-water casks, and supply cart",
+        "barracks": "1935 French Caserne garrison barracks in cream limestone masonry with dark blue slate mansard roof, shuttered windows, and sandbagged portico",
+        "armor_foundry": "1935 French Renault armor assembly hall with arched glass-and-iron skylight roof, heavy gantry crane, smokestack, and cast tank turrets",
+        "artillery_battery": "1935 French Schneider fortified artillery emplacement with circular dressed-stone and concrete revetment, underground shell lift, and observation cupola",
+        "bunker": "1935 French Maginot concrete blockhouse bunker with domed armored steel cloche cupola, angled firing ports, and barbed wire"
+      }
+    },
+    "ITA": {
+      "name": "Kingdom of Italy (Treaty of Rome / Imperium Secundum)",
+      "units": {
+        "infantry": "1935 Italian Bersaglieri / Alpini three-soldier rifle squad in grigio-verde grey-green uniforms and feathered M33 steel helmets with Carcano rifles and Breda light machine gun",
+        "anti_tank": "1935 Italian Cannone da 47/32 Elefantino compact anti-tank gun in desert-olive with low gun shield and two M33-helmet crewmen",
+        "mechanized": "1935 Italian Autoblinda AB 40 sleek faceted armored car in grigio-verde grey-green with spare wheels mounted mid-hull and turret twin machine guns",
+        "medium_tank": "1935 Italian Fiat M11/39 - M13/40 medium tank in grigio-verde grey-green with riveted hull, compact rounded turret, and gold-crimson Roman aquila marking",
+        "artillery": "1935 Italian Obice da 100/17 medium field howitzer in grey-green with classic spoked steel wheels, curved shield, and two Italian artillerymen",
+        "air_recon": "1935 Italian Macchi MC.200 Saetta fighter-bomber in mottled Mediterranean olive-and-ochre camouflage with radial engine and crisp tricolor wing markings, banked in 3/4 flight"
+      },
+      "buildings": {
+        "hq": "1935 Italian Imperium Secundum Neo-Roman command headquarters in pale travertine stone with stripped-classical colonnade facade, armored bunker wing, radio mast, and crimson-gold eagle banner",
+        "supply_depot": "1935 Italian Mediterranean military supply depot with ochre stucco warehouse, terracotta tile awning, wooden ammo boxes, and fuel drums",
+        "barracks": "1935 Italian Legione garrison barracks in warm Mediterranean ochre stucco with terracotta tiled roof, arched courtyard entry, and sandbagged sentry post",
+        "armor_foundry": "1935 Italian Fiat-Ansaldo heavy armor works with vaulted masonry-and-steel industrial bay, brick chimney, crane rail, and spare tank hulls",
+        "artillery_battery": "1935 Italian Roman siege battery emplacement with stone-and-sandbag semicircular parapet, canvas sun-canopy, stacked 100mm shell crates, and rangefinder",
+        "bunker": "1935 Italian pale travertine-and-concrete Mediterranean pillbox bunker with reinforced firing embrasure, stacked stone wall, and barbed wire"
+      }
+    },
+    "CHI": {
+      "name": "Chinese Empire (Rommel's Steel Cavalry & Tiangong Palace)",
+      "units": {
+        "infantry": "1935 Chinese Empire elite three-soldier rifle squad in Prussian-blue-grey Sino-German uniforms with M35 Stahlhelm helmets, Mauser rifles, and ZB-26 light machine gun",
+        "anti_tank": "1935 Chinese Empire 37mm Krupp-Pak anti-tank gun in dark Prussian blue-grey with imperial gold shield trim and two helmeted crewmen",
+        "mechanized": "1935 Chinese Empire Steel Cavalry armored scout halftrack in dark Prussian blue-grey with sloped armored sides, gold imperial dragon stripe, and heavy machine gun",
+        "medium_tank": "1935 Chinese Empire Imperial Dragon medium battle tank (Sino-German Vickers-Panzer fusion) in dark Prussian blue-grey with imperial gold turret stripe, long gun, and dragon roundel",
+        "artillery": "1935 Chinese Empire Nanjing 105mm Krupp field howitzer in slate blue-grey with heavy gun shield, spoked wheels, and two imperial gunners",
+        "air_recon": "1935 Chinese Empire Curtiss Hawk III / Imperial monoplane fighter-bomber in dark blue-grey and gold wing tips with imperial emblem roundels, banked in 3/4 flight"
+      },
+      "buildings": {
+        "hq": "1935 Chinese Empire Tiangong command headquarters fusing upturned imperial tiled pagoda roof eaves atop a fortified gray-stone and concrete citadel with wireless tower and gold dragon banner",
+        "supply_depot": "1935 Chinese Empire military granary and supply depot with dark grey brick storehouse, curved grey tile roof, timber crates, and fuel barrels",
+        "barracks": "1935 Chinese Empire Nanjing military academy barracks with walled grey-brick courtyard, sweeping dark tiled eaves, red lacquered lintel, and sandbag gate",
+        "armor_foundry": "1935 Chinese Empire Steel Cavalry heavy arsenal foundry with grey brick industrial hall, steel skylight roof, overhead crane, smokestack, and gold crest banner",
+        "artillery_battery": "1935 Chinese Empire Dragon Siege artillery emplacement with grey-stone fortified gun bastion, sandbags, camouflage net, and shell stockpile",
+        "bunker": "1935 Chinese Empire imperial bastion concrete-and-grey-brick pillbox bunker with sloped embrasure roof, sandbag berm, and barbed wire"
+      }
+    }
+  }
+}

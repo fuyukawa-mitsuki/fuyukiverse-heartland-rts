@@ -10,6 +10,7 @@ import {
   REQUIRED_SPRITE_FILES,
 } from '../helpers/assetInspect';
 import { fileExists, readRepoFile, repoPath } from '../helpers/testUtils';
+import { getAllFactionSpritePaths } from '../../../src/data/factionSprites';
 
 describe('Tier 4.4 — Scenario 6: Full Web + Offline Android Capacitor Parity & GDD Documentation', () => {
   it('maintains 100% asset parity across public/, dist/, and android/app/src/main/assets/public/ (sprites, brand SVGs, icons, manifest)', () => {
@@ -27,6 +28,7 @@ describe('Tier 4.4 — Scenario 6: Full Web + Offline Android Capacitor Parity &
       'icons/icon-512.png',
       'icons/icon-512-maskable.png',
       ...REQUIRED_SPRITE_FILES.map((s) => `sprites/${s}`),
+      ...getAllFactionSpritePaths(),
     ];
 
     for (const rel of requiredSharedAssets) {

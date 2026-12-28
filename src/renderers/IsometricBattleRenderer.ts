@@ -1,5 +1,13 @@
 import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, Texture } from 'pixi.js';
-import { FACTIONS } from '../data/factions';
+import { FACTIONS, FactionId } from '../data/factions';
+import {
+  FactionArtSetId,
+  getBuildingSpriteUrl,
+  getUnitSpriteUrl,
+  getUniversalBuildingSpriteUrl,
+  getUniversalUnitSpriteUrl,
+  resolveFactionArtSet,
+} from '../data/factionSprites';
 import { BiomeType } from '../data/worldMap';
 import type { GraphicsQuality } from '../store/gameStore';
 import {
@@ -144,23 +152,23 @@ const BIOME_THEMES: Record<BiomeType, BiomeTheme> = {
   },
 };
 
-const BUILDING_SPRITE_URLS: Record<BuildingKind, string> = {
-  hq: './sprites/bld_hq.png',
-  barracks: './sprites/bld_barracks.png',
-  armor_foundry: './sprites/bld_foundry.png',
-  artillery_battery: './sprites/bld_artillery.png',
-  bunker: './sprites/bld_bunker.png',
-  supply_depot: './sprites/bld_depot.png',
-};
+const ALL_BUILDING_KINDS: BuildingKind[] = [
+  'hq',
+  'barracks',
+  'armor_foundry',
+  'artillery_battery',
+  'bunker',
+  'supply_depot',
+];
 
-const UNIT_SPRITE_URLS: Record<UnitKind, string> = {
-  infantry: './sprites/unit_infantry.png',
-  anti_tank: './sprites/unit_anti_tank.png',
-  mechanized: './sprites/unit_mechanized.png',
-  medium_tank: './sprites/unit_tank.png',
-  artillery: './sprites/unit_artillery.png',
-  air_recon: './sprites/unit_air.png',
-};
+const ALL_UNIT_KINDS: UnitKind[] = [
+  'infantry',
+  'anti_tank',
+  'mechanized',
+  'medium_tank',
+  'artillery',
+  'air_recon',
+];
 
 function seededRand(seed: number): () => number {
   let s = (seed >>> 0) || 1935;
@@ -188,7 +196,7 @@ interface BuildingRenderNode {
   smokeG: Graphics;
   hudG: Graphics;
   kind: BuildingKind;
-  hasSprite: boolean;
+  textureKey: string | null;
 }
 
 interface UnitRenderNode {
@@ -201,7 +209,7 @@ interface UnitRenderNode {
   badgeText: Text;
   lastBadgeStr: string;
   kind: UnitKind;
-  hasSprite: boolean;
+  textureKey: string | null;
 }
 
 interface VpRenderNode {
@@ -239,9 +247,11 @@ export class IsometricBattleRenderer {
   private badgeTextStyle: TextStyle;
   private calloutStyleCache = new Map<number, TextStyle>();
 
-  // Baked terrain & smooth offscreen Fog-of-War canvas
-  private bldTextures = new Map<BuildingKind, Texture>();
-  private unitTextures = new Map<UnitKind, Texture>();
+  // On-demand per-faction texture caches keyed by `${artSet}:${kind}`
+  private bldTextures = new Map<string, Texture>();
+  private unitTextures = new Map<string, Texture>();
+  private loadedArtSets = new Set<FactionArtSetId>();
+  private loadingArtSets = new Set<FactionArtSetId>();
   private terrainTexture: Texture | null = null;
   private terrainSprite: Sprite | null = null;
   private terrainBounds = { minIsoX: -1376, maxIsoX: 1376, minIsoY: -96, maxIsoY: 1376, canvasW: 2752, canvasH: 1472 };
@@ -384,7 +394,10 @@ export class IsometricBattleRenderer {
     this.initWeatherParticles(initialState.config.biome);
     this.attachControls(mountEl);
 
-    await this.loadSprites();
+    await this.loadSpritesForFactions([
+      initialState.config.playerFaction,
+      initialState.config.enemyFaction,
+    ]);
   }
 
   public setQuality(q: GraphicsQuality): void {
@@ -440,32 +453,83 @@ export class IsometricBattleRenderer {
     this.worldContainer.y = this.camY + shakeY;
   }
 
-  private async loadSprites(): Promise<void> {
-    const entries: Array<{ group: 'bld' | 'unit'; key: string; url: string }> = [
-      ...(Object.entries(BUILDING_SPRITE_URLS) as [BuildingKind, string][]).map(([key, url]) => ({
-        group: 'bld' as const,
-        key,
-        url,
-      })),
-      ...(Object.entries(UNIT_SPRITE_URLS) as [UnitKind, string][]).map(([key, url]) => ({
-        group: 'unit' as const,
-        key,
-        url,
-      })),
-    ];
+  private async loadSpritesForFactions(factionIds: FactionId[]): Promise<void> {
+    const setsToLoad = new Set<FactionArtSetId>(['universal']);
+    for (const fid of factionIds) {
+      setsToLoad.add(resolveFactionArtSet(fid));
+    }
+
+    const pendingSets: FactionArtSetId[] = [];
+    for (const artSet of setsToLoad) {
+      if (!this.loadedArtSets.has(artSet) && !this.loadingArtSets.has(artSet)) {
+        this.loadingArtSets.add(artSet);
+        pendingSets.push(artSet);
+      }
+    }
+    if (pendingSets.length === 0) return;
+
+    const entries: Array<{ group: 'bld' | 'unit'; cacheKey: string; url: string }> = [];
+    for (const artSet of pendingSets) {
+      for (const kind of ALL_BUILDING_KINDS) {
+        entries.push({
+          group: 'bld',
+          cacheKey: `${artSet}:${kind}`,
+          url: artSet === 'universal' ? getUniversalBuildingSpriteUrl(kind) : getBuildingSpriteUrl(artSet, kind),
+        });
+      }
+      for (const kind of ALL_UNIT_KINDS) {
+        entries.push({
+          group: 'unit',
+          cacheKey: `${artSet}:${kind}`,
+          url: artSet === 'universal' ? getUniversalUnitSpriteUrl(kind) : getUnitSpriteUrl(artSet, kind),
+        });
+      }
+    }
 
     await Promise.all(
       entries.map(async (entry) => {
         try {
           const tex = await Assets.load<Texture>(entry.url);
           if (this.destroyed) return;
-          if (entry.group === 'bld') this.bldTextures.set(entry.key as BuildingKind, tex);
-          else this.unitTextures.set(entry.key as UnitKind, tex);
+          if (entry.group === 'bld') this.bldTextures.set(entry.cacheKey, tex);
+          else this.unitTextures.set(entry.cacheKey, tex);
         } catch {
-          // Fallback procedural rendering if asset unavailable
+          // Graceful fallback to universal sprite or procedural shape
         }
       })
     );
+
+    if (this.destroyed) return;
+    for (const artSet of pendingSets) {
+      this.loadingArtSets.delete(artSet);
+      this.loadedArtSets.add(artSet);
+    }
+  }
+
+  private resolveBuildingTexture(factionId: FactionId, kind: BuildingKind): { tex: Texture; key: string } | null {
+    const artSet = resolveFactionArtSet(factionId);
+    if (!this.loadedArtSets.has(artSet) && !this.loadingArtSets.has(artSet)) {
+      void this.loadSpritesForFactions([factionId]);
+    }
+    const facKey = `${artSet}:${kind}`;
+    const facTex = this.bldTextures.get(facKey);
+    if (facTex) return { tex: facTex, key: facKey };
+    const univKey = `universal:${kind}`;
+    const univTex = this.bldTextures.get(univKey);
+    return univTex ? { tex: univTex, key: univKey } : null;
+  }
+
+  private resolveUnitTexture(factionId: FactionId, kind: UnitKind): { tex: Texture; key: string } | null {
+    const artSet = resolveFactionArtSet(factionId);
+    if (!this.loadedArtSets.has(artSet) && !this.loadingArtSets.has(artSet)) {
+      void this.loadSpritesForFactions([factionId]);
+    }
+    const facKey = `${artSet}:${kind}`;
+    const facTex = this.unitTextures.get(facKey);
+    if (facTex) return { tex: facTex, key: facKey };
+    const univKey = `universal:${kind}`;
+    const univTex = this.unitTextures.get(univKey);
+    return univTex ? { tex: univTex, key: univKey } : null;
   }
 
   public setTouchMode(mode: 'select' | 'order' | 'pan'): void {
@@ -1336,7 +1400,7 @@ export class IsometricBattleRenderer {
     this.callbacks.onRightClickGround(gx, gy, attackMove);
   }
 
-  private getOrCreateBuildingNode(id: string, kind: BuildingKind): BuildingRenderNode {
+  private getOrCreateBuildingNode(id: string, kind: BuildingKind, factionId: FactionId): BuildingRenderNode {
     let node = this.buildingNodes.get(id);
     if (!node) {
       const container = new Container();
@@ -1356,30 +1420,33 @@ export class IsometricBattleRenderer {
         smokeG,
         hudG,
         kind,
-        hasSprite: false,
+        textureKey: null,
       };
       this.buildingNodes.set(id, node);
     }
 
-    // Attach loaded sprite lazily once textures resolve
-    if (!node.hasSprite) {
-      const tex = this.bldTextures.get(kind);
-      if (tex) {
-        const sp = new Sprite(tex);
+    // Attach or hot-swap faction-specific sprite once textures resolve
+    const resolved = this.resolveBuildingTexture(factionId, kind);
+    if (resolved && node.textureKey !== resolved.key) {
+      const targetW =
+        kind === 'hq' ? 118 : kind === 'bunker' ? 66 : kind === 'supply_depot' ? 74 : 108;
+      if (!node.sprite) {
+        const sp = new Sprite(resolved.tex);
         sp.anchor.set(0.5, 0.72);
-        const targetW =
-          kind === 'hq' ? 118 : kind === 'bunker' ? 66 : kind === 'supply_depot' ? 74 : 108;
-        sp.scale.set(targetW / Math.max(1, tex.width));
+        sp.scale.set(targetW / Math.max(1, resolved.tex.width));
         node.container.addChildAt(sp, 1);
         node.sprite = sp;
         node.fallbackG.visible = false;
-        node.hasSprite = true;
+      } else {
+        node.sprite.texture = resolved.tex;
+        node.sprite.scale.set(targetW / Math.max(1, resolved.tex.width));
       }
+      node.textureKey = resolved.key;
     }
     return node;
   }
 
-  private getOrCreateUnitNode(id: string, kind: UnitKind): UnitRenderNode {
+  private getOrCreateUnitNode(id: string, kind: UnitKind, factionId: FactionId): UnitRenderNode {
     let node = this.unitNodes.get(id);
     if (!node) {
       const container = new Container();
@@ -1403,21 +1470,23 @@ export class IsometricBattleRenderer {
         badgeText,
         lastBadgeStr: '',
         kind,
-        hasSprite: false,
+        textureKey: null,
       };
       this.unitNodes.set(id, node);
     }
 
-    if (!node.hasSprite) {
-      const tex = this.unitTextures.get(kind);
-      if (tex) {
-        const sp = new Sprite(tex);
+    const resolved = this.resolveUnitTexture(factionId, kind);
+    if (resolved && node.textureKey !== resolved.key) {
+      if (!node.sprite) {
+        const sp = new Sprite(resolved.tex);
         sp.anchor.set(0.5, 0.72);
         node.container.addChildAt(sp, 1);
         node.sprite = sp;
         node.fallbackG.visible = false;
-        node.hasSprite = true;
+      } else {
+        node.sprite.texture = resolved.tex;
       }
+      node.textureKey = resolved.key;
     }
     return node;
   }
@@ -1584,7 +1653,7 @@ export class IsometricBattleRenderer {
       const visible = b.team === 'player' || state.cipherRevealTimer > 0 || fogVal > 0;
       activeBldIds.add(b.id);
 
-      const node = this.getOrCreateBuildingNode(b.id, b.kind);
+      const node = this.getOrCreateBuildingNode(b.id, b.kind, b.factionId);
       node.container.visible = visible;
       if (!visible) continue;
 
@@ -1677,7 +1746,7 @@ export class IsometricBattleRenderer {
         u.team === 'player' || state.cipherRevealTimer > 0 || state.fog[ugy * state.width + ugx] === 2;
       activeUnitIds.add(u.id);
 
-      const node = this.getOrCreateUnitNode(u.id, u.kind);
+      const node = this.getOrCreateUnitNode(u.id, u.kind, u.factionId);
       node.container.visible = visible;
       if (!visible) continue;
 

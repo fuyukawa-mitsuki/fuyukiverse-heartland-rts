@@ -1,6 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, Search } from 'lucide-react';
 import { BLOCS, BlocId, FACTIONS, FactionId, FactionTier, PLAYABLE_FACTIONS } from '../data/factions';
+import {
+  getBuildingSpriteUrl,
+  getFactionArtMeta,
+  getFactionBuildingLabel,
+  getFactionUnitLabel,
+  getUnitSpriteUrl,
+  isMajorArtFaction,
+  resolveFactionArtSet,
+} from '../data/factionSprites';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { WORLD_PROVINCES } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
@@ -235,6 +244,88 @@ export const NationSelect: React.FC = () => {
                 </div>
               ))}
             </div>
+
+            {/* 1935 Faction Arsenal & Architecture Preview Strip */}
+            {(() => {
+              const artSet = resolveFactionArtSet(selected);
+              const artMeta = getFactionArtMeta(selected);
+              const isUnique = isMajorArtFaction(selected);
+              const previewItems: Array<{ key: string; src: string; label: string; category: string }> = [
+                {
+                  key: 'hq',
+                  src: getBuildingSpriteUrl(selected, 'hq'),
+                  label: tText(getFactionBuildingLabel(selected, 'hq') ?? { en: 'Base HQ', th: 'ฐานบัญชาการ' }, lang),
+                  category: 'HQ',
+                },
+                {
+                  key: 'barracks',
+                  src: getBuildingSpriteUrl(selected, 'barracks'),
+                  label: tText(getFactionBuildingLabel(selected, 'barracks') ?? { en: 'Barracks', th: 'ค่ายทหาร' }, lang),
+                  category: 'BLD',
+                },
+                {
+                  key: 'foundry',
+                  src: getBuildingSpriteUrl(selected, 'armor_foundry'),
+                  label: tText(getFactionBuildingLabel(selected, 'armor_foundry') ?? { en: 'Armor Foundry', th: 'โรงหล่อเกราะ' }, lang),
+                  category: 'BLD',
+                },
+                {
+                  key: 'infantry',
+                  src: getUnitSpriteUrl(selected, 'infantry'),
+                  label: tText(getFactionUnitLabel(selected, 'infantry') ?? { en: 'Rifle Squad', th: 'ทหารราบ' }, lang),
+                  category: 'INF',
+                },
+                {
+                  key: 'tank',
+                  src: getUnitSpriteUrl(selected, 'medium_tank'),
+                  label: tText(getFactionUnitLabel(selected, 'medium_tank') ?? { en: 'Medium Tank', th: 'รถถังกลาง' }, lang),
+                  category: 'ARM',
+                },
+                {
+                  key: 'artillery',
+                  src: getUnitSpriteUrl(selected, 'artillery'),
+                  label: tText(getFactionUnitLabel(selected, 'artillery') ?? { en: 'Field Howitzer', th: 'ปืนใหญ่สนาม' }, lang),
+                  category: 'ART',
+                },
+              ];
+              return (
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#525252]">
+                      {lang === 'th' ? 'คลังยุทโธปกรณ์และสถาปัตยกรรม 1935' : '1935 ARSENAL & ARCHITECTURE'}
+                    </span>
+                    <span className="font-mono-num text-[9px] font-bold uppercase px-1.5 py-0.5 border border-[#111111] bg-[#F4F2EC]">
+                      {isUnique
+                        ? (artMeta ? tText(artMeta.kitBadge, lang) : `${artSet} UNIQUE KIT`)
+                        : `${artSet} DOCTRINE KIT`}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                    {previewItems.map((item) => (
+                      <div
+                        key={item.key}
+                        className="border border-[#111111] bg-[#F4F2EC] p-1.5 flex flex-col items-center text-center"
+                        title={item.label}
+                      >
+                        <div className="w-full flex items-center justify-between text-[8px] font-mono-num font-bold text-[#525252] mb-0.5">
+                          <span>{item.category}</span>
+                          <span>{artSet}</span>
+                        </div>
+                        <img
+                          src={item.src}
+                          alt={item.label}
+                          className="w-12 h-12 object-contain"
+                          loading="lazy"
+                        />
+                        <div className="font-mono-num text-[8px] font-bold uppercase leading-tight mt-1 line-clamp-2">
+                          {item.label}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* National Ideas */}
             <div>

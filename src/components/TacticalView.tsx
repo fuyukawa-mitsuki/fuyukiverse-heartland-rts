@@ -20,6 +20,12 @@ import {
   Radio,
 } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
+import {
+  getBuildingSpriteUrl,
+  getFactionBuildingLabel,
+  getFactionUnitLabel,
+  getUnitSpriteUrl,
+} from '../data/factionSprites';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { TACTICAL_I18N } from '../data/tacticalI18n';
 import { TECH_TREE } from '../data/techTree';
@@ -760,10 +766,21 @@ export const TacticalView: React.FC = () => {
             {selectedBuilding ? (
               <>
                 <div className="flex items-center justify-between border-b border-[#111111] pb-1">
-                  <span className="font-display text-xs font-black uppercase">
-                    {tText(BUILDING_BLUEPRINTS[selectedBuilding.kind].name, lang)}
-                  </span>
-                  <span className="font-mono-num text-[11px] font-bold">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <img
+                      src={getBuildingSpriteUrl(selectedBuilding.factionId, selectedBuilding.kind)}
+                      alt={selectedBuilding.kind}
+                      className="w-6 h-6 object-contain shrink-0"
+                    />
+                    <span className="font-display text-xs font-black uppercase truncate">
+                      {tText(
+                        getFactionBuildingLabel(selectedBuilding.factionId, selectedBuilding.kind) ??
+                          BUILDING_BLUEPRINTS[selectedBuilding.kind].name,
+                        lang
+                      )}
+                    </span>
+                  </div>
+                  <span className="font-mono-num text-[11px] font-bold shrink-0">
                     HP {Math.ceil(selectedBuilding.hp)}/{selectedBuilding.maxHp}
                   </span>
                 </div>
@@ -773,27 +790,35 @@ export const TacticalView: React.FC = () => {
                   ) : (
                     BUILDING_BLUEPRINTS[selectedBuilding.kind].trainableUnits.map((uk: UnitKind) => {
                       const ubp = UNIT_BLUEPRINTS[uk];
+                      const facLabel = getFactionUnitLabel(st.config.playerFaction, uk) ?? ubp.name;
                       const unlocked = isUnitUnlocked(st, 'player', uk);
                       const disabled = !unlocked || st.playerRequisition < ubp.cost || selectedBuilding.buildProgress < 1;
                       return (
                         <button
                           key={uk}
                           disabled={disabled}
-                          title={unlocked ? `${tText(ubp.name, lang)} — ${ubp.cost} REQ` : getTechLockTooltip(uk)}
+                          title={unlocked ? `${tText(facLabel, lang)} — ${ubp.cost} REQ` : getTechLockTooltip(uk)}
                           onClick={() => {
                             if (queueUnitProduction(st, selectedBuilding.id, uk)) {
                               audioService.playOrder();
                               setTick((t) => t + 1);
                             }
                           }}
-                          className="px-2.5 py-1.5 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] disabled:opacity-35 text-left cursor-pointer"
+                          className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] disabled:opacity-35 text-left cursor-pointer flex items-center gap-2"
                         >
-                          <div className="text-[11px] font-bold uppercase flex items-center gap-1">
-                            {!unlocked && <Lock className="w-3 h-3 text-[#D92B2B]" />}
-                            <span>{tText(ubp.name, lang)}</span>
-                          </div>
-                          <div className="font-mono-num text-[10px] opacity-80">
-                            {unlocked ? `${ubp.cost} REQ • ${ubp.buildTime}S` : getRequiredTechForUnit(uk)?.toUpperCase() ?? 'LOCKED'}
+                          <img
+                            src={getUnitSpriteUrl(st.config.playerFaction, uk)}
+                            alt={tText(facLabel, lang)}
+                            className="w-8 h-8 object-contain shrink-0 bg-[#FAFAF7] border border-[#111111]/25 p-0.5"
+                          />
+                          <div>
+                            <div className="text-[11px] font-bold uppercase flex items-center gap-1">
+                              {!unlocked && <Lock className="w-3 h-3 text-[#D92B2B]" />}
+                              <span>{tText(facLabel, lang)}</span>
+                            </div>
+                            <div className="font-mono-num text-[10px] opacity-80">
+                              {unlocked ? `${ubp.cost} REQ • ${ubp.buildTime}S` : getRequiredTechForUnit(uk)?.toUpperCase() ?? 'LOCKED'}
+                            </div>
                           </div>
                         </button>
                       );
@@ -802,7 +827,7 @@ export const TacticalView: React.FC = () => {
                 </div>
                 <div className="font-mono-num text-[10px] text-[#525252] uppercase">
                   {selectedBuilding.queue.length > 0
-                    ? `TRAINING: ${tText(UNIT_BLUEPRINTS[selectedBuilding.queue[0].unitKind].name, lang)} (${Math.ceil(selectedBuilding.queue[0].remainingSec)}S)`
+                    ? `TRAINING: ${tText(getFactionUnitLabel(st.config.playerFaction, selectedBuilding.queue[0].unitKind) ?? UNIT_BLUEPRINTS[selectedBuilding.queue[0].unitKind].name, lang)} (${Math.ceil(selectedBuilding.queue[0].remainingSec)}S)`
                     : 'RMB ON GROUND TO SET RALLY POINT'}
                 </div>
               </>
@@ -813,17 +838,27 @@ export const TacticalView: React.FC = () => {
                   <span className="text-[10px] text-[#525252]">RMB MOVE • Q A-MOVE • G HOLD • R RETREAT</span>
                 </div>
                 <div className="flex flex-wrap gap-1 max-h-22 overflow-y-auto">
-                  {selectedUnits.slice(0, 12).map((u) => (
-                    <div key={u.id} className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] text-[10px]">
-                      <div className="font-bold uppercase">
-                        {tText(UNIT_BLUEPRINTS[u.kind].name, lang)} {u.vetRank > 0 ? '★'.repeat(u.vetRank) : ''}
+                  {selectedUnits.slice(0, 12).map((u) => {
+                    const uLabel = getFactionUnitLabel(u.factionId, u.kind) ?? UNIT_BLUEPRINTS[u.kind].name;
+                    return (
+                      <div key={u.id} className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] text-[10px] flex items-center gap-1.5">
+                        <img
+                          src={getUnitSpriteUrl(u.factionId, u.kind)}
+                          alt={u.kind}
+                          className="w-6 h-6 object-contain shrink-0"
+                        />
+                        <div>
+                          <div className="font-bold uppercase">
+                            {tText(uLabel, lang)} {u.vetRank > 0 ? '★'.repeat(u.vetRank) : ''}
+                          </div>
+                          <div className="font-mono-num text-[#1B3B6F]">
+                            {Math.ceil(u.hp)}/{u.maxHp}
+                            {u.stance !== 'normal' ? ` · ${u.stance.toUpperCase()}` : ''}
+                          </div>
+                        </div>
                       </div>
-                      <div className="font-mono-num text-[#1B3B6F]">
-                        {Math.ceil(u.hp)}/{u.maxHp}
-                        {u.stance !== 'normal' ? ` · ${u.stance.toUpperCase()}` : ''}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             ) : (
@@ -861,11 +896,13 @@ export const TacticalView: React.FC = () => {
               <div className="grid grid-cols-3 gap-1">
                 {BUILDABLE_KINDS.map((kind) => {
                   const bp = BUILDING_BLUEPRINTS[kind];
+                  const facBldLabel = getFactionBuildingLabel(st.config.playerFaction, kind) ?? bp.name;
                   const active = st.buildPlacementKind === kind;
                   return (
                     <button
                       key={kind}
                       disabled={st.playerRequisition < bp.cost}
+                      title={`${tText(facBldLabel, lang)} — ${bp.cost} REQ`}
                       onClick={() => {
                         st.abilityTargeting = false;
                         st.atomicTargeting = false;
@@ -873,12 +910,19 @@ export const TacticalView: React.FC = () => {
                         audioService.playClick();
                         setTick((t) => t + 1);
                       }}
-                      className={`px-1.5 py-1 border border-[#111111] text-left cursor-pointer disabled:opacity-30 transition-colors ${
+                      className={`px-1.5 py-1 border border-[#111111] text-left cursor-pointer disabled:opacity-30 transition-colors flex items-center gap-1.5 ${
                         active ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#111111] hover:text-white'
                       }`}
                     >
-                      <div className="text-[9px] font-bold uppercase truncate">{tText(bp.name, lang)}</div>
-                      <div className="font-mono-num text-[9px] opacity-80">{bp.cost} REQ</div>
+                      <img
+                        src={getBuildingSpriteUrl(st.config.playerFaction, kind)}
+                        alt={tText(facBldLabel, lang)}
+                        className="w-7 h-7 object-contain shrink-0 bg-[#F4F2EC] border border-[#111111]/20 p-0.5"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[9px] font-bold uppercase truncate">{tText(facBldLabel, lang)}</div>
+                        <div className="font-mono-num text-[9px] opacity-80">{bp.cost} REQ</div>
+                      </div>
                     </button>
                   );
                 })}
@@ -960,25 +1004,33 @@ export const TacticalView: React.FC = () => {
                   <div className="flex flex-wrap gap-1.5">
                     {BUILDING_BLUEPRINTS[selectedBuilding.kind].trainableUnits.map((uk: UnitKind) => {
                       const ubp = UNIT_BLUEPRINTS[uk];
+                      const facLabel = getFactionUnitLabel(st.config.playerFaction, uk) ?? ubp.name;
                       const unlocked = isUnitUnlocked(st, 'player', uk);
                       return (
                         <button
                           key={uk}
                           disabled={!unlocked || st.playerRequisition < ubp.cost || selectedBuilding.buildProgress < 1}
-                          title={unlocked ? undefined : getTechLockTooltip(uk)}
+                          title={unlocked ? tText(facLabel, lang) : getTechLockTooltip(uk)}
                           onClick={() => {
                             if (queueUnitProduction(st, selectedBuilding.id, uk)) {
                               audioService.playOrder();
                               setTick((t) => t + 1);
                             }
                           }}
-                          className="px-2.5 py-1.5 border border-[#111111] bg-[#F4F2EC] active:bg-[#111111] active:text-white disabled:opacity-35 text-left cursor-pointer"
+                          className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] active:bg-[#111111] active:text-white disabled:opacity-35 text-left cursor-pointer flex items-center gap-1.5"
                         >
-                          <div className="text-[10px] font-bold uppercase flex items-center gap-1">
-                            {!unlocked && <Lock className="w-3 h-3 text-[#D92B2B]" />}
-                            <span>{tText(ubp.name, lang)}</span>
+                          <img
+                            src={getUnitSpriteUrl(st.config.playerFaction, uk)}
+                            alt={tText(facLabel, lang)}
+                            className="w-7 h-7 object-contain shrink-0 bg-[#FAFAF7] border border-[#111111]/20 p-0.5"
+                          />
+                          <div>
+                            <div className="text-[10px] font-bold uppercase flex items-center gap-1">
+                              {!unlocked && <Lock className="w-3 h-3 text-[#D92B2B]" />}
+                              <span>{tText(facLabel, lang)}</span>
+                            </div>
+                            <div className="font-mono-num text-[9px]">{unlocked ? `${ubp.cost} REQ` : 'LOCKED'}</div>
                           </div>
-                          <div className="font-mono-num text-[9px]">{unlocked ? `${ubp.cost} REQ` : 'LOCKED'}</div>
                         </button>
                       );
                     })}
@@ -1036,6 +1088,7 @@ export const TacticalView: React.FC = () => {
               <div className="grid grid-cols-3 gap-1">
                 {BUILDABLE_KINDS.map((kind) => {
                   const bp = BUILDING_BLUEPRINTS[kind];
+                  const facBldLabel = getFactionBuildingLabel(st.config.playerFaction, kind) ?? bp.name;
                   const active = st.buildPlacementKind === kind;
                   return (
                     <button
@@ -1048,12 +1101,19 @@ export const TacticalView: React.FC = () => {
                         setTouchMode('select');
                         setTick((t) => t + 1);
                       }}
-                      className={`p-1.5 border border-[#111111] text-left disabled:opacity-30 cursor-pointer ${
+                      className={`p-1.5 border border-[#111111] text-left disabled:opacity-30 cursor-pointer flex items-center gap-1.5 ${
                         active ? 'bg-[#D92B2B] text-white' : 'bg-[#F4F2EC]'
                       }`}
                     >
-                      <div className="text-[9px] font-bold uppercase truncate">{tText(bp.name, lang)}</div>
-                      <div className="font-mono-num text-[9px]">{bp.cost} REQ</div>
+                      <img
+                        src={getBuildingSpriteUrl(st.config.playerFaction, kind)}
+                        alt={tText(facBldLabel, lang)}
+                        className="w-6 h-6 object-contain shrink-0 bg-[#FAFAF7] border border-[#111111]/20 p-0.5"
+                      />
+                      <div className="min-w-0">
+                        <div className="text-[9px] font-bold uppercase truncate">{tText(facBldLabel, lang)}</div>
+                        <div className="font-mono-num text-[9px]">{bp.cost} REQ</div>
+                      </div>
                     </button>
                   );
                 })}
