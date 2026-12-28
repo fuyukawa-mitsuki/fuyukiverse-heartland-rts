@@ -226,14 +226,20 @@ Every push to `main` triggers `.github/workflows/release-dual-platform.yml`:
 > 4. **Never Commit Keystores**: `*.jks`, `*.keystore`, and `android/local.properties` must remain gitignored; signing keys live exclusively in GitHub Actions Secrets.
 > 5. **Verify Both Targets Before Pushing**: Run `npm run typecheck && npm test && npm run build` (and `npx cap sync android` + `./gradlew assembleRelease` whenever native Android plugins or Gradle files change).
 
+### 7.4 v2.1 Release Additions (Homepage, FuyukiVerse Brand Identity & Deep Gameplay/Graphics Overhaul)
+- **Swiss Editorial Homepage (`HomePage.tsx`) & Adaptive Entry**: Web opens on the scrollable Swiss Editorial Homepage (`#home` ↔ `#play` hash routing, `<300 KB` initial entry JS via `React.lazy()` + build-time coastline SVG bake in `bakedGeoPaths.json` & `worldStats.ts`), featuring 1-click Flashpoint Skirmishes, 5-Bloc dossiers, 1935 Lore Timeline, and direct Android APK download. Offline Android APK boots directly into the compact `100dvh` Command Hub (`TitleScreen.tsx`) with an offline `FieldManualModal.tsx`.
+- **FuyukiVerse Brand Identity (`FV-CI v1.1`)**: Official Black Double-Headed Eagle (`./brand/fv-symbol.svg`) on Swiss `#F4F2EC` paper across Web favicons, `manifest.webmanifest`, OG card, Android adaptive/legacy/monochrome launcher icons (`mdpi`–`xxxhdpi`), and all 11 Android `splash.png` screens, plus `./brand/fv-logo.svg` & `./brand/fv-network-compact.svg` on the Homepage.
+- **Modern RTS Hybrid Controls**: Conflict-free desktop controls (`WASD` / Arrows / Middle-Drag pan; **`Q`** or `Shift+RMB` = Attack-Move; **`X`** = Stop; **`R`** = Retreat to HQ; **`G`** = Hold Position; `RMB` = Move/Attack; `Ctrl+1..4` = Control Groups; `H` = HQ; `Space` = Pause; `Esc` = Cancel).
+- **Grand Strategy & Tactical RTS Upgrades**: Full 1-component world connectivity (sea-lane bridges to all 19 island provinces), Idea/Character/Tech multipliers in `tickStrategic()`, multi-hop BFS marches, Army Split/Merge/Reinforce, Supply Lines & Encirclement (`-35%` combat penalty), Campaign Victory/Defeat (`CampaignChronicleModal`), pooled zero-leak PixiJS v8 renderer with blurred offscreen Fog-of-War, Tank Directional Flank Armor (`+40%`), Campaign unit tech-gating (`land_2`/`land_3`/`air_1`), `hard_4` Atomic Strike, `visionBonus`, `cipher_reveal`, fordable rivers/bridges, Audio 2.0, and full `EN / ไทย` localization for all 54 nations.
+
 ---
 
-## 8. Long-Term Development Roadmap (v2.1 – v3.0)
+## 8. Long-Term Development Roadmap (v2.2 – v3.0)
 
 | Milestone | Scope & Features |
 | :--- | :--- |
-| **v2.1 — Naval & Amphibious Layer** | Sea zones on the Voronoi SVG map, fleets (Carriers, Battleships, Submarines per Dönitz & IJN doctrines), coastal bombardments, and amphibious landings. |
-| **v2.2 — Deep Diplomacy & Focus Trees** | Faction-specific 1935 Focus Trees (UK Imperial Federation, China Steel Cavalry, Germany Atlantropa, Japan New World, Italy Imperium Secundum, Russia Heartland), espionage, and peace conferences. |
-| **v2.3 — Animated Multi-Frame Sprites & Native Haptics** | Multi-frame sprite sheets (walk cycles, turret recoil, aircraft banking) + Capacitor Haptics vibration on heavy explosions/artillery strikes on Android. |
-| **v2.4 — Campaign Bookmarks (1936–1940) & Map Editor** | Additional historical/alternate-history start dates (*Mediterranean Flashpoint 1936*, *Heartland Total War 1938*) and a custom Tactical Skirmish map editor. |
+| **v2.2 — Naval & Amphibious Layer** | Sea zones on the Voronoi SVG map, fleets (Carriers, Battleships, Submarines per Dönitz & IJN doctrines), coastal bombardments, and amphibious landings. |
+| **v2.3 — Deep Diplomacy & Focus Trees** | Faction-specific 1935 Focus Trees (UK Imperial Federation, China Steel Cavalry, Germany Atlantropa, Japan New World, Italy Imperium Secundum, Russia Heartland), espionage, and peace conferences. |
+| **v2.4 — Animated Multi-Frame Sprites & Native Haptics** | Multi-frame sprite sheets (walk cycles, turret recoil, aircraft banking) + Capacitor Haptics vibration on heavy explosions/artillery strikes on Android. |
+| **v2.5 — Campaign Bookmarks (1936–1940) & Map Editor** | Additional historical/alternate-history start dates (*Mediterranean Flashpoint 1936*, *Heartland Total War 1938*) and a custom Tactical Skirmish map editor. |
 | **v3.0 — Cross-Platform Web + Android Multiplayer** | Deterministic WebRTC / WebSocket 1v1 Tactical RTS Skirmish mode between Web and Android APK players using pure `tacticalEngine.ts`. |

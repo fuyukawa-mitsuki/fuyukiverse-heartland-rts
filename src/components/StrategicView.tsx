@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pause,
   FastForward,
@@ -12,35 +12,65 @@ import {
   Maximize2,
   Menu,
   Settings,
+  Search,
+  AlertTriangle,
+  Scissors,
+  Combine,
+  HeartPulse,
+  Ban,
 } from 'lucide-react';
-import { FACTIONS, FactionId } from '../data/factions';
+import { BLOCS, BlocId, FACTIONS, FactionId } from '../data/factions';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { TECH_TREE, TechBranch } from '../data/techTree';
-import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../data/worldMap';
+import { PROVINCE_BY_ID } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
+import { sText } from '../data/strategicI18n';
 import { useGameStore } from '../store/gameStore';
 import { formatCampaignDate } from '../engine/strategic/types';
 import {
+  BUILD_COSTS,
+  RECRUIT_COSTS,
+  REINFORCE_COST,
   applyBattleOutcomeToStrategic,
   buildInProvince,
+  cancelArmyMove,
+  dismissCampaignOutcome,
+  getArmyDivisionCount,
   getFactionDailyIncome,
+  getLendLeaseCooldownRemaining,
   getRelation,
+  mergeArmies,
   orderArmyMove,
   performDiplomacyAction,
   recruitDivision,
+  reinforceArmy,
   resolveEventChoice,
+  splitArmy,
   startResearch,
   tickStrategic,
 } from '../engine/strategic/strategicEngine';
 import { runStrategicAI } from '../engine/strategic/strategicAI';
-import { calculateAutoResolve } from '../engine/strategic/autoResolve';
+import { UNSUPPLIED_COMBAT_MULT, calculateAutoResolve } from '../engine/strategic/autoResolve';
 import { StrategicMapMode, StrategicMapRenderer } from '../renderers/StrategicMapRenderer';
 import { audioService } from '../services/audioService';
-import { saveCampaignToSlot, serializeCampaignJson } from '../services/saveService';
+import { exportCampaignJsonFile, saveCampaignToSlot } from '../services/saveService';
 import { EventModal } from './EventModal';
 import { BattlePromptModal } from './BattlePromptModal';
+import { CampaignChronicleModal } from './CampaignChronicleModal';
 
 type LeftPanel = null | 'tech' | 'diplomacy' | 'characters' | 'save';
+type DipFilter = 'all' | 'war' | BlocId;
+
+const DIP_FILTER_CHIPS: { id: DipFilter; label: string }[] = [
+  { id: 'all', label: 'ALL' },
+  { id: 'war', label: 'WAR' },
+  { id: 'ATO', label: 'ATO' },
+  { id: 'IFN', label: 'IFN' },
+  { id: 'EURASIAN_UNION', label: 'EU' },
+  { id: 'TREATY_OF_ROME', label: 'ROME' },
+  { id: 'AUF', label: 'AUF' },
+  { id: 'NON_ALIGNED', label: 'IND' },
+];
 
 export const StrategicView: React.FC = () => {
   const {
@@ -69,6 +99,13 @@ export const StrategicView: React.FC = () => {
   const [saveName, setSaveName] = useState('');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
   const [hoverTip, setHoverTip] = useState<{ pid: string; x: number; y: number } | null>(null);
+  const [dipQuery, setDipQuery] = useState('');
+  const [dipFilter, setDipFilter] = useState<DipFilter>('all');
+
+  useEffect(() => {
+    audioService.setMusicMode('strategic');
+    audioService.setBiomeAmbience(null);
+  }, []);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -136,7 +173,8 @@ export const StrategicView: React.FC = () => {
 
       const store = useGameStore.getState();
       const st = store.strategic;
-      if (st && st.speed > 0 && !st.activeEvent && !st.pendingBattle) {
+      const outcomeBlocking = Boolean(st?.campaignOutcome && !st.campaignOutcome.dismissed);
+      if (st && st.speed > 0 && !st.activeEvent && !st.pendingBattle && !outcomeBlocking) {
         const hadEvent = Boolean(st.activeEvent);
         const hadBattle = Boolean(st.pendingBattle);
         const dtDays = dt * st.speed * 1.2;
@@ -145,7 +183,7 @@ export const StrategicView: React.FC = () => {
         aiAccum += dtDays;
         if (aiAccum >= 3) {
           aiAccum = 0;
-          runStrategicAI(st);
+          runStrategicAI(st, store.aiDifficulty);
         }
 
         if ((!hadEvent && st.activeEvent) || (!hadBattle && st.pendingBattle)) {
@@ -167,18 +205,40 @@ export const StrategicView: React.FC = () => {
     return () => cancelAnimationFrame(rafId);
   }, []);
 
+  const filteredDiplomacyIds = useMemo(() => {
+    if (!strategic) return [] as FactionId[];
+    const q = dipQuery.trim().toLowerCase();
+    return (Object.keys(FACTIONS) as FactionId[]).filter((fid) => {
+      if (fid === strategic.playerFaction) return false;
+      const f = FACTIONS[fid];
+      const rel = getRelation(strategic, strategic.playerFaction, fid);
+      const liveBloc = strategic.factions[fid]?.blocId ?? f.blocId;
+      if (dipFilter === 'war' && rel !== 'war') return false;
+      if (dipFilter !== 'all' && dipFilter !== 'war' && liveBloc !== dipFilter) return false;
+      if (!q) return true;
+      return (
+        fid.toLowerCase().includes(q) ||
+        f.name.en.toLowerCase().includes(q) ||
+        f.name.th.toLowerCase().includes(q) ||
+        f.shortName.en.toLowerCase().includes(q) ||
+        f.shortName.th.toLowerCase().includes(q) ||
+        f.capitalName.en.toLowerCase().includes(q) ||
+        f.capitalName.th.toLowerCase().includes(q)
+      );
+    });
+  }, [strategic, dipQuery, dipFilter, rev]);
+
   if (!strategic) return null;
 
   const playerFac = strategic.factions[strategic.playerFaction];
   const playerDef = FACTIONS[strategic.playerFaction];
   const income = getFactionDailyIncome(strategic, strategic.playerFaction);
   const selectedProv = selectedProvinceId ? strategic.provinces[selectedProvinceId] : null;
-  const selectedProvTpl = selectedProvinceId
-    ? WORLD_PROVINCES.find((p) => p.id === selectedProvinceId) ?? null
-    : null;
+  const selectedProvTpl = selectedProvinceId ? PROVINCE_BY_ID.get(selectedProvinceId) ?? null : null;
   const provArmies = selectedProvinceId
     ? strategic.armies.filter((a) => a.provinceId === selectedProvinceId)
     : [];
+  const playerArmiesInProv = provArmies.filter((a) => a.factionId === strategic.playerFaction);
   const activeSelectedArmy = selectedArmyId
     ? strategic.armies.find((a) => a.id === selectedArmyId) ?? null
     : null;
@@ -189,12 +249,48 @@ export const StrategicView: React.FC = () => {
     bumpRev();
   };
 
+  const handleEnterIsometric = () => {
+    const pb = strategic.pendingBattle;
+    audioService.playOrder();
+    enterPendingIsometricBattle();
+    // Carry -35% encirclement supply penalty into TacticalBattleConfig
+    if (pb && (pb.attackerUnsupplied || pb.defenderUnsupplied)) {
+      const cfg = useGameStore.getState().activeTacticalConfig;
+      if (cfg) {
+        const playerUnsupplied = cfg.playerIsAttacker ? pb.attackerUnsupplied : pb.defenderUnsupplied;
+        const enemyUnsupplied = cfg.playerIsAttacker ? pb.defenderUnsupplied : pb.attackerUnsupplied;
+        useGameStore.setState({
+          activeTacticalConfig: {
+            ...cfg,
+            playerAttackMult: playerUnsupplied
+              ? cfg.playerAttackMult * UNSUPPLIED_COMBAT_MULT
+              : cfg.playerAttackMult,
+            playerDefenseMult: playerUnsupplied
+              ? cfg.playerDefenseMult * UNSUPPLIED_COMBAT_MULT
+              : cfg.playerDefenseMult,
+            enemyAttackMult: enemyUnsupplied
+              ? cfg.enemyAttackMult * UNSUPPLIED_COMBAT_MULT
+              : cfg.enemyAttackMult,
+            enemyDefenseMult: enemyUnsupplied
+              ? cfg.enemyDefenseMult * UNSUPPLIED_COMBAT_MULT
+              : cfg.enemyDefenseMult,
+          },
+        });
+      }
+    }
+  };
+
   const handleAutoResolve = () => {
     const pb = strategic.pendingBattle;
     if (!pb) return;
     const atk = strategic.armies.find((a) => a.id === pb.attackerArmyId);
     const def = (pb.defenderArmyId ? strategic.armies.find((a) => a.id === pb.defenderArmyId) : null) ?? null;
     if (!atk) return;
+    const extraDefenders = (pb.defenderArmyIds ?? [])
+      .filter((id) => id !== pb.defenderArmyId)
+      .map((id) => strategic.armies.find((a) => a.id === id))
+      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+
     const res = calculateAutoResolve(
       strategic,
       atk,
@@ -202,7 +298,8 @@ export const StrategicView: React.FC = () => {
       pb.defenderFaction,
       pb.biome,
       pb.fortLevel,
-      Math.random()
+      Math.random(),
+      extraDefenders
     );
     applyBattleOutcomeToStrategic(
       strategic,
@@ -217,23 +314,61 @@ export const StrategicView: React.FC = () => {
     bumpRev();
   };
 
-  const handleExportJson = () => {
-    const json = serializeCampaignJson(strategic);
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `fuyukiverse_${strategic.playerFaction}_day${Math.floor(strategic.day)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportJson = async () => {
+    const res = await exportCampaignJsonFile(strategic);
+    if (res.ok) {
+      setSaveNotice(
+        res.method === 'clipboard'
+          ? lang === 'th'
+            ? 'คัดลอก JSON ลงคลิปบอร์ดแล้ว'
+            : 'COPIED JSON TO CLIPBOARD'
+          : lang === 'th'
+            ? 'ส่งออกไฟล์ JSON เรียบร้อย'
+            : 'EXPORTED CAMPAIGN JSON'
+      );
+      setTimeout(() => setSaveNotice(null), 2500);
+    }
   };
+
+  const canBuildFactory =
+    Boolean(selectedProv) &&
+    playerFac.resources.industry >= BUILD_COSTS.factory.ic &&
+    (selectedProv?.factories ?? 0) < BUILD_COSTS.factory.max;
+  const canBuildFort =
+    Boolean(selectedProv) &&
+    playerFac.resources.industry >= BUILD_COSTS.fort.ic &&
+    (selectedProv?.forts ?? 0) < BUILD_COSTS.fort.max;
+  const canBuildAirbase =
+    Boolean(selectedProv) &&
+    playerFac.resources.industry >= BUILD_COSTS.airbase.ic &&
+    !selectedProv?.hasAirbase;
+
+  const canRecruitInf =
+    playerFac.resources.industry >= RECRUIT_COSTS.infantry.ic &&
+    playerFac.resources.manpower >= RECRUIT_COSTS.infantry.mp &&
+    playerFac.resources.oil >= RECRUIT_COSTS.infantry.oil;
+  const canRecruitArm =
+    playerFac.resources.industry >= RECRUIT_COSTS.armor.ic &&
+    playerFac.resources.manpower >= RECRUIT_COSTS.armor.mp &&
+    playerFac.resources.oil >= RECRUIT_COSTS.armor.oil;
+  const canRecruitArt =
+    playerFac.resources.industry >= RECRUIT_COSTS.artillery.ic &&
+    playerFac.resources.manpower >= RECRUIT_COSTS.artillery.mp &&
+    playerFac.resources.oil >= RECRUIT_COSTS.artillery.oil;
+
+  const mapModeButtons: { id: StrategicMapMode; label: string }[] = [
+    { id: 'political', label: tText(UI_STRINGS.mapModes.political, lang) },
+    { id: 'bloc', label: tText(UI_STRINGS.mapModes.bloc, lang) },
+    { id: 'resource', label: tText(UI_STRINGS.mapModes.resource, lang) },
+    { id: 'supply', label: sText('mapModeSupply', lang) },
+  ];
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-[#DCE3EB] text-[#111111] select-none">
-      {/* PixiJS High-Definition Natural Earth 50m World Map */}
+      {/* High-Definition Natural Earth 50m Vector SVG World Map */}
       <div ref={mountRef} className="absolute inset-0 touch-none" />
 
-      {/* TOP SWISS ARCHITECTURAL DATA BAR (Responsive Desktop + Mobile) */}
+      {/* TOP SWISS ARCHITECTURAL DATA BAR */}
       <header className="absolute top-0 left-0 right-0 z-20 bg-[#FAFAF7] border-b-2 border-[#111111]">
         <div className="h-12 flex items-stretch justify-between">
           {/* Left: Mobile Menu Toggle + Nation Identity */}
@@ -255,7 +390,7 @@ export const StrategicView: React.FC = () => {
                   {playerDef.id} <span className="hidden sm:inline">// {tText(playerDef.shortName, lang)}</span>
                 </div>
                 <div className="hidden sm:block font-mono-num text-[9px] uppercase tracking-widest text-[#CCCCCC] mt-0.5">
-                  {playerFac.blocId.replace('_', ' ')}
+                  {playerFac.blocId.replace(/_/g, ' ')}
                 </div>
               </div>
             </div>
@@ -354,24 +489,22 @@ export const StrategicView: React.FC = () => {
         </div>
       </header>
 
-      {/* ACTIVE MARCH ORDER BANNER (Touch-Friendly Feedback) */}
+      {/* ACTIVE MARCH ORDER BANNER */}
       {activeSelectedArmy && (
-        <div className="absolute top-22 lg:top-16 left-1/2 -translate-x-1/2 z-30 border-2 border-[#111111] bg-[#D92B2B] text-[#FAFAF7] px-3.5 py-2 flex items-center gap-3">
-          <span className="font-mono-num text-[11px] font-bold uppercase tracking-wider">
-            {lang === 'th'
-              ? `เคลื่อนทัพ: ${activeSelectedArmy.name} — แตะจังหวัดข้างเคียง`
-              : `MARCH: ${activeSelectedArmy.name} — TAP ADJACENT PROVINCE`}
+        <div className="absolute top-22 lg:top-16 left-1/2 -translate-x-1/2 z-30 border-2 border-[#111111] bg-[#D92B2B] text-[#FAFAF7] px-3.5 py-2 flex items-center gap-3 max-w-[92vw]">
+          <span className="font-mono-num text-[11px] font-bold uppercase tracking-wider truncate">
+            {sText('marchBanner', lang, { army: activeSelectedArmy.name })}
           </span>
           <button
             onClick={() => setSelectedArmy(null)}
-            className="px-2 py-0.5 bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+            className="px-2 py-0.5 bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer shrink-0"
           >
             ✕
           </button>
         </div>
       )}
 
-      {/* LEFT SWISS INDEX TABS (Desktop always visible; Mobile via Menu toggle) */}
+      {/* LEFT SWISS INDEX TABS */}
       <nav
         className={`${
           mobileMenuOpen ? 'flex' : 'hidden lg:flex'
@@ -405,12 +538,13 @@ export const StrategicView: React.FC = () => {
         })}
       </nav>
 
-      {/* LEFT DRAWER DOSSIER (Full-width responsive sheet on mobile) */}
+      {/* LEFT DRAWER DOSSIER */}
       {leftPanel && (
-        <aside className="absolute top-22 lg:top-16 left-3 right-3 sm:right-auto lg:left-52 z-30 sm:w-96 max-h-[calc(100vh-140px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
+        <aside className="absolute top-22 lg:top-16 left-3 right-3 sm:right-auto lg:left-52 z-30 sm:w-96 max-h-[calc(100dvh-140px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
           <div className="sticky top-0 z-10 px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-center justify-between">
             <span className="font-mono-num text-[11px] font-bold uppercase tracking-[0.14em]">
               {leftPanel.toUpperCase()}
+              {leftPanel === 'tech' && ` • ${Math.round(income.researchSpeed * 100)}% SPD`}
             </span>
             <button onClick={() => setLeftPanel(null)} className="p-1 cursor-pointer hover:text-[#D92B2B]">
               <X className="w-4 h-4" />
@@ -423,12 +557,15 @@ export const StrategicView: React.FC = () => {
                 {(['land', 'air_naval', 'hard_tech', 'soft_tech'] as TechBranch[]).map((branch) => (
                   <div key={branch} className="space-y-1.5">
                     <div className="font-mono-num text-[10px] font-bold uppercase tracking-[0.14em] text-[#525252] border-b border-[#111111] pb-1">
-                      {branch.replace('_', ' ')}
+                      {branch.replace(/_/g, ' ')}
                     </div>
                     {TECH_TREE.filter((t) => t.branch === branch).map((tech) => {
                       const unlocked = playerFac.unlockedTechs.includes(tech.id);
                       const researching = playerFac.activeResearch?.techId === tech.id;
                       const prereqOk = !tech.prereq || playerFac.unlockedTechs.includes(tech.prereq);
+                      const canAfford =
+                        playerFac.resources.industry >= tech.costIC &&
+                        playerFac.resources.politicalPower >= tech.costPP;
                       return (
                         <div
                           key={tech.id}
@@ -446,11 +583,15 @@ export const StrategicView: React.FC = () => {
                               <span className="font-mono-num text-[10px] font-black">DONE</span>
                             ) : researching ? (
                               <span className="font-mono-num text-[10px] font-bold">
-                                {Math.ceil(playerFac.activeResearch!.totalDays - playerFac.activeResearch!.progressDays)}D
+                                {Math.ceil(
+                                  (playerFac.activeResearch!.totalDays - playerFac.activeResearch!.progressDays) /
+                                    Math.max(0.1, income.researchSpeed)
+                                )}
+                                D
                               </span>
                             ) : (
                               <button
-                                disabled={!prereqOk || Boolean(playerFac.activeResearch)}
+                                disabled={!prereqOk || !canAfford || Boolean(playerFac.activeResearch)}
                                 onClick={() => {
                                   if (startResearch(strategic, strategic.playerFaction, tech.id)) {
                                     audioService.playOrder();
@@ -475,21 +616,66 @@ export const StrategicView: React.FC = () => {
             )}
 
             {leftPanel === 'diplomacy' && (
-              <div className="divide-y divide-[#111111] border border-[#111111]">
-                {(Object.keys(FACTIONS) as FactionId[])
-                  .filter((fid) => fid !== strategic.playerFaction)
-                  .map((fid) => {
+              <div className="space-y-2.5">
+                {/* Search + Bloc Filter Chips */}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#525252]" />
+                  <input
+                    type="text"
+                    value={dipQuery}
+                    onChange={(e) => setDipQuery(e.target.value)}
+                    placeholder={sText('searchNations', lang)}
+                    className="w-full pl-8 pr-3 py-1.5 border border-[#111111] bg-[#F4F2EC] font-mono-num text-xs text-[#111111] focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {DIP_FILTER_CHIPS.map((chip) => {
+                    const active = dipFilter === chip.id;
+                    const dotColor =
+                      chip.id !== 'all' && chip.id !== 'war' ? BLOCS[chip.id].color : chip.id === 'war' ? '#D92B2B' : null;
+                    return (
+                      <button
+                        key={chip.id}
+                        onClick={() => setDipFilter(chip.id)}
+                        className={`px-2 py-1 border border-[#111111] font-mono-num text-[9px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                          active ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
+                        }`}
+                      >
+                        {dotColor && (
+                          <span className="w-2 h-2 border border-current shrink-0" style={{ backgroundColor: dotColor }} />
+                        )}
+                        <span>{chip.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="divide-y divide-[#111111] border border-[#111111]">
+                  {filteredDiplomacyIds.map((fid) => {
                     const f = FACTIONS[fid];
                     const rel = getRelation(strategic, strategic.playerFaction, fid);
+                    const liveBloc = strategic.factions[fid]?.blocId ?? f.blocId;
+                    const llCooldown = getLendLeaseCooldownRemaining(strategic, strategic.playerFaction, fid);
+                    const canLendLease =
+                      rel !== 'war' &&
+                      llCooldown === 0 &&
+                      playerFac.resources.industry >= 80 &&
+                      playerFac.resources.oil >= 30;
                     return (
                       <div key={fid} className="p-3 bg-[#F4F2EC] space-y-2">
-                        <div className="flex items-center justify-between">
-                          <div className="text-xs font-bold uppercase flex items-center gap-2">
-                            <span className="w-2.5 h-2.5 border border-[#111111]" style={{ backgroundColor: f.color }} />
-                            <span>{tText(f.shortName, lang)}</span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-bold uppercase flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 border border-[#111111] shrink-0"
+                              style={{ backgroundColor: f.color }}
+                            />
+                            <span className="truncate">{tText(f.shortName, lang)}</span>
+                            <span className="font-mono-num text-[9px] text-[#525252] shrink-0">
+                              {liveBloc === 'NON_ALIGNED' ? 'IND' : liveBloc.replace(/_/g, ' ')}
+                            </span>
                           </div>
                           <span
-                            className={`font-mono-num text-[9px] font-bold px-1.5 py-0.5 uppercase ${
+                            className={`font-mono-num text-[9px] font-bold px-1.5 py-0.5 uppercase shrink-0 ${
                               rel === 'war'
                                 ? 'bg-[#D92B2B] text-white'
                                 : rel === 'ally'
@@ -507,60 +693,67 @@ export const StrategicView: React.FC = () => {
                         <div className="flex flex-wrap gap-1.5">
                           {rel !== 'war' && (
                             <button
+                              disabled={playerFac.resources.politicalPower < 25}
                               onClick={() => {
                                 if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'declare_war')) {
-                                  audioService.playAlert();
+                                  audioService.playWarHorn();
                                   bumpRev();
                                 }
                               }}
-                              className="px-2.5 py-1.5 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                              className="px-2.5 py-1.5 bg-[#D92B2B] hover:bg-[#111111] disabled:opacity-35 text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
                               {tText(UI_STRINGS.diplomacy.declareWar, lang)} (25 PP)
                             </button>
                           )}
                           {rel === 'war' && (
                             <button
+                              disabled={playerFac.resources.politicalPower < 40}
                               onClick={() => {
                                 if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'offer_peace')) {
                                   audioService.playOrder();
                                   bumpRev();
                                 }
                               }}
-                              className="px-2.5 py-1.5 bg-[#1B3B6F] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                              className="px-2.5 py-1.5 bg-[#1B3B6F] hover:bg-[#111111] disabled:opacity-35 text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
                               {tText(UI_STRINGS.diplomacy.offerPeace, lang)} (40 PP)
                             </button>
                           )}
                           {rel === 'neutral' && (
                             <button
+                              disabled={playerFac.resources.politicalPower < 60}
                               onClick={() => {
                                 if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'invite_bloc')) {
                                   audioService.playOrder();
                                   bumpRev();
                                 }
                               }}
-                              className="px-2.5 py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                              className="px-2.5 py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white disabled:opacity-35 font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
                               {tText(UI_STRINGS.diplomacy.inviteBloc, lang)} (60 PP)
                             </button>
                           )}
                           {rel !== 'war' && (
                             <button
+                              disabled={!canLendLease}
                               onClick={() => {
                                 if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'lend_lease')) {
                                   audioService.playClick();
                                   bumpRev();
                                 }
                               }}
-                              className="px-2.5 py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                              className="px-2.5 py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white disabled:opacity-35 font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
-                              LEND-LEASE (80 IC)
+                              {llCooldown > 0
+                                ? `LEND-LEASE (${sText('cooldownDays', lang, { days: llCooldown })})`
+                                : 'LEND-LEASE (80 IC / 30 OIL)'}
                             </button>
                           )}
                         </div>
                       </div>
                     );
                   })}
+                </div>
               </div>
             )}
 
@@ -633,16 +826,17 @@ export const StrategicView: React.FC = () => {
         </aside>
       )}
 
-      {/* RIGHT PROVINCE & ARMY DOSSIER (Bottom sheet on mobile, right inspector on desktop) */}
+      {/* RIGHT PROVINCE & ARMY DOSSIER */}
       {selectedProv && selectedProvTpl && (
-        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-80 max-h-[52vh] lg:max-h-[calc(100vh-190px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
+        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-84 max-h-[54dvh] lg:max-h-[calc(100dvh-190px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
           <div className="px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-start justify-between gap-2">
             <div>
               <div className="font-display text-sm font-black uppercase tracking-tight leading-tight">
                 {tText(selectedProvTpl.name, lang)}
               </div>
               <div className="font-mono-num text-[10px] text-[#CCCCCC] mt-0.5">
-                {selectedProvTpl.lat.toFixed(1)}°N, {selectedProvTpl.lon.toFixed(1)}°E • {selectedProv.owner}
+                {selectedProvTpl.lat.toFixed(1)}°N, {selectedProvTpl.lon.toFixed(1)}°E •{' '}
+                {FACTIONS[selectedProv.owner] ? tText(FACTIONS[selectedProv.owner].shortName, lang) : selectedProv.owner}
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -663,7 +857,7 @@ export const StrategicView: React.FC = () => {
             <div className="grid grid-cols-3 border border-[#111111] divide-x divide-[#111111] text-center font-mono-num bg-[#F4F2EC]">
               <div className="p-2">
                 <div className="text-[9px] font-bold text-[#525252] uppercase">FACTORIES</div>
-                <div className="text-sm font-black">{selectedProv.factories}</div>
+                <div className="text-sm font-black">{selectedProv.factories}/{BUILD_COSTS.factory.max}</div>
               </div>
               <div className="p-2">
                 <div className="text-[9px] font-bold text-[#525252] uppercase">FORTS</div>
@@ -679,29 +873,31 @@ export const StrategicView: React.FC = () => {
               <div className="space-y-1.5">
                 <div className="grid grid-cols-3 gap-1">
                   <button
+                    disabled={!canBuildFactory}
                     onClick={() => {
                       if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'factory')) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
-                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold cursor-pointer"
+                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +FAC 120
+                    +FAC {BUILD_COSTS.factory.ic}
                   </button>
                   <button
+                    disabled={!canBuildFort}
                     onClick={() => {
                       if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'fort')) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
-                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold cursor-pointer"
+                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +FRT 90
+                    +FRT {BUILD_COSTS.fort.ic}
                   </button>
                   <button
-                    disabled={selectedProv.hasAirbase}
+                    disabled={!canBuildAirbase}
                     onClick={() => {
                       if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'airbase')) {
                         audioService.playOrder();
@@ -710,49 +906,55 @@ export const StrategicView: React.FC = () => {
                     }}
                     className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +AIR 140
+                    +AIR {BUILD_COSTS.airbase.ic}
                   </button>
                 </div>
 
                 <div className="grid grid-cols-3 gap-1">
                   <button
+                    disabled={!canRecruitInf}
+                    title={`IC:${RECRUIT_COSTS.infantry.ic} MP:${RECRUIT_COSTS.infantry.mp} OIL:${RECRUIT_COSTS.infantry.oil}`}
                     onClick={() => {
                       if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'infantry')) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
-                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
+                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +INF 70
+                    +INF {RECRUIT_COSTS.infantry.ic}
                   </button>
                   <button
+                    disabled={!canRecruitArm}
+                    title={`IC:${RECRUIT_COSTS.armor.ic} MP:${RECRUIT_COSTS.armor.mp} OIL:${RECRUIT_COSTS.armor.oil}`}
                     onClick={() => {
                       if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'armor')) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
-                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
+                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +ARM 140
+                    +ARM {RECRUIT_COSTS.armor.ic}
                   </button>
                   <button
+                    disabled={!canRecruitArt}
+                    title={`IC:${RECRUIT_COSTS.artillery.ic} MP:${RECRUIT_COSTS.artillery.mp} OIL:${RECRUIT_COSTS.artillery.oil}`}
                     onClick={() => {
                       if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'artillery')) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
-                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
+                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +ART 110
+                    +ART {RECRUIT_COSTS.artillery.ic}
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="border-t border-[#111111] pt-2.5 space-y-1.5">
+            <div className="border-t border-[#111111] pt-2.5 space-y-2">
               <div className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-[#525252]">
                 {tText(UI_STRINGS.province.garrison, lang)} ({provArmies.length})
               </div>
@@ -762,40 +964,135 @@ export const StrategicView: React.FC = () => {
                 provArmies.map((a) => {
                   const mine = a.factionId === strategic.playerFaction;
                   const active = selectedArmyId === a.id;
+                  const divCount = getArmyDivisionCount(a);
+                  const queuedHops = (a.targetProvinceId ? 1 : 0) + (a.path?.length ?? 0);
+                  const canReinforce =
+                    mine &&
+                    !a.unsupplied &&
+                    playerFac.resources.industry >= REINFORCE_COST.ic &&
+                    playerFac.resources.manpower >= REINFORCE_COST.mp &&
+                    playerFac.resources.oil >= REINFORCE_COST.oil;
+
                   return (
-                    <button
+                    <div
                       key={a.id}
-                      onClick={() => {
-                        if (mine) {
-                          audioService.playClick();
-                          setSelectedArmy(active ? null : a.id);
-                        }
-                      }}
-                      className={`w-full text-left p-2.5 border border-[#111111] text-xs transition-colors ${
-                        active ? 'bg-[#D92B2B] text-white' : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
-                      } ${mine ? 'cursor-pointer' : 'cursor-default'}`}
+                      className={`border border-[#111111] transition-colors ${
+                        active ? 'bg-[#D92B2B] text-white' : 'bg-[#F4F2EC]'
+                      }`}
                     >
-                      <div className="font-bold uppercase flex items-center gap-2">
-                        <span
-                          className="w-2.5 h-2.5 border border-current"
-                          style={{ backgroundColor: FACTIONS[a.factionId].color }}
-                        />
-                        <span className="truncate">{a.name}</span>
-                      </div>
-                      <div className="font-mono-num text-[10px] mt-1 opacity-85">
-                        INF:{a.infantry} ARM:{a.armor} ART:{a.artillery} AIR:{a.airSupport}
-                      </div>
-                    </button>
+                      <button
+                        onClick={() => {
+                          if (mine) {
+                            audioService.playClick();
+                            setSelectedArmy(active ? null : a.id);
+                          }
+                        }}
+                        className={`w-full text-left p-2.5 text-xs ${mine ? 'cursor-pointer' : 'cursor-default'}`}
+                      >
+                        <div className="font-bold uppercase flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 border border-current shrink-0"
+                              style={{ backgroundColor: FACTIONS[a.factionId]?.color ?? '#111111' }}
+                            />
+                            <span className="truncate">{a.name}</span>
+                          </div>
+                          {a.unsupplied ? (
+                            <span className="font-mono-num text-[9px] font-black px-1 py-0.5 bg-[#111111] text-[#FAFAF7] flex items-center gap-0.5 shrink-0">
+                              <AlertTriangle className="w-2.5 h-2.5 text-[#D92B2B]" />
+                              -35%
+                            </span>
+                          ) : (
+                            <span className="font-mono-num text-[9px] font-bold opacity-80 shrink-0">
+                              {Math.round(a.morale)}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono-num text-[10px] mt-1 opacity-90 flex items-center justify-between gap-2">
+                          <span>
+                            INF:{a.infantry} ARM:{a.armor} ART:{a.artillery} AIR:{a.airSupport}
+                          </span>
+                          {(a.veterancy ?? 0) > 0 && <span>★{a.veterancy}</span>}
+                        </div>
+                        {queuedHops > 0 && (
+                          <div className="font-mono-num text-[9px] font-bold mt-1 uppercase opacity-85">
+                            → {sText('routeQueued', lang, { hops: queuedHops })}
+                          </div>
+                        )}
+                      </button>
+
+                      {/* Player Army Operational Controls: Split, Merge, Reinforce, Halt */}
+                      {mine && (
+                        <div className="grid grid-cols-4 border-t border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7] text-[#111111] font-mono-num text-[9px] font-bold uppercase">
+                          <button
+                            disabled={divCount < 2}
+                            onClick={() => {
+                              if (splitArmy(strategic, a.id)) {
+                                audioService.playClick();
+                                bumpRev();
+                              }
+                            }}
+                            className="py-1.5 flex items-center justify-center gap-1 hover:bg-[#111111] hover:text-white disabled:opacity-30 cursor-pointer"
+                            title={sText('splitArmy', lang)}
+                          >
+                            <Scissors className="w-3 h-3" />
+                            <span>{sText('splitArmy', lang)}</span>
+                          </button>
+                          <button
+                            disabled={playerArmiesInProv.length < 2}
+                            onClick={() => {
+                              if (mergeArmies(strategic, a.id)) {
+                                audioService.playOrder();
+                                bumpRev();
+                              }
+                            }}
+                            className="py-1.5 flex items-center justify-center gap-1 hover:bg-[#111111] hover:text-white disabled:opacity-30 cursor-pointer"
+                            title={sText('mergeArmies', lang)}
+                          >
+                            <Combine className="w-3 h-3" />
+                            <span>{sText('mergeArmies', lang)}</span>
+                          </button>
+                          <button
+                            disabled={!canReinforce}
+                            onClick={() => {
+                              if (reinforceArmy(strategic, a.id)) {
+                                audioService.playOrder();
+                                bumpRev();
+                              }
+                            }}
+                            className="py-1.5 flex items-center justify-center gap-1 hover:bg-[#1B3B6F] hover:text-white disabled:opacity-30 cursor-pointer"
+                            title={`${REINFORCE_COST.ic} IC / ${REINFORCE_COST.mp} MP / ${REINFORCE_COST.oil} OIL`}
+                          >
+                            <HeartPulse className="w-3 h-3" />
+                            <span>+1</span>
+                          </button>
+                          <button
+                            disabled={!a.targetProvinceId}
+                            onClick={() => {
+                              if (cancelArmyMove(strategic, a.id)) {
+                                audioService.playClick();
+                                bumpRev();
+                              }
+                            }}
+                            className="py-1.5 flex items-center justify-center gap-1 hover:bg-[#D92B2B] hover:text-white disabled:opacity-30 cursor-pointer"
+                            title={sText('cancelMarch', lang)}
+                          >
+                            <Ban className="w-3 h-3" />
+                            <span>{sText('cancelMarch', lang)}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })
               )}
-              <p className="text-[10px] text-[#525252] leading-snug">{tText(UI_STRINGS.province.moveHint, lang)}</p>
+              <p className="text-[10px] text-[#525252] leading-snug">{sText('multiHopHint', lang)}</p>
             </div>
           </div>
         </aside>
       )}
 
-      {/* BOTTOM-LEFT TOUCH ZOOM + MAP MODE SWITCHER */}
+      {/* BOTTOM-LEFT TOUCH ZOOM + 4-MODE MAP SWITCHER */}
       <div
         className={`${
           selectedProv ? 'hidden lg:flex' : 'flex'
@@ -826,24 +1123,24 @@ export const StrategicView: React.FC = () => {
         </div>
 
         <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
-          {(['political', 'bloc', 'resource'] as StrategicMapMode[]).map((m) => (
+          {mapModeButtons.map((m) => (
             <button
-              key={m}
+              key={m.id}
               onClick={() => {
                 audioService.playClick();
-                setMapMode(m);
+                setMapMode(m.id);
               }}
-              className={`px-3 py-2 font-mono-num text-[10px] md:text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
-                mapMode === m ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+              className={`px-2.5 sm:px-3 py-2 font-mono-num text-[10px] md:text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                mapMode === m.id ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
               }`}
             >
-              {tText(UI_STRINGS.mapModes[m], lang)}
+              {m.label}
             </button>
           ))}
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT SWISS WIRE TICKER (Hidden on very small screens to keep map unobstructed) */}
+      {/* BOTTOM-RIGHT SWISS WIRE TICKER */}
       <div className="hidden lg:block absolute bottom-4 right-4 z-20 w-96 max-h-36 overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7] p-3 space-y-1.5">
         {strategic.newsLog.slice(0, 6).map((n) => (
           <div key={n.id} className="text-[11px] leading-snug border-b border-[#111111]/20 pb-1 last:border-none">
@@ -871,11 +1168,29 @@ export const StrategicView: React.FC = () => {
         <BattlePromptModal
           state={strategic}
           lang={lang}
-          onEnterIsometric={() => {
-            audioService.playOrder();
-            enterPendingIsometricBattle();
-          }}
+          onEnterIsometric={handleEnterIsometric}
           onAutoResolve={handleAutoResolve}
+        />
+      )}
+
+      {strategic.campaignOutcome && !strategic.campaignOutcome.dismissed && (
+        <CampaignChronicleModal
+          state={strategic}
+          outcome={strategic.campaignOutcome}
+          lang={lang}
+          onContinue={() => {
+            audioService.playClick();
+            dismissCampaignOutcome(strategic);
+            bumpRev();
+          }}
+          onNewCampaign={() => {
+            audioService.playOrder();
+            goToScreen('nation_select');
+          }}
+          onReturnTitle={() => {
+            audioService.playClick();
+            goToScreen('title');
+          }}
         />
       )}
 
@@ -910,7 +1225,7 @@ export const StrategicView: React.FC = () => {
             </div>
             <div className="font-mono-num text-[9px] text-[#525252] mt-1 flex items-center justify-between gap-2">
               <span className="truncate">
-                {hp.owner} • {blocId.replace('_', ' ')}
+                {ownerDef ? tText(ownerDef.shortName, lang) : hp.owner} • {blocId.replace(/_/g, ' ')}
               </span>
               <span className="uppercase font-bold">{hp.biome}</span>
             </div>

@@ -21,7 +21,27 @@ export type BuildingKind =
   | 'artillery_battery'
   | 'bunker';
 
-export type TileKind = 'ground' | 'road' | 'water' | 'rock' | 'forest' | 'ruins' | 'resource_node';
+export type TileKind =
+  | 'ground'
+  | 'road'
+  | 'water'
+  | 'river_ford'
+  | 'bridge'
+  | 'rock'
+  | 'forest'
+  | 'ruins'
+  | 'sandbags'
+  | 'trench'
+  | 'resource_node';
+
+export type TacticalStance = 'normal' | 'hold' | 'retreat';
+export type TacticalAiDifficulty = 'recruit' | 'commander' | 'marshal';
+export type TacticalMapPresetKind =
+  | 'standard'
+  | 'river_crossing'
+  | 'urban_fortress'
+  | 'open_steppe'
+  | 'mountain_pass';
 
 export interface UnitBlueprint {
   kind: UnitKind;
@@ -228,10 +248,13 @@ export interface TacticalUnit {
   selected: boolean;
   facing: number; // radians
   // AAA Tactical Depth fields
+  stance: TacticalStance;
+  dead?: boolean;
+  repathCooldown?: number;
   suppression: number; // 0..100 (>=50 slows move 45% & fire rate 30%)
   xp: number;
   vetRank: 0 | 1 | 2 | 3; // +10% HP & DMG per rank
-  inCover: boolean; // +30% damage reduction on forest / ruins tiles
+  inCover: boolean; // +30% damage reduction on forest / ruins / sandbags / trench tiles
   kills: number;
   controlGroup: 1 | 2 | 3 | 4 | null;
   recoilTimer: number;
@@ -273,6 +296,7 @@ export interface Projectile {
   id: string;
   team: TacticalTeam;
   sourceUnitId?: string;
+  targetEntityId?: string;
   weaponKind: UnitKind | 'bunker';
   fromX: number;
   fromY: number;
@@ -298,6 +322,7 @@ export interface ParticleEffect {
   life: number;
   maxLife: number;
   color: number;
+  isShockwave?: boolean;
 }
 
 export interface MuzzleFlash {
@@ -318,6 +343,14 @@ export interface ScorchDecal {
   alpha: number;
 }
 
+export interface TreadTrack {
+  id: string;
+  x: number;
+  y: number;
+  angle: number;
+  alpha: number;
+}
+
 export interface FloatingCallout {
   id: string;
   x: number;
@@ -328,12 +361,21 @@ export interface FloatingCallout {
   maxLife: number;
 }
 
+export interface PendingAtomicStrike {
+  x: number;
+  y: number;
+  countdown: number;
+  maxCountdown: number;
+  team: TacticalTeam;
+}
+
 export interface BattleMetrics {
   playerUnitsLost: number;
   enemyUnitsLost: number;
   playerBuildingsLost: number;
   enemyBuildingsLost: number;
   damageDealt: number;
+  mvpUnitId: string | null;
   mvpUnit: { kind: UnitKind; kills: number; vetRank: number } | null;
 }
 
@@ -346,6 +388,9 @@ export interface TacticalTickEvents {
   unitReady: boolean;
   buildComplete: boolean;
   vetUp: boolean;
+  flankHit: boolean;
+  vpCaptured: TacticalTeam[];
+  atomicDetonated: boolean;
   combatIntensity: number;
 }
 
@@ -366,6 +411,18 @@ export interface TacticalBattleConfig {
   enemyAttackMult: number;
   enemyDefenseMult: number;
   seed: number;
+  aiDifficulty?: TacticalAiDifficulty;
+  mapPreset?: TacticalMapPresetKind;
+  unlockedUnits?: (UnitKind | 'at_gun' | 'light_tank')[];
+  playerVisionBonus?: number;
+  enemyVisionBonus?: number;
+  playerAtomicUnlocked?: boolean;
+  enemyAtomicUnlocked?: boolean;
+  playerStartVetBonus?: number;
+  enemyStartVetBonus?: number;
+  startingReqBonus?: number;
+  startingTickets?: number;
+  mapSeed?: number;
 }
 
 export interface TacticalState {
@@ -375,14 +432,22 @@ export interface TacticalState {
   tiles: TileKind[]; // width * height
   /** 0 = unexplored, 1 = explored shroud, 2 = visible */
   fog: Uint8Array;
+  fogUpdateAccum: number;
+  fogVersion: number;
   elapsedSec: number;
   paused: boolean;
   playerRequisition: number;
   enemyRequisition: number;
   playerTickets: number;
   enemyTickets: number;
+  maxPlayerTickets: number;
+  maxEnemyTickets: number;
   playerAbilityCooldown: number;
   playerBlitzTimer: number;
+  cipherRevealTimer: number;
+  playerAtomicUsed: boolean;
+  atomicTargeting: boolean;
+  pendingAtomicStrike: PendingAtomicStrike | null;
   units: TacticalUnit[];
   buildings: TacticalBuilding[];
   victoryPoints: VictoryPoint[];
@@ -390,6 +455,7 @@ export interface TacticalState {
   particles: ParticleEffect[];
   muzzleFlashes: MuzzleFlash[];
   scorchDecals: ScorchDecal[];
+  treadTracks: TreadTrack[];
   floatingCallouts: FloatingCallout[];
   cameraShake: number;
   metrics: BattleMetrics;

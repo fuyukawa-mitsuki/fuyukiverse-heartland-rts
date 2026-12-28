@@ -28,12 +28,18 @@ export interface ArmyGroup {
   factionId: FactionId;
   provinceId: string;
   targetProvinceId: string | null;
+  /** Remaining multi-hop BFS provinces queued after targetProvinceId */
+  path?: string[];
   moveProgress: number; // 0..1
   infantry: number;
   armor: number;
   artillery: number;
   airSupport: number;
   morale: number; // 0..100
+  /** True when cut off from friendly capital / supply hubs (-35% combat penalty) */
+  unsupplied?: boolean;
+  /** Carryover veterancy tier (0..3) from tactical battles */
+  veterancy?: number;
 }
 
 export interface ActiveResearch {
@@ -58,8 +64,12 @@ export interface PendingBattle {
   defenderFaction: FactionId;
   attackerArmyId: string;
   defenderArmyId: string | null;
+  /** All defending friendly/allied armies stationed in provinceId */
+  defenderArmyIds?: string[];
   biome: BiomeType;
   fortLevel: number;
+  attackerUnsupplied?: boolean;
+  defenderUnsupplied?: boolean;
 }
 
 export interface NewsEntry {
@@ -68,6 +78,18 @@ export interface NewsEntry {
   textEn: string;
   textTh: string;
   type: 'info' | 'war' | 'battle' | 'tech' | 'diplomacy';
+}
+
+export interface CampaignOutcome {
+  status: 'victory' | 'defeat';
+  reason: 'world_control' | 'rival_blocs_defeated' | 'no_provinces';
+  day: number;
+  provincesControlled: number;
+  totalProvinces: number;
+  blocProvincesControlled: number;
+  battlesWon: number;
+  battlesLost: number;
+  dismissed?: boolean;
 }
 
 export interface StrategicState {
@@ -84,6 +106,11 @@ export interface StrategicState {
   pendingBattle: PendingBattle | null;
   newsLog: NewsEntry[];
   nextId: number;
+  /** `${actor}|${target}` -> day when lend-lease becomes available again */
+  lendLeaseCooldowns?: Record<string, number>;
+  battlesWon?: number;
+  battlesLost?: number;
+  campaignOutcome?: CampaignOutcome | null;
 }
 
 export function relationKey(a: FactionId, b: FactionId): string {

@@ -12,3 +12,6 @@ android/build/
 android/app/build/
 android/captures/
 android/.idea/
+.agents/
+PROJECT.md
+TEST_INFRA.md

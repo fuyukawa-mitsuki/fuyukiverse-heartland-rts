@@ -13,7 +13,19 @@ export interface AutoResolveResult {
   provinceCaptured: boolean;
 }
 
-const BIOME_DEFENSE_MOD: Record<BiomeType, number> = {
+export interface BattleOddsPreview {
+  attackerPower: number;
+  defenderPower: number;
+  attackerWinChance: number; // 0..100
+  biomeMult: number;
+  fortMult: number;
+  attackerUnsupplied: boolean;
+  defenderUnsupplied: boolean;
+}
+
+export const UNSUPPLIED_COMBAT_MULT = 0.65; // -35% combat effectiveness when cut off from supply
+
+export const BIOME_DEFENSE_MOD: Record<BiomeType, number> = {
   plains: 1.0,
   steppe: 0.95,
   desert: 1.05,
@@ -23,7 +35,10 @@ const BIOME_DEFENSE_MOD: Record<BiomeType, number> = {
   snow: 1.2,
 };
 
-export function getFactionCombatModifiers(state: StrategicState, factionId: FactionId): {
+export function getFactionCombatModifiers(
+  state: StrategicState,
+  factionId: FactionId
+): {
   attackMult: number;
   defenseMult: number;
 } {
@@ -31,34 +46,89 @@ export function getFactionCombatModifiers(state: StrategicState, factionId: Fact
   let defense = 1.0;
 
   const def = FACTIONS[factionId];
-  for (const idea of def.ideas) {
-    attack += idea.modifiers.combatAttackBonus ?? 0;
-    defense += idea.modifiers.combatDefenseBonus ?? 0;
-  }
-
-  const runtime = state.factions[factionId];
-  for (const charId of runtime.activeCharacterIds) {
-    const ch = SPECIAL_CHARACTERS.find((c) => c.id === charId);
-    if (ch) {
-      attack += ch.modifiers.combatAttack ?? 0;
-      defense += ch.modifiers.combatDefense ?? 0;
+  if (def) {
+    for (const idea of def.ideas) {
+      attack += idea.modifiers.combatAttackBonus ?? 0;
+      defense += idea.modifiers.combatDefenseBonus ?? 0;
     }
   }
 
-  for (const techId of runtime.unlockedTechs) {
-    const tech = TECH_TREE.find((t) => t.id === techId);
-    if (tech) {
-      attack += tech.effects.attackBonus ?? 0;
-      defense += tech.effects.defenseBonus ?? 0;
+  const runtime = state.factions[factionId];
+  if (runtime) {
+    for (const charId of runtime.activeCharacterIds) {
+      const ch = SPECIAL_CHARACTERS.find((c) => c.id === charId);
+      if (ch) {
+        attack += ch.modifiers.combatAttack ?? 0;
+        defense += ch.modifiers.combatDefense ?? 0;
+      }
+    }
+
+    for (const techId of runtime.unlockedTechs) {
+      const tech = TECH_TREE.find((t) => t.id === techId);
+      if (tech) {
+        attack += tech.effects.attackBonus ?? 0;
+        defense += tech.effects.defenseBonus ?? 0;
+      }
     }
   }
 
   return { attackMult: attack, defenseMult: defense };
 }
 
-export function computeArmyBasePower(army: Pick<ArmyGroup, 'infantry' | 'armor' | 'artillery' | 'airSupport' | 'morale'>): number {
+export function computeArmyBasePower(
+  army: Pick<ArmyGroup, 'infantry' | 'armor' | 'artillery' | 'airSupport' | 'morale' | 'veterancy'>
+): number {
   const raw = army.infantry * 10 + army.armor * 26 + army.artillery * 20 + army.airSupport * 28;
-  return raw * (0.65 + 0.35 * (army.morale / 100));
+  const vetMult = 1 + Math.min(3, Math.max(0, army.veterancy ?? 0)) * 0.06;
+  return raw * (0.65 + 0.35 * (army.morale / 100)) * vetMult;
+}
+
+export function estimateBattleOdds(
+  state: StrategicState,
+  attackerArmy: ArmyGroup,
+  defenderArmy: ArmyGroup | null,
+  defenderFaction: FactionId,
+  biome: BiomeType,
+  fortLevel: number,
+  extraDefenderArmies: ArmyGroup[] = []
+): BattleOddsPreview {
+  const atkMods = getFactionCombatModifiers(state, attackerArmy.factionId);
+  const defMods = getFactionCombatModifiers(state, defenderFaction);
+
+  const atkUnsupplied = Boolean(attackerArmy.unsupplied);
+  const defUnsupplied = Boolean(defenderArmy?.unsupplied);
+
+  const atkSupplyMult = atkUnsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
+  const defSupplyMult = defUnsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
+
+  const atkBase = computeArmyBasePower(attackerArmy);
+  let defBase = defenderArmy ? computeArmyBasePower(defenderArmy) : 22;
+  // Allied/secondary defenders contribute supporting firepower
+  for (const extra of extraDefenderArmies) {
+    if (extra.id === defenderArmy?.id) continue;
+    const extraSupply = extra.unsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
+    defBase += computeArmyBasePower(extra) * 0.65 * extraSupply;
+  }
+
+  const fortMult = 1 + fortLevel * 0.16;
+  const biomeMult = BIOME_DEFENSE_MOD[biome] ?? 1.0;
+
+  const attackerPower = Math.max(1, Math.round(atkBase * atkMods.attackMult * atkSupplyMult));
+  const defenderPower = Math.max(1, Math.round(defBase * defMods.defenseMult * defSupplyMult * fortMult * biomeMult));
+
+  const total = attackerPower + defenderPower;
+  const rawPct = Math.round((attackerPower / Math.max(1, total)) * 100);
+  const attackerWinChance = Math.max(5, Math.min(95, rawPct));
+
+  return {
+    attackerPower,
+    defenderPower,
+    attackerWinChance,
+    biomeMult,
+    fortMult,
+    attackerUnsupplied: atkUnsupplied,
+    defenderUnsupplied: defUnsupplied,
+  };
 }
 
 export function calculateAutoResolve(
@@ -68,23 +138,22 @@ export function calculateAutoResolve(
   defenderFaction: FactionId,
   biome: BiomeType,
   fortLevel: number,
-  rngSeed = 0.5
+  rngSeed = 0.5,
+  extraDefenderArmies: ArmyGroup[] = []
 ): AutoResolveResult {
-  const atkMods = getFactionCombatModifiers(state, attackerArmy.factionId);
-  const defMods = getFactionCombatModifiers(state, defenderFaction);
+  const preview = estimateBattleOdds(
+    state,
+    attackerArmy,
+    defenderArmy,
+    defenderFaction,
+    biome,
+    fortLevel,
+    extraDefenderArmies
+  );
 
-  const atkBase = computeArmyBasePower(attackerArmy);
-  // Even an ungarrisoned province has a small local militia garrison
-  const defBase = defenderArmy
-    ? computeArmyBasePower(defenderArmy)
-    : 22;
-
-  const fortMult = 1 + fortLevel * 0.16;
-  const biomeMult = BIOME_DEFENSE_MOD[biome] ?? 1.0;
-
-  const variance = 0.92 + (rngSeed % 1) * 0.16;
-  const attackerPower = Math.round(atkBase * atkMods.attackMult * variance);
-  const defenderPower = Math.round(defBase * defMods.defenseMult * fortMult * biomeMult);
+  const variance = 0.92 + (Math.abs(rngSeed) % 1) * 0.16;
+  const attackerPower = Math.round(preview.attackerPower * variance);
+  const defenderPower = preview.defenderPower;
 
   const winner = attackerPower >= defenderPower ? 'attacker' : 'defender';
   const ratio =

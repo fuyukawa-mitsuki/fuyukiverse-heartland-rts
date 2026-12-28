@@ -32,8 +32,13 @@ export const DispatchCurtain: React.FC = () => {
     >
       <div className="w-full max-w-xl border-2 border-[#FAFAF7] p-6 bg-[#111111]">
         <div className="flex items-center justify-between border-b border-[#FAFAF7]/30 pb-2 mb-4">
-          <div className="flex items-center gap-2">
-            <span className="w-3 h-3 bg-[#D92B2B]" />
+          <div className="flex items-center gap-2.5">
+            <img
+              src="./brand/fv-symbol.svg"
+              alt="FuyukiVerse"
+              className="w-5 h-5 object-contain invert"
+            />
+            <span className="w-2.5 h-2.5 bg-[#D92B2B]" />
             <span className="font-mono-num text-[11px] font-bold tracking-[0.2em] text-[#D92B2B]">
               {dispatchTransition.code}
             </span>

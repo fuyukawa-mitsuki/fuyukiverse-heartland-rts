@@ -1,18 +1,31 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, Search } from 'lucide-react';
-import { BLOCS, FACTIONS, FactionId, FactionTier, PLAYABLE_FACTIONS } from '../data/factions';
+import { BLOCS, BlocId, FACTIONS, FactionId, FactionTier, PLAYABLE_FACTIONS } from '../data/factions';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { WORLD_PROVINCES } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
+import { sText } from '../data/strategicI18n';
 import { useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
 
 type TierFilter = 'all' | FactionTier;
+type BlocFilter = 'all' | BlocId;
+
+const BLOC_CHIPS: { id: BlocFilter; label: string }[] = [
+  { id: 'all', label: 'ALL' },
+  { id: 'ATO', label: 'ATO' },
+  { id: 'IFN', label: 'IFN' },
+  { id: 'EURASIAN_UNION', label: 'EU' },
+  { id: 'TREATY_OF_ROME', label: 'ROME' },
+  { id: 'AUF', label: 'AUF' },
+  { id: 'NON_ALIGNED', label: 'IND' },
+];
 
 export const NationSelect: React.FC = () => {
   const { lang, toggleLang, goToScreen, startGrandCampaign } = useGameStore();
   const [selected, setSelected] = useState<FactionId>('GBR');
   const [tierFilter, setTierFilter] = useState<TierFilter>('all');
+  const [blocFilter, setBlocFilter] = useState<BlocFilter>('all');
   const [query, setQuery] = useState('');
 
   const filteredFactions = useMemo(() => {
@@ -20,15 +33,20 @@ export const NationSelect: React.FC = () => {
     return PLAYABLE_FACTIONS.filter((fid) => {
       const f = FACTIONS[fid];
       if (tierFilter !== 'all' && f.tier !== tierFilter) return false;
+      if (blocFilter !== 'all' && f.blocId !== blocFilter) return false;
       if (!q) return true;
       return (
         f.id.toLowerCase().includes(q) ||
         f.name.en.toLowerCase().includes(q) ||
+        f.name.th.toLowerCase().includes(q) ||
+        f.shortName.en.toLowerCase().includes(q) ||
+        f.shortName.th.toLowerCase().includes(q) ||
         f.capitalName.en.toLowerCase().includes(q) ||
+        f.capitalName.th.toLowerCase().includes(q) ||
         f.regime.toLowerCase().includes(q)
       );
     });
-  }, [tierFilter, query]);
+  }, [tierFilter, blocFilter, query]);
 
   const fac = FACTIONS[selected] ?? FACTIONS.GBR;
   const bloc = BLOCS[fac.blocId];
@@ -41,50 +59,52 @@ export const NationSelect: React.FC = () => {
   return (
     <div className="h-[100dvh] w-full bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
       {/* Swiss Header Bar */}
-      <header className="h-12 border-b-2 border-[#111111] flex items-stretch justify-between bg-[#FAFAF7]">
-        <div className="flex items-stretch">
+      <header className="h-12 shrink-0 border-b-2 border-[#111111] flex items-stretch justify-between bg-[#FAFAF7]">
+        <div className="flex items-stretch min-w-0">
           <button
             onClick={() => {
               audioService.playClick();
               goToScreen('title');
             }}
-            className="px-4 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] flex items-center gap-2 text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors"
+            className="px-3 sm:px-4 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
-            {tText(UI_STRINGS.back, lang)}
+            <span className="hidden sm:inline">{tText(UI_STRINGS.back, lang)}</span>
           </button>
-          <div className="px-4 flex items-center gap-3">
-            <span className="font-mono-num text-xs font-bold px-1.5 py-0.5 bg-[#D92B2B] text-white">
+          <div className="px-3 sm:px-4 flex items-center gap-2.5 min-w-0">
+            <span className="font-mono-num text-[10px] sm:text-xs font-bold px-1.5 py-0.5 bg-[#D92B2B] text-white shrink-0">
               {PLAYABLE_FACTIONS.length} NATIONS
             </span>
-            <h1 className="font-display text-xs sm:text-sm font-black uppercase tracking-[0.06em]">
+            <h1 className="font-display text-xs sm:text-sm font-black uppercase tracking-[0.06em] truncate">
               {lang === 'th' ? 'เลือกประเทศใดก็ได้ (1935)' : 'SELECT ANY NATION (1935)'}
             </h1>
           </div>
         </div>
         <button
           onClick={toggleLang}
-          className="px-4 border-l border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors"
+          className="px-3 sm:px-4 border-l border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] text-xs font-bold uppercase tracking-wider cursor-pointer transition-colors shrink-0"
         >
           {lang === 'en' ? 'EN / ไทย' : 'ไทย / EN'}
         </button>
       </header>
 
-      {/* Main 12-Column Split */}
-      <div className="flex-1 grid grid-cols-12 overflow-hidden">
-        {/* Left 5 Columns: Search + Tier Filter + All 54 Playable Nations */}
-        <div className="col-span-12 lg:col-span-5 border-r-2 border-[#111111] flex flex-col overflow-hidden bg-[#F4F2EC]">
-          <div className="p-3 border-b-2 border-[#111111] bg-[#FAFAF7] space-y-2">
+      {/* Main Split: Stacked cleanly on mobile, 12-column split on desktop */}
+      <div className="flex-1 flex flex-col lg:grid lg:grid-cols-12 overflow-hidden">
+        {/* Left 5 Columns: Search + Tier Filter + Bloc Filter + All 54 Playable Nations */}
+        <div className="h-[40dvh] lg:h-auto lg:col-span-5 border-b-2 lg:border-b-0 lg:border-r-2 border-[#111111] flex flex-col overflow-hidden bg-[#F4F2EC]">
+          <div className="p-2.5 sm:p-3 border-b-2 border-[#111111] bg-[#FAFAF7] space-y-2 shrink-0">
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#525252]" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={lang === 'th' ? 'ค้นหาชื่อประเทศ เมืองหลวง หรือ ISO...' : 'Search nation, capital, ISO...'}
+                placeholder={sText('searchNations', lang)}
                 className="w-full pl-8 pr-3 py-1.5 border border-[#111111] bg-[#F4F2EC] font-mono-num text-xs text-[#111111] focus:outline-none"
               />
             </div>
+
+            {/* Tier Tabs */}
             <div className="grid grid-cols-5 border border-[#111111] divide-x divide-[#111111] font-mono-num text-[9px] font-bold uppercase">
               {(
                 [
@@ -106,6 +126,31 @@ export const NationSelect: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            {/* Bloc Filter Chips */}
+            <div className="flex flex-wrap gap-1">
+              {BLOC_CHIPS.map((chip) => {
+                const active = blocFilter === chip.id;
+                const dotColor = chip.id !== 'all' ? BLOCS[chip.id].color : null;
+                return (
+                  <button
+                    key={chip.id}
+                    onClick={() => setBlocFilter(chip.id)}
+                    className={`px-2 py-1 border border-[#111111] font-mono-num text-[9px] font-bold uppercase flex items-center gap-1 cursor-pointer transition-colors ${
+                      active ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
+                    }`}
+                  >
+                    {dotColor && (
+                      <span
+                        className="w-2 h-2 border border-current shrink-0"
+                        style={{ backgroundColor: dotColor }}
+                      />
+                    )}
+                    <span>{chip.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-[#111111]">
@@ -119,11 +164,11 @@ export const NationSelect: React.FC = () => {
                     audioService.playClick();
                     setSelected(fid);
                   }}
-                  className={`w-full text-left px-4 py-3 flex items-center justify-between transition-colors cursor-pointer ${
+                  className={`w-full text-left px-3.5 py-2.5 sm:py-3 flex items-center justify-between transition-colors cursor-pointer ${
                     active ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA] text-[#111111]'
                   }`}
                 >
-                  <div className="flex items-center gap-3 min-w-0">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <span className="font-mono-num text-[10px] font-bold opacity-55 w-5 shrink-0">
                       {String(idx + 1).padStart(2, '0')}
                     </span>
@@ -135,7 +180,7 @@ export const NationSelect: React.FC = () => {
                       <div className="font-display text-xs font-black uppercase tracking-tight truncate">
                         {tText(f.name, lang)}
                       </div>
-                      <div className={`text-[10px] font-mono-num mt-0.5 ${active ? 'text-[#CCCCCC]' : 'text-[#525252]'}`}>
+                      <div className={`text-[10px] font-mono-num mt-0.5 truncate ${active ? 'text-[#CCCCCC]' : 'text-[#525252]'}`}>
                         {fid} // {tText(f.capitalName, lang)} • {f.personnel.toLocaleString()} PERS
                       </div>
                     </div>
@@ -145,7 +190,7 @@ export const NationSelect: React.FC = () => {
                       active ? 'border-[#FAFAF7] text-[#FAFAF7]' : 'border-[#111111] text-[#111111]'
                     }`}
                   >
-                    {f.blocId.replace('_', ' ')}
+                    {f.blocId.replace(/_/g, ' ')}
                   </span>
                 </button>
               );
@@ -153,23 +198,23 @@ export const NationSelect: React.FC = () => {
           </div>
         </div>
 
-        {/* Right 7 Columns: Swiss Editorial Dossier */}
-        <div className="col-span-12 lg:col-span-7 flex flex-col justify-between overflow-y-auto bg-[#FAFAF7]">
-          <div className="p-6 md:p-8 space-y-5">
-            <div className="border-b-2 border-[#111111] pb-5">
-              <div className="flex flex-wrap items-center gap-3 mb-2">
-                <span className="w-5 h-5 border-2 border-[#111111]" style={{ backgroundColor: fac.color }} />
-                <span className="font-mono-num text-xs font-bold uppercase tracking-[0.12em] text-[#525252]">
-                  {fac.id} // {fac.tier.replace('_', ' ').toUpperCase()} // {tText(bloc.name, lang)}
+        {/* Right 7 Columns: Swiss Editorial Dossier + Sticky Launch Bar */}
+        <div className="flex-1 lg:col-span-7 flex flex-col justify-between overflow-hidden bg-[#FAFAF7]">
+          <div className="flex-1 overflow-y-auto p-4 sm:p-6 md:p-8 space-y-5">
+            <div className="border-b-2 border-[#111111] pb-4">
+              <div className="flex flex-wrap items-center gap-2.5 mb-2">
+                <span className="w-4 h-4 sm:w-5 sm:h-5 border-2 border-[#111111]" style={{ backgroundColor: fac.color }} />
+                <span className="font-mono-num text-[10px] sm:text-xs font-bold uppercase tracking-[0.12em] text-[#525252]">
+                  {fac.id} // {fac.tier.replace(/_/g, ' ').toUpperCase()} // {tText(bloc.name, lang)}
                 </span>
               </div>
-              <h2 className="font-display text-2xl md:text-4xl font-black uppercase tracking-tight leading-none">
+              <h2 className="font-display text-xl sm:text-2xl md:text-4xl font-black uppercase tracking-tight leading-none">
                 {tText(fac.name, lang)}
               </h2>
-              <div className="font-mono-num text-xs font-bold uppercase tracking-wider text-[#D92B2B] mt-2">
+              <div className="font-mono-num text-[11px] sm:text-xs font-bold uppercase tracking-wider text-[#D92B2B] mt-2">
                 CAPITAL: {tText(fac.capitalName, lang)} • REGIME: {fac.regime} • {ownedProvinceCount} PROVINCES
               </div>
-              <p className="text-sm text-[#333333] mt-3 leading-relaxed max-w-2xl">
+              <p className="text-xs sm:text-sm text-[#333333] mt-2.5 leading-relaxed max-w-2xl">
                 {tText(fac.summary, lang)}
               </p>
             </div>
@@ -182,11 +227,11 @@ export const NationSelect: React.FC = () => {
                 { label: UI_STRINGS.resources.oil, val: fac.startingResources.oil },
                 { label: { en: '1935 Power Index', th: 'ดัชนีแสนยานุภาพ' }, val: fac.pwrIndx.toLocaleString() },
               ].map((r, i) => (
-                <div key={i} className="p-3">
+                <div key={i} className="p-2.5 sm:p-3">
                   <div className="text-[9px] font-bold uppercase tracking-[0.12em] text-[#525252]">
                     {tText(r.label, lang)}
                   </div>
-                  <div className="font-mono-num text-lg md:text-xl font-black mt-1">{r.val}</div>
+                  <div className="font-mono-num text-base sm:text-xl font-black mt-0.5">{r.val}</div>
                 </div>
               ))}
             </div>
@@ -196,9 +241,9 @@ export const NationSelect: React.FC = () => {
               <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#525252] mb-2">
                 NATIONAL IDEAS
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {fac.ideas.map((idea) => (
-                  <div key={idea.id} className="p-3.5 border border-[#111111] bg-[#F4F2EC]">
+                  <div key={idea.id} className="p-3 border border-[#111111] bg-[#F4F2EC]">
                     <div className="font-bold text-xs uppercase tracking-wide">{tText(idea.name, lang)}</div>
                     <p className="text-xs text-[#444444] mt-1 leading-snug">{tText(idea.description, lang)}</p>
                   </div>
@@ -211,9 +256,9 @@ export const NationSelect: React.FC = () => {
                 <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#525252] mb-2">
                   CANONICAL 1935 SPECIAL CHARACTERS
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                   {chars.map((ch) => (
-                    <div key={ch.id} className="p-3.5 border border-[#111111] bg-[#FAFAF7]">
+                    <div key={ch.id} className="p-3 border border-[#111111] bg-[#FAFAF7]">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-xs uppercase">{tText(ch.name, lang)}</span>
                         <span className="font-mono-num text-[9px] font-bold uppercase px-1.5 py-0.5 bg-[#111111] text-[#FAFAF7]">
@@ -230,20 +275,20 @@ export const NationSelect: React.FC = () => {
             )}
           </div>
 
-          {/* Launch Bar */}
-          <div className="border-t-2 border-[#111111] flex items-stretch justify-between bg-[#F4F2EC]">
-            <div className="px-5 py-4 flex items-center text-xs">
-              <span className="font-bold uppercase tracking-wider text-[#525252] mr-2">
+          {/* Sticky Launch Bar */}
+          <div className="shrink-0 border-t-2 border-[#111111] flex items-stretch justify-between bg-[#F4F2EC]">
+            <div className="px-3 sm:px-5 py-3 flex items-center text-[11px] sm:text-xs min-w-0">
+              <span className="font-bold uppercase tracking-wider text-[#525252] mr-2 hidden sm:inline">
                 ABILITY:
               </span>
-              <span className="font-bold">{tText(fac.specialAbility.name, lang)}</span>
+              <span className="font-bold truncate">{tText(fac.specialAbility.name, lang)}</span>
             </div>
             <button
               onClick={() => {
                 audioService.playOrder();
                 startGrandCampaign(selected);
               }}
-              className="px-6 md:px-8 py-4 bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-display text-xs md:text-sm font-black uppercase tracking-[0.1em] flex items-center gap-2 transition-colors cursor-pointer"
+              className="px-5 sm:px-8 py-3.5 bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-display text-xs sm:text-sm font-black uppercase tracking-[0.1em] flex items-center gap-2 transition-colors cursor-pointer shrink-0"
             >
               <span>{tText(UI_STRINGS.startCampaign, lang)}</span>
               <ArrowUpRight className="w-4 h-4" />

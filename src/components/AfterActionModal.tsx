@@ -3,7 +3,8 @@ import { Award, ShieldAlert, CheckCircle2, RotateCcw } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
 import { Language, tText } from '../data/i18n';
 import { TacticalState, UNIT_BLUEPRINTS } from '../engine/tactical/tacticalTypes';
-import { summarizeSurvivingForce } from '../engine/tactical/tacticalEngine';
+import { computeAverageVeterancy, summarizeSurvivingForce } from '../engine/tactical/tacticalEngine';
+import { TACTICAL_I18N } from '../data/tacticalI18n';
 
 interface Props {
   state: TacticalState;
@@ -24,6 +25,7 @@ export const AfterActionModal: React.FC<Props> = ({
   const playerDef = FACTIONS[state.config.playerFaction];
   const enemyDef = FACTIONS[state.config.enemyFaction];
   const surviving = summarizeSurvivingForce(state, 'player');
+  const playerVetAvg = computeAverageVeterancy(state, 'player');
   const m = state.metrics;
 
   const mins = Math.floor(state.elapsedSec / 60);
@@ -120,6 +122,12 @@ export const AfterActionModal: React.FC<Props> = ({
                     INF:{surviving.infantry} ARM:{surviving.armor} ART:{surviving.artillery} AIR:{surviving.airSupport}
                   </span>
                 </div>
+                {playerVetAvg > 0 && (
+                  <div className="flex justify-between text-[#B45309]">
+                    <span>{TACTICAL_I18N[lang]['tactical.vetCarryover']}</span>
+                    <span className="font-black">★ {playerVetAvg.toFixed(1)}</span>
+                  </div>
+                )}
               </div>
             </div>
 

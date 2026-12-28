@@ -30,8 +30,8 @@ export interface LoreEvent {
 export const LORE_EVENTS: LoreEvent[] = [
   {
     id: 'ian_emergency_1935',
-    triggerDay: 4, // Jan 5, 1935
-    dateLabel: { en: '5 January 1935', th: '5 มกราคม 1935' },
+    triggerDay: 16, // Jan 17, 1935
+    dateLabel: { en: '17 January 1935', th: '17 มกราคม 1935' },
     title: {
       en: 'IAN Emergency Assembly in Brussels',
       th: 'การประชุมสมัชชาใหญ่ฉุกเฉินสมาคมประชาชาติสากล (IAN)',
@@ -57,8 +57,8 @@ export const LORE_EVENTS: LoreEvent[] = [
   },
   {
     id: 'mongolia_60km_crisis',
-    triggerDay: 14, // Jan 15, 1935
-    dateLabel: { en: '15 January 1935', th: '15 มกราคม 1935' },
+    triggerDay: 24, // Jan 25, 1935
+    dateLabel: { en: '25 January 1935', th: '25 มกราคม 1935' },
     title: {
       en: '60 Kilometers from Ulaanbaatar!',
       th: 'วิกฤตมองโกเลีย: 60 กิโลเมตรถึงอูลานบาตอร์!',
@@ -190,4 +190,113 @@ export const LORE_EVENTS: LoreEvent[] = [
       },
     ],
   },
+  {
+    id: 'catholic_schism_1935',
+    triggerDay: 125, // May 6, 1935
+    dateLabel: { en: '6 May 1935', th: '6 พฤษภาคม 1935' },
+    title: {
+      en: 'The Catholic Schism & Vatican Crisis',
+      th: 'วิกฤตสังฆเภทคาทอลิกและนครวาติกัน',
+    },
+    description: {
+      en: 'As Mussolini’s Imperium Secundum tightens political control over Rome and the Mediterranean, a bitter rift erupts between pro-Rome clergy and Atlanticist bishops across France, Poland, and Latin America, shaking diplomatic alignments.',
+      th: 'เมื่อจักรวรรดิโรมันที่สองของมุสโสลินีกระชับอำนาจเหนือโรมและเมดิเตอร์เรเนียน เกิดความแตกแยกรุนแรงระหว่างฝ่ายหนุนโรมกับฝ่ายแอตแลนติกในฝรั่งเศส โปแลนด์ และละตินอเมริกา สั่นคลอนดุลการทูตโลก',
+    },
+    choices: [
+      {
+        id: 'schism_mediate',
+        label: { en: 'Issue Concordat Guarantee & Stabilize Home Front', th: 'ออกคำรับรองสันติภาพทางศาสนาและรักษาเสถียรภาพภายใน' },
+        effectText: { en: '+50 Political Power, +70 Industry', th: '+50 อำนาจการเมือง, +70 อุตสาหกรรม' },
+        effects: { ppDelta: 50, industryDelta: 70 },
+      },
+      {
+        id: 'schism_secular_drive',
+        label: { en: 'Seize Wartime Emergency Powers & Mobilize Youth', th: 'ใช้อำนาจฉุกเฉินยามสงครามและระดมกำลังพลเยาวชน' },
+        effectText: { en: '+130 Manpower, +40 Oil, -20 PP', th: '+130 กำลังพล, +40 น้ำมัน, -20 PP' },
+        effects: { manpowerDelta: 130, oilDelta: 40, ppDelta: -20 },
+      },
+    ],
+  },
+  {
+    id: 'manstein_hungary_1935',
+    triggerDay: 160, // June 10, 1935
+    dateLabel: { en: '10 June 1935', th: '10 มิถุนายน 1935' },
+    title: {
+      en: 'Manstein’s Armored Doctrine in Budapest',
+      th: 'หลักนิยมยานเกราะของมันชไตน์ ณ บูดาเปสต์',
+    },
+    description: {
+      en: 'In the Danube basin, Erich von Manstein oversees sweeping operational exercises with Hungary’s mobile brigades—demonstrating deep sickle-cut encirclements capable of severing entire enemy supply lines overnight.',
+      th: 'ในลุ่มแม่น้ำดานูบ เอริช ฟอน มันชไตน์ บัญชาการซ้อมรบกองพลเคลื่อนที่เร็วฮังการี สาธิตยุทธวิธีเจาะโอบล้อมตัดสายส่งกำลังข้าศึกอย่างเฉียบขาด',
+    },
+    choices: [
+      {
+        id: 'manstein_raise_corps',
+        label: { en: 'Commission an Elite Mobile Shock Corps at Our Capital', th: 'จัดตั้งกองพลจู่โจมเคลื่อนที่เร็วชั้นยอด ณ เมืองหลวง' },
+        effectText: { en: 'Spawn Mobile Corps (4 Divs) at Capital, -60 IC, -30 Oil', th: 'จัดตั้งกองทัพเคลื่อนที่เร็ว (4 กองพล) ที่เมืองหลวง, -60 IC, -30 น้ำมัน' },
+        effects: { spawnArmyProvinceId: 'CAPITAL', spawnArmyStrength: 4, industryDelta: -60, oilDelta: -30 },
+      },
+      {
+        id: 'manstein_study_staff',
+        label: { en: 'Adopt Operational Encirclement Manuals Across High Command', th: 'นำตำรายุทธวิธีโอบล้อมเข้าสู่กองบัญชาการใหญ่' },
+        effectText: { en: '+40 PP, +90 Industry, +60 Oil', th: '+40 PP, +90 อุตสาหกรรม, +60 น้ำมัน' },
+        effects: { ppDelta: 40, industryDelta: 90, oilDelta: 60 },
+      },
+    ],
+  },
+  {
+    id: 'tri_directorate_russia_1935',
+    triggerDay: 210, // July 30, 1935
+    dateLabel: { en: '30 July 1935', th: '30 กรกฎาคม 1935' },
+    title: {
+      en: 'The Tri-Directorate of Petrograd',
+      th: 'คณะสามผู้สำเร็จราชการแห่งเปโตรกราด',
+    },
+    description: {
+      en: 'Petrograd’s Tri-Directorate announces the Second Eurasian Five-Year Railway & Fuel Decree, linking Ural foundries to the Mongolian steppe and Anatolian railheads. Intelligence services warn the Heartland is gearing up for continental war.',
+      th: 'คณะสามผู้สำเร็จราชการแห่งเปโตรกราดประกาศกฤษฎีกาทางรถไฟและเชื้อเพลิงยูเรเซีย เชื่อมโรงถลุงอูราลสู่ทุ่งหญ้ามองโกเลียและอานาโตเลีย ข่าวกรองเตือนว่าฮาร์ทแลนด์กำลังเตรียมพร้อมสู่สงครามระดับทวีป',
+    },
+    choices: [
+      {
+        id: 'tri_dir_industry',
+        label: { en: 'Counter with Heavy Industrial & Fuel Expansion', th: 'ตอบโต้ด้วยการขยายอุตสาหกรรมหนักและคลังเชื้อเพลิง' },
+        effectText: { en: '+160 Industry, +110 Oil', th: '+160 อุตสาหกรรม, +110 น้ำมัน' },
+        effects: { industryDelta: 160, oilDelta: 110 },
+      },
+      {
+        id: 'tri_dir_conscript',
+        label: { en: 'Enact National Defense Conscription Act', th: 'ประกาศใช้พระราชบัญญัติเกณฑ์ทหารป้องกันชาติ' },
+        effectText: { en: '+180 Manpower, +25 PP', th: '+180 กำลังพล, +25 PP' },
+        effects: { manpowerDelta: 180, ppDelta: 25 },
+      },
+    ],
+  },
+  {
+    id: 'heartland_arms_race_1936',
+    triggerDay: 365, // Jan 1, 1936
+    dateLabel: { en: '1 January 1936', th: '1 มกราคม 1936' },
+    title: {
+      en: '1936: The Heartland Arms Race',
+      th: 'ปี 1936: การแข่งขันสะสมอาวุธแห่งฮาร์ทแลนด์',
+    },
+    description: {
+      en: 'As the new year dawns on 1936, Mackinder’s Heartland prophecy echoes through every general staff. Five global blocs stand armed to the teeth from the English Channel to the Sea of Japan—and the decisive struggle for world hegemony begins.',
+      th: 'เมื่อศักราชใหม่ปี 1936 มาถึง คำทำนายฮาร์ทแลนด์ของแม็คคินเดอร์ก้องกังวานในทุกกองบัญชาการ ทั้งห้ากลุ่มอำนาจต่างติดอาวุธเต็มพิกัดตั้งแต่ช่องแคบอังกฤษจรดทะเลญี่ปุ่น มหาสงครามชี้ชะตาโลกกำลังอุบัติขึ้น',
+    },
+    choices: [
+      {
+        id: 'arms_race_mechanize',
+        label: { en: 'Deploy 1936 Strategic Reserve Army at Capital', th: 'ส่งกองทัพสำรองยุทธศาสตร์ 1936 ประจำการที่เมืองหลวง' },
+        effectText: { en: 'Spawn Reserve Army (5 Divs) + 80 Oil', th: 'จัดตั้งกองทัพสำรอง (5 กองพล) + 80 น้ำมัน' },
+        effects: { spawnArmyProvinceId: 'CAPITAL', spawnArmyStrength: 5, oilDelta: 80 },
+      },
+      {
+        id: 'arms_race_research',
+        label: { en: 'Channel National Treasury into Air-Recon & Combined Doctrine', th: 'ทุ่มงบประมาณแผ่นดินสู่การลาดตระเวนทางอากาศและหลักนิยมรบ' },
+        effectText: { en: 'Unlock Tactical Air Recon + 140 IC + 40 PP', th: 'ปลดล็อกการลาดตระเวนทางอากาศ + 140 IC + 40 PP' },
+        effects: { grantTechId: 'air_1', industryDelta: 140, ppDelta: 40 },
+      },
+    ],
+  },
 ];
+

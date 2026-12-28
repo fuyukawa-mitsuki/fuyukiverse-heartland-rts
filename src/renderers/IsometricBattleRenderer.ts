@@ -8,21 +8,24 @@ import {
   HALF_TILE_W,
   isoDepthKey,
   isoToGrid,
+  Point2D,
 } from '../engine/tactical/isoMath';
 import {
   BUILDING_BLUEPRINTS,
   BuildingKind,
   TacticalState,
+  UNIT_BLUEPRINTS,
   UnitKind,
 } from '../engine/tactical/tacticalTypes';
-import { canPlaceBuilding } from '../engine/tactical/tacticalEngine';
+import { canPlaceBuilding, getBuildingCenter } from '../engine/tactical/tacticalEngine';
 
 export interface IsometricRendererCallbacks {
   onSelectEntities: (unitIds: string[], buildingId: string | null) => void;
-  onRightClickGround: (gx: number, gy: number) => void;
+  onRightClickGround: (gx: number, gy: number, attackMove: boolean) => void;
   onRightClickEnemy: (entityId: string) => void;
   onPlaceBuildingClick: (gx: number, gy: number) => void;
   onAbilityTargetClick: (gx: number, gy: number) => void;
+  onAtomicTargetClick?: (gx: number, gy: number) => void;
 }
 
 interface BiomeTheme {
@@ -176,6 +179,43 @@ interface WeatherParticle {
   alpha: number;
 }
 
+interface BuildingRenderNode {
+  container: Container;
+  footG: Graphics;
+  sprite: Sprite | null;
+  fallbackG: Graphics;
+  scafG: Graphics;
+  smokeG: Graphics;
+  hudG: Graphics;
+  kind: BuildingKind;
+  hasSprite: boolean;
+}
+
+interface UnitRenderNode {
+  container: Container;
+  baseG: Graphics;
+  sprite: Sprite | null;
+  fallbackG: Graphics;
+  propG: Graphics;
+  hudG: Graphics;
+  badgeText: Text;
+  lastBadgeStr: string;
+  kind: UnitKind;
+  hasSprite: boolean;
+}
+
+interface VpRenderNode {
+  container: Container;
+  g: Graphics;
+}
+
+interface CalloutRenderNode {
+  text: Text;
+  color: number;
+}
+
+const FOG_DOWNSAMPLE = 4;
+
 export class IsometricBattleRenderer {
   private app: Application;
   private worldContainer: Container;
@@ -186,32 +226,55 @@ export class IsometricBattleRenderer {
   private entityLayer: Container;
   private fxLayer: Graphics;
   private calloutLayer: Container;
-  private fogLayer: Graphics;
+  private fogContainer: Container;
   private ghostLayer: Graphics;
   private weatherLayer: Graphics;
   private selectionBoxLayer: Graphics;
 
+  // Persistent zero-leak entity/VFX pools (CRIT-01)
+  private buildingNodes = new Map<string, BuildingRenderNode>();
+  private unitNodes = new Map<string, UnitRenderNode>();
+  private vpNodes = new Map<string, VpRenderNode>();
+  private calloutNodes = new Map<string, CalloutRenderNode>();
+  private badgeTextStyle: TextStyle;
+  private calloutStyleCache = new Map<number, TextStyle>();
+
+  // Baked terrain & smooth offscreen Fog-of-War canvas
   private bldTextures = new Map<BuildingKind, Texture>();
   private unitTextures = new Map<UnitKind, Texture>();
   private terrainTexture: Texture | null = null;
+  private terrainSprite: Sprite | null = null;
+  private terrainBounds = { minIsoX: -1376, maxIsoX: 1376, minIsoY: -96, maxIsoY: 1376, canvasW: 2752, canvasH: 1472 };
+
+  private fogCanvas: HTMLCanvasElement | null = null;
+  private fogCtx: CanvasRenderingContext2D | null = null;
+  private fogTexture: Texture | null = null;
+  private fogSprite: Sprite | null = null;
+  private lastFogVersion = -1;
 
   private callbacks: IsometricRendererCallbacks;
   private latestState: TacticalState | null = null;
   private hoverGrid = { x: 20, y: 20 };
 
   private keysDown = new Set<string>();
+  private hotkeysBlocked = false;
   private isBoxSelecting = false;
   private boxStart = { x: 0, y: 0 };
   private boxCurrent = { x: 0, y: 0 };
   private isPanning = false;
   private panStart = { x: 0, y: 0 };
   private worldStart = { x: 0, y: 0 };
+
+  // Lifecycle guards (HIGH-01)
+  private initialized = false;
   private destroyed = false;
   private terrainBaked = false;
 
-  // Base camera coordinates (kept separate from transient screen-shake offset)
+  // Base camera coordinates + inertial velocity (MED-07)
   private camX = 0;
   private camY = 0;
+  private camVelX = 0;
+  private camVelY = 0;
   private camScale = 0.92;
 
   private quality: GraphicsQuality = 'high';
@@ -222,6 +285,9 @@ export class IsometricBattleRenderer {
   private pinchStartDist = 0;
   private pinchStartScale = 1;
   private mountEl: HTMLElement | null = null;
+
+  // Stored event listener cleanup callbacks (CRIT-02)
+  private cleanupListeners: (() => void)[] = [];
 
   constructor(callbacks: IsometricRendererCallbacks) {
     this.callbacks = callbacks;
@@ -235,10 +301,33 @@ export class IsometricBattleRenderer {
     this.entityLayer.sortableChildren = true;
     this.fxLayer = new Graphics();
     this.calloutLayer = new Container();
-    this.fogLayer = new Graphics();
+    this.fogContainer = new Container();
     this.ghostLayer = new Graphics();
     this.weatherLayer = new Graphics();
     this.selectionBoxLayer = new Graphics();
+
+    this.badgeTextStyle = new TextStyle({
+      fontFamily: 'JetBrains Mono, monospace',
+      fontSize: 9,
+      fill: 0xfef08a,
+      fontWeight: '900',
+      stroke: { color: 0x111111, width: 2.5 },
+    });
+  }
+
+  private getCalloutStyle(color: number): TextStyle {
+    let style = this.calloutStyleCache.get(color);
+    if (!style) {
+      style = new TextStyle({
+        fontFamily: 'JetBrains Mono, monospace',
+        fontSize: 11,
+        fontWeight: '900',
+        fill: color,
+        stroke: { color: 0x111111, width: 3 },
+      });
+      this.calloutStyleCache.set(color, style);
+    }
+    return style;
   }
 
   async init(mountEl: HTMLElement, initialState: TacticalState, quality: GraphicsQuality = 'high'): Promise<void> {
@@ -253,8 +342,18 @@ export class IsometricBattleRenderer {
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       autoDensity: true,
     });
-    if (this.destroyed) return;
 
+    // HIGH-01: Guard StrictMode unmount during async app.init()
+    if (this.destroyed) {
+      try {
+        this.app.destroy(true, { children: true });
+      } catch {
+        // Ignore cleanup errors
+      }
+      return;
+    }
+
+    this.initialized = true;
     mountEl.innerHTML = '';
     mountEl.appendChild(this.app.canvas);
 
@@ -266,7 +365,7 @@ export class IsometricBattleRenderer {
       this.entityLayer,
       this.fxLayer,
       this.calloutLayer,
-      this.fogLayer,
+      this.fogContainer,
       this.ghostLayer
     );
     this.app.stage.addChild(this.worldContainer, this.weatherLayer, this.selectionBoxLayer);
@@ -276,9 +375,12 @@ export class IsometricBattleRenderer {
     this.camScale = 0.95;
     this.camX = mountEl.clientWidth / 2 - startIso.x * this.camScale;
     this.camY = mountEl.clientHeight / 2 - startIso.y * this.camScale;
+    this.clampCamera();
     this.applyCamera(0, 0);
 
     this.bakeCoHTerrain(initialState);
+    this.initSmoothFogCanvas();
+    this.updateSmoothFogCanvas(initialState);
     this.initWeatherParticles(initialState.config.biome);
     this.attachControls(mountEl);
 
@@ -292,10 +394,43 @@ export class IsometricBattleRenderer {
     }
   }
 
+  public setHotkeysBlocked(blocked: boolean): void {
+    this.hotkeysBlocked = blocked;
+    if (blocked) {
+      this.keysDown.clear();
+      this.camVelX = 0;
+      this.camVelY = 0;
+    }
+  }
+
   public setAttackMoveArmed(armed: boolean): void {
     this.attackMoveArmed = armed;
-    if (this.app.canvas) {
+    if (this.initialized && this.app.canvas) {
       this.app.canvas.style.cursor = armed ? 'crosshair' : 'default';
+    }
+  }
+
+  private clampCamera(): void {
+    if (!this.mountEl) return;
+    const w = this.mountEl.clientWidth || 1280;
+    const h = this.mountEl.clientHeight || 720;
+    const b = this.terrainBounds;
+    const margin = 120;
+
+    const minCamX = w - b.maxIsoX * this.camScale - margin;
+    const maxCamX = -b.minIsoX * this.camScale + margin;
+    const minCamY = h - b.maxIsoY * this.camScale - margin;
+    const maxCamY = -b.minIsoY * this.camScale + margin;
+
+    if (minCamX <= maxCamX) {
+      this.camX = Math.max(minCamX, Math.min(maxCamX, this.camX));
+    } else {
+      this.camX = (minCamX + maxCamX) * 0.5;
+    }
+    if (minCamY <= maxCamY) {
+      this.camY = Math.max(minCamY, Math.min(maxCamY, this.camY));
+    } else {
+      this.camY = (minCamY + maxCamY) * 0.5;
     }
   }
 
@@ -338,7 +473,7 @@ export class IsometricBattleRenderer {
   }
 
   public zoomBy(factor: number): void {
-    if (this.destroyed || !this.mountEl) return;
+    if (this.destroyed || !this.initialized || !this.mountEl) return;
     const cx = this.mountEl.clientWidth / 2;
     const cy = this.mountEl.clientHeight / 2;
     const oldScale = this.camScale;
@@ -347,34 +482,44 @@ export class IsometricBattleRenderer {
     this.camScale = newScale;
     this.camX = cx - (cx - this.camX) * ratio;
     this.camY = cy - (cy - this.camY) * ratio;
+    this.clampCamera();
     this.applyCamera(0, 0);
   }
 
   public centerOnGrid(gx: number, gy: number): void {
-    if (this.destroyed || !this.mountEl) return;
+    if (this.destroyed || !this.initialized || !this.mountEl) return;
     const iso = gridToIso(gx, gy);
     this.camX = this.mountEl.clientWidth / 2 - iso.x * this.camScale;
     this.camY = this.mountEl.clientHeight / 2 - iso.y * this.camScale;
+    this.camVelX = 0;
+    this.camVelY = 0;
+    this.clampCamera();
     this.applyCamera(0, 0);
   }
 
-  /** Returns the current camera viewport bounds in grid coordinates for drawing the minimap camera box */
-  public getVisibleGridBounds(): { minX: number; maxX: number; minY: number; maxY: number } | null {
-    if (this.destroyed || !this.mountEl) return null;
+  /** LOW-07: Exact 4-corner rotated isometric camera viewport polygon in grid coordinates */
+  public getVisibleGridPolygon(): Point2D[] | null {
+    if (this.destroyed || !this.initialized || !this.mountEl) return null;
     const w = this.mountEl.clientWidth;
     const h = this.mountEl.clientHeight;
-    const corners = [
+    return [
       { sx: 0, sy: 0 },
       { sx: w, sy: 0 },
-      { sx: 0, sy: h },
       { sx: w, sy: h },
+      { sx: 0, sy: h },
     ].map(({ sx, sy }) => {
       const wx = (sx - this.camX) / this.camScale;
       const wy = (sy - this.camY) / this.camScale;
       return isoToGrid(wx, wy);
     });
-    const xs = corners.map((c) => c.x);
-    const ys = corners.map((c) => c.y);
+  }
+
+  /** Axis-aligned bounding box of visible grid coordinates (legacy helper) */
+  public getVisibleGridBounds(): { minX: number; maxX: number; minY: number; maxY: number } | null {
+    const poly = this.getVisibleGridPolygon();
+    if (!poly) return null;
+    const xs = poly.map((c) => c.x);
+    const ys = poly.map((c) => c.y);
     return {
       minX: Math.min(...xs),
       maxX: Math.max(...xs),
@@ -385,19 +530,23 @@ export class IsometricBattleRenderer {
 
   /**
    * Bakes a seamless, organic Company of Heroes–style painted battlefield surface
-   * onto an offscreen canvas texture — ZERO checkerboard diamond grid!
+   * onto an offscreen canvas texture — including rivers, fordable shallows, bridges,
+   * sandbag walls, trenches, forests, and shattered ruins.
    */
   private bakeCoHTerrain(state: TacticalState): void {
-    this.terrainLayer.removeChildren();
+    if (this.terrainSprite) {
+      this.terrainLayer.removeChild(this.terrainSprite);
+      this.terrainSprite.destroy();
+      this.terrainSprite = null;
+    }
     if (this.terrainTexture) {
       this.terrainTexture.destroy(true);
       this.terrainTexture = null;
     }
 
     const theme = BIOME_THEMES[state.config.biome];
-    const rand = seededRand(state.config.seed * 7919 + 1935);
+    const rand = seededRand((state.config.mapSeed ?? state.config.seed) * 7919 + 1935);
 
-    // Iso bounds for a WxH map: x in [-H*HALF_TILE_W, W*HALF_TILE_W], y in [0, (W+H)*HALF_TILE_H]
     const pad = 96;
     const minIsoX = -state.height * HALF_TILE_W - pad;
     const maxIsoX = state.width * HALF_TILE_W + pad;
@@ -405,6 +554,7 @@ export class IsometricBattleRenderer {
     const maxIsoY = (state.width + state.height) * HALF_TILE_H + pad;
     const canvasW = Math.ceil(maxIsoX - minIsoX);
     const canvasH = Math.ceil(maxIsoY - minIsoY);
+    this.terrainBounds = { minIsoX, maxIsoX, minIsoY, maxIsoY, canvasW, canvasH };
 
     const canvas = document.createElement('canvas');
     canvas.width = canvasW;
@@ -416,7 +566,6 @@ export class IsometricBattleRenderer {
       return { x: p.x - minIsoX, y: p.y - minIsoY };
     };
 
-    // Clip to outer isometric battlefield diamond
     const top = toC(0, 0);
     const right = toC(state.width, 0);
     const bottom = toC(state.width, state.height);
@@ -435,7 +584,7 @@ export class IsometricBattleRenderer {
     ctx.fillStyle = theme.baseHex;
     ctx.fillRect(0, 0, canvasW, canvasH);
 
-    // 2. Layered organic biome macro-patches (meadows, damp soil, sun-baked earth, snow drifts)
+    // 2. Layered organic biome macro-patches
     for (let i = 0; i < 420; i++) {
       const gx = rand() * state.width;
       const gy = rand() * state.height;
@@ -459,7 +608,7 @@ export class IsometricBattleRenderer {
       ctx.restore();
     }
 
-    // 3. Organic micro-speckle texture (soil grain, grass blades, pebbles)
+    // 3. Organic micro-speckle texture
     for (let i = 0; i < 4200; i++) {
       const gx = rand() * state.width;
       const gy = rand() * state.height;
@@ -468,9 +617,12 @@ export class IsometricBattleRenderer {
       ctx.fillRect(c.x, c.y, 1.5 + rand() * 3.5, 1 + rand() * 2);
     }
 
-    // 4. Continuous seamless WWII dirt road network (connected round-capped strokes — zero tile stamps!)
-    const isRoad = (x: number, y: number) =>
-      x >= 0 && x < state.width && y >= 0 && y < state.height && state.tiles[y * state.width + x] === 'road';
+    // 4. Continuous seamless WWII dirt road network
+    const isRoad = (x: number, y: number) => {
+      if (x < 0 || x >= state.width || y < 0 || y >= state.height) return false;
+      const t = state.tiles[y * state.width + x];
+      return t === 'road' || t === 'bridge';
+    };
 
     const strokeRoadNetwork = (color: string, width: number, alpha: number, ox = 0, oy = 0) => {
       ctx.save();
@@ -509,7 +661,6 @@ export class IsometricBattleRenderer {
       ctx.restore();
     };
 
-    // Muddy road shoulder -> compacted gravel roadbed -> sunlit road crown -> twin armor tread ruts
     strokeRoadNetwork(theme.roadEdge, 40, 0.52);
     strokeRoadNetwork(theme.roadHex, 26, 0.92);
     strokeRoadNetwork(theme.patchB, 14, 0.18);
@@ -517,30 +668,28 @@ export class IsometricBattleRenderer {
     strokeRoadNetwork('#2a2118', 2.2, 0.28, 5, 2.5);
     ctx.globalAlpha = 1;
 
-    // 5. Realistic Water ponds/streams, Mossy Boulders, Shattered Ruins, Resource Nodes & Forest Canopies
+    // 5. Rivers, Fords, Bridges, Boulders, Ruins, Sandbags, Trenches, Forests & Resource Nodes
     for (let gy = 0; gy < state.height; gy++) {
       for (let gx = 0; gx < state.width; gx++) {
         const tile = state.tiles[gy * state.width + gx];
         const c = toC(gx + 0.5, gy + 0.5);
 
         if (tile === 'water') {
-          // Muddy bank + deep reflective river water
           ctx.fillStyle = theme.mudHex;
-          ctx.globalAlpha = 0.7;
+          ctx.globalAlpha = 0.72;
           ctx.beginPath();
-          ctx.ellipse(c.x, c.y, 34, 18, 0, 0, Math.PI * 2);
+          ctx.ellipse(c.x, c.y, 38, 20, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          const wGrad = ctx.createRadialGradient(c.x - 4, c.y - 2, 3, c.x, c.y, 28);
+          const wGrad = ctx.createRadialGradient(c.x - 4, c.y - 2, 3, c.x, c.y, 32);
           wGrad.addColorStop(0, '#2d6285');
-          wGrad.addColorStop(1, '#173852');
-          ctx.globalAlpha = 0.95;
+          wGrad.addColorStop(1, '#14334b');
+          ctx.globalAlpha = 0.96;
           ctx.fillStyle = wGrad;
           ctx.beginPath();
-          ctx.ellipse(c.x, c.y, 28, 14.5, 0, 0, Math.PI * 2);
+          ctx.ellipse(c.x, c.y, 32, 16.5, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          // Water glint
           ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -548,8 +697,111 @@ export class IsometricBattleRenderer {
           ctx.lineTo(c.x + 6, c.y - 2);
           ctx.stroke();
           ctx.globalAlpha = 1;
+        } else if (tile === 'river_ford') {
+          // Shallow fordable river crossing: turquoise water + gravel bar pebbles
+          ctx.fillStyle = theme.mudHex;
+          ctx.globalAlpha = 0.6;
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y, 34, 17, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#4888a4';
+          ctx.globalAlpha = 0.72;
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y, 28, 14, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Stepping gravel & foam ripples
+          ctx.fillStyle = 'rgba(224, 242, 254, 0.45)';
+          for (let k = 0; k < 4; k++) {
+            ctx.fillRect(c.x - 14 + k * 8, c.y - 3 + (k % 2) * 5, 5, 2);
+          }
+          ctx.globalAlpha = 1;
+        } else if (tile === 'bridge') {
+          // River under bridge + timber/stone bridge deck with guardrails
+          ctx.fillStyle = '#173852';
+          ctx.globalAlpha = 0.9;
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y + 4, 34, 17, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+
+          // Deck planks (isometric diamond)
+          ctx.fillStyle = '#7c6244';
+          ctx.strokeStyle = '#291e14';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(c.x, c.y - 16);
+          ctx.lineTo(c.x + 30, c.y);
+          ctx.lineTo(c.x, c.y + 16);
+          ctx.lineTo(c.x - 30, c.y);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Timber crossbeams
+          ctx.strokeStyle = 'rgba(41, 30, 20, 0.55)';
+          ctx.lineWidth = 1.2;
+          for (let p = -10; p <= 10; p += 5) {
+            ctx.beginPath();
+            ctx.moveTo(c.x - 14 + p, c.y - 7 - p * 0.5);
+            ctx.lineTo(c.x + 14 + p, c.y + 7 - p * 0.5);
+            ctx.stroke();
+          }
+          // Stone parapets
+          ctx.strokeStyle = '#9ca3af';
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          ctx.moveTo(c.x - 24, c.y - 3);
+          ctx.lineTo(c.x, c.y - 15);
+          ctx.moveTo(c.x, c.y + 15);
+          ctx.lineTo(c.x + 24, c.y + 3);
+          ctx.stroke();
+        } else if (tile === 'sandbags') {
+          // Company of Heroes curved sandbag barricade (directional cover)
+          ctx.fillStyle = 'rgba(0,0,0,0.28)';
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y + 3, 21, 10, 0, 0, Math.PI * 2);
+          ctx.fill();
+
+          for (let sb = -2; sb <= 2; sb++) {
+            const bx = c.x + sb * 7;
+            const by = c.y - Math.abs(sb) * 1.4 - 2;
+            ctx.fillStyle = sb % 2 === 0 ? '#a89673' : '#968462';
+            ctx.strokeStyle = '#3b3325';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.ellipse(bx, by, 5.5, 3.4, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            // Second stacked row
+            ctx.beginPath();
+            ctx.ellipse(bx, by - 3.2, 4.8, 3.0, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        } else if (tile === 'trench') {
+          // Dug-in timber-shored foxhole / trench line
+          ctx.fillStyle = theme.mudHex;
+          ctx.globalAlpha = 0.85;
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y, 26, 13, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+
+          // Deep trench slit
+          ctx.fillStyle = '#241c15';
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y, 17, 7.5, -0.25, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Timber parapet rim
+          ctx.strokeStyle = '#6b533b';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.ellipse(c.x, c.y - 1, 18, 8.2, -0.25, Math.PI, Math.PI * 2);
+          ctx.stroke();
         } else if (tile === 'rock') {
-          // Ground shadow + faceted boulder cluster
           ctx.fillStyle = 'rgba(0,0,0,0.34)';
           ctx.beginPath();
           ctx.ellipse(c.x + 4, c.y + 4, 21, 11, 0, 0, Math.PI * 2);
@@ -568,7 +820,6 @@ export class IsometricBattleRenderer {
           ctx.lineWidth = 1.2;
           ctx.stroke();
 
-          // Sunlit top ridge facet
           ctx.fillStyle = 'rgba(255,255,255,0.16)';
           ctx.beginPath();
           ctx.moveTo(c.x - 9, c.y - 11);
@@ -578,13 +829,11 @@ export class IsometricBattleRenderer {
           ctx.closePath();
           ctx.fill();
         } else if (tile === 'ruins') {
-          // Company of Heroes shattered brick wall + rubble cover
           ctx.fillStyle = 'rgba(24,20,16,0.45)';
           ctx.beginPath();
           ctx.ellipse(c.x, c.y + 2, 26, 13, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          // Rubble chunks
           for (let r = 0; r < 6; r++) {
             const rx = c.x + (rand() - 0.5) * 28;
             const ry = c.y + (rand() - 0.5) * 14;
@@ -592,7 +841,6 @@ export class IsometricBattleRenderer {
             ctx.fillRect(rx, ry, 4 + rand() * 4, 3 + rand() * 3);
           }
 
-          // Broken L-shaped masonry wall
           ctx.fillStyle = '#7c766d';
           ctx.beginPath();
           ctx.moveTo(c.x - 16, c.y + 2);
@@ -608,7 +856,6 @@ export class IsometricBattleRenderer {
           ctx.lineWidth = 1.2;
           ctx.stroke();
         } else if (tile === 'forest') {
-          // Dark leafy underbrush pad (signals natural cover)
           ctx.fillStyle = theme.foliageDark;
           ctx.globalAlpha = 0.5;
           ctx.beginPath();
@@ -616,24 +863,20 @@ export class IsometricBattleRenderer {
           ctx.fill();
           ctx.globalAlpha = 1;
 
-          // Cluster of 2-3 organic painted trees with ground shadows
-          const treeCount = 2 + (gx + gy) % 2;
+          const treeCount = 2 + ((gx + gy) % 2);
           for (let t = 0; t < treeCount; t++) {
             const tx = c.x + (t - 0.7) * 11 + (rand() - 0.5) * 6;
             const ty = c.y + (t % 2 === 0 ? -3 : 4) + (rand() - 0.5) * 4;
             const r = 8.5 + rand() * 4.5;
 
-            // Shadow
             ctx.fillStyle = 'rgba(0,0,0,0.32)';
             ctx.beginPath();
             ctx.ellipse(tx + 5, ty + 4, r * 1.1, r * 0.55, 0, 0, Math.PI * 2);
             ctx.fill();
 
-            // Trunk
             ctx.fillStyle = '#3d2c1e';
             ctx.fillRect(tx - 1.5, ty - 7, 3, 9);
 
-            // Layered canopy lobes
             ctx.fillStyle = theme.foliageDark;
             ctx.beginPath();
             ctx.arc(tx, ty - 11, r, 0, Math.PI * 2);
@@ -648,7 +891,6 @@ export class IsometricBattleRenderer {
             ctx.fill();
           }
         } else if (tile === 'resource_node') {
-          // Supply cache pad with sandbags & crates
           ctx.fillStyle = '#4c4639';
           ctx.beginPath();
           ctx.ellipse(c.x, c.y, 20, 10, 0, 0, Math.PI * 2);
@@ -669,7 +911,7 @@ export class IsometricBattleRenderer {
 
     ctx.restore();
 
-    // Subtle dark vignette border around battlefield perimeter
+    // Subtle perimeter outline
     ctx.beginPath();
     ctx.moveTo(top.x, top.y);
     ctx.lineTo(right.x, right.y);
@@ -681,11 +923,112 @@ export class IsometricBattleRenderer {
     ctx.stroke();
 
     this.terrainTexture = Texture.from(canvas);
-    const sprite = new Sprite(this.terrainTexture);
-    sprite.x = minIsoX;
-    sprite.y = minIsoY;
-    this.terrainLayer.addChild(sprite);
+    this.terrainSprite = new Sprite(this.terrainTexture);
+    this.terrainSprite.x = minIsoX;
+    this.terrainSprite.y = minIsoY;
+    this.terrainLayer.addChild(this.terrainSprite);
     this.terrainBaked = true;
+  }
+
+  /**
+   * Smooth Soft Fog-of-War offscreen canvas texture (1/4 resolution, feathered blur).
+   * Uploaded only when state.fogVersion changes (~5 Hz), replacing 1,600 polygons/frame!
+   */
+  private initSmoothFogCanvas(): void {
+    if (this.fogSprite) {
+      this.fogContainer.removeChild(this.fogSprite);
+      this.fogSprite.destroy();
+      this.fogSprite = null;
+    }
+    if (this.fogTexture) {
+      this.fogTexture.destroy(true);
+      this.fogTexture = null;
+    }
+
+    const fw = Math.max(64, Math.ceil(this.terrainBounds.canvasW / FOG_DOWNSAMPLE));
+    const fh = Math.max(64, Math.ceil(this.terrainBounds.canvasH / FOG_DOWNSAMPLE));
+    const canvas = document.createElement('canvas');
+    canvas.width = fw;
+    canvas.height = fh;
+    const ctx = canvas.getContext('2d');
+    this.fogCanvas = canvas;
+    this.fogCtx = ctx;
+    this.fogTexture = Texture.from(canvas);
+    this.fogSprite = new Sprite(this.fogTexture);
+    this.fogSprite.x = this.terrainBounds.minIsoX;
+    this.fogSprite.y = this.terrainBounds.minIsoY;
+    this.fogSprite.scale.set(FOG_DOWNSAMPLE);
+    this.fogContainer.addChild(this.fogSprite);
+    this.lastFogVersion = -1;
+  }
+
+  private updateSmoothFogCanvas(state: TacticalState): void {
+    if (!this.fogCanvas || !this.fogCtx || !this.fogTexture) return;
+    if (state.fogVersion === this.lastFogVersion) return;
+    this.lastFogVersion = state.fogVersion;
+
+    const ctx = this.fogCtx;
+    const fw = this.fogCanvas.width;
+    const fh = this.fogCanvas.height;
+    const inv = 1 / FOG_DOWNSAMPLE;
+    const { minIsoX, minIsoY } = this.terrainBounds;
+
+    ctx.clearRect(0, 0, fw, fh);
+
+    // If cipher_reveal is active, entire map is visible (fog clear)
+    if (state.cipherRevealTimer > 0) {
+      this.fogTexture.source.update();
+      return;
+    }
+
+    ctx.save();
+    // Apply soft feathered blur when supported
+    if ('filter' in ctx) {
+      ctx.filter = 'blur(3.5px)';
+    }
+
+    const halfW = HALF_TILE_W * inv * 1.15;
+    const halfH = HALF_TILE_H * inv * 1.15;
+
+    // Pass 1: Explored shroud (fog === 1)
+    ctx.fillStyle = 'rgba(5, 8, 12, 0.44)';
+    ctx.beginPath();
+    for (let gy = 0; gy < state.height; gy++) {
+      for (let gx = 0; gx < state.width; gx++) {
+        if (state.fog[gy * state.width + gx] !== 1) continue;
+        // HIGH-03: Half-tile isometric center alignment (gx + 0.5, gy + 0.5)
+        const iso = gridToIso(gx + 0.5, gy + 0.5);
+        const cx = (iso.x - minIsoX) * inv;
+        const cy = (iso.y - minIsoY) * inv;
+        ctx.moveTo(cx, cy - halfH);
+        ctx.lineTo(cx + halfW, cy);
+        ctx.lineTo(cx, cy + halfH);
+        ctx.lineTo(cx - halfW, cy);
+        ctx.closePath();
+      }
+    }
+    ctx.fill();
+
+    // Pass 2: Unexplored deep fog (fog === 0)
+    ctx.fillStyle = 'rgba(4, 6, 10, 0.86)';
+    ctx.beginPath();
+    for (let gy = 0; gy < state.height; gy++) {
+      for (let gx = 0; gx < state.width; gx++) {
+        if (state.fog[gy * state.width + gx] !== 0) continue;
+        const iso = gridToIso(gx + 0.5, gy + 0.5);
+        const cx = (iso.x - minIsoX) * inv;
+        const cy = (iso.y - minIsoY) * inv;
+        ctx.moveTo(cx, cy - halfH);
+        ctx.lineTo(cx + halfW, cy);
+        ctx.lineTo(cx, cy + halfH);
+        ctx.lineTo(cx - halfW, cy);
+        ctx.closePath();
+      }
+    }
+    ctx.fill();
+
+    ctx.restore();
+    this.fogTexture.source.update();
   }
 
   private initWeatherParticles(biome: BiomeType): void {
@@ -699,7 +1042,12 @@ export class IsometricBattleRenderer {
         x: Math.random() * w,
         y: Math.random() * h,
         vx: theme.weatherKind === 'dust' ? 95 + Math.random() * 55 : theme.weatherKind === 'rain' ? -35 : 18,
-        vy: theme.weatherKind === 'rain' ? 240 + Math.random() * 90 : theme.weatherKind === 'snow' ? 35 + Math.random() * 25 : 15,
+        vy:
+          theme.weatherKind === 'rain'
+            ? 240 + Math.random() * 90
+            : theme.weatherKind === 'snow'
+              ? 35 + Math.random() * 25
+              : 15,
         size: theme.weatherKind === 'rain' ? 10 : theme.weatherKind === 'snow' ? 2.4 : 2.0,
         alpha: theme.weatherKind === 'rain' ? 0.24 : 0.34,
       });
@@ -719,15 +1067,26 @@ export class IsometricBattleRenderer {
   private attachControls(mountEl: HTMLElement): void {
     const canvas = this.app.canvas;
     canvas.style.touchAction = 'none';
-    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    const onKeyDown = (e: KeyboardEvent) => this.keysDown.add(e.key.toLowerCase());
-    const onKeyUp = (e: KeyboardEvent) => this.keysDown.delete(e.key.toLowerCase());
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    const onContextMenu = (e: Event) => e.preventDefault();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (this.hotkeysBlocked) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      this.keysDown.add(e.key.toLowerCase());
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keysDown.delete(e.key.toLowerCase());
+    };
+    const onWindowBlur = () => {
+      this.keysDown.clear();
+      this.camVelX = 0;
+      this.camVelY = 0;
+      this.isPanning = false;
+      this.isBoxSelecting = false;
+    };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (!this.latestState) return;
+      if (!this.latestState || this.hotkeysBlocked) return;
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const world = this.screenToWorld(e.clientX, e.clientY);
       const grid = isoToGrid(world.x, world.y);
@@ -742,23 +1101,30 @@ export class IsometricBattleRenderer {
         return;
       }
 
-      if (e.pointerType === 'mouse' && (e.button === 1 || (e.button === 0 && e.shiftKey))) {
+      // Middle-drag pans camera (CRIT-03 Modern RTS Hybrid)
+      if (e.pointerType === 'mouse' && e.button === 1) {
+        e.preventDefault();
         this.isPanning = true;
         this.panStart = { x: e.clientX, y: e.clientY };
         this.worldStart = { x: this.camX, y: this.camY };
         return;
       }
 
+      // RMB: Clean Move/Disengage (or Shift+RMB = Attack-Move, or Attack on enemy)
       if (e.pointerType === 'mouse' && e.button === 2) {
         this.attackMoveArmed = false;
         canvas.style.cursor = 'default';
-        this.handleOrderClick(grid.x, grid.y);
+        this.handleOrderClick(grid.x, grid.y, e.shiftKey);
         return;
       }
 
       if (e.pointerType !== 'mouse') {
         if (this.latestState.buildPlacementKind) {
           this.callbacks.onPlaceBuildingClick(Math.floor(grid.x), Math.floor(grid.y));
+          return;
+        }
+        if (this.latestState.atomicTargeting) {
+          this.callbacks.onAtomicTargetClick?.(grid.x, grid.y);
           return;
         }
         if (this.latestState.abilityTargeting) {
@@ -773,7 +1139,7 @@ export class IsometricBattleRenderer {
         }
         if (this.touchMode === 'order' || this.attackMoveArmed) {
           this.attackMoveArmed = false;
-          this.handleOrderClick(grid.x, grid.y);
+          this.handleOrderClick(grid.x, grid.y, true);
           return;
         }
       }
@@ -784,6 +1150,10 @@ export class IsometricBattleRenderer {
         this.callbacks.onPlaceBuildingClick(Math.floor(grid.x), Math.floor(grid.y));
         return;
       }
+      if (this.latestState.atomicTargeting) {
+        this.callbacks.onAtomicTargetClick?.(grid.x, grid.y);
+        return;
+      }
       if (this.latestState.abilityTargeting) {
         this.callbacks.onAbilityTargetClick(grid.x, grid.y);
         return;
@@ -791,7 +1161,7 @@ export class IsometricBattleRenderer {
       if (this.attackMoveArmed) {
         this.attackMoveArmed = false;
         canvas.style.cursor = 'default';
-        this.handleOrderClick(grid.x, grid.y);
+        this.handleOrderClick(grid.x, grid.y, true);
         return;
       }
 
@@ -802,6 +1172,7 @@ export class IsometricBattleRenderer {
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (!this.initialized || this.destroyed) return;
       if (this.activePointers.has(e.pointerId)) {
         this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
@@ -819,6 +1190,7 @@ export class IsometricBattleRenderer {
         this.camScale = newScale;
         this.camX = midX - (midX - this.camX) * ratio;
         this.camY = midY - (midY - this.camY) * ratio;
+        this.clampCamera();
         this.applyCamera(0, 0);
         return;
       }
@@ -830,6 +1202,7 @@ export class IsometricBattleRenderer {
       if (this.isPanning) {
         this.camX = this.worldStart.x + (e.clientX - this.panStart.x);
         this.camY = this.worldStart.y + (e.clientY - this.panStart.y);
+        this.clampCamera();
         this.applyCamera(0, 0);
       } else if (this.isBoxSelecting) {
         const rect = canvas.getBoundingClientRect();
@@ -857,14 +1230,14 @@ export class IsometricBattleRenderer {
         const grid = isoToGrid(world.x, world.y);
 
         const hitUnit = this.latestState.units.find(
-          (u) => u.team === 'player' && Math.hypot(u.x - grid.x, u.y - grid.y) <= 1.4
+          (u) => u.team === 'player' && u.hp > 0 && Math.hypot(u.x - grid.x, u.y - grid.y) <= 1.4
         );
         if (hitUnit) {
           this.callbacks.onSelectEntities([hitUnit.id], null);
           return;
         }
         const hitBld = this.latestState.buildings.find((b) => {
-          if (b.team !== 'player') return false;
+          if (b.team !== 'player' || b.hp <= 0) return false;
           const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
           return grid.x >= b.gx - 0.5 && grid.x <= b.gx + fp + 0.5 && grid.y >= b.gy - 0.5 && grid.y <= b.gy + fp + 0.5;
         });
@@ -881,7 +1254,7 @@ export class IsometricBattleRenderer {
 
         const selectedIds: string[] = [];
         for (const u of this.latestState.units) {
-          if (u.team !== 'player') continue;
+          if (u.team !== 'player' || u.hp <= 0) continue;
           const iso = gridToIso(u.x, u.y);
           const sx = iso.x * this.camScale + this.camX;
           const sy = iso.y * this.camScale + this.camY;
@@ -894,6 +1267,7 @@ export class IsometricBattleRenderer {
     };
 
     const onWheel = (e: WheelEvent) => {
+      if (this.hotkeysBlocked) return;
       e.preventDefault();
       const rect = mountEl.getBoundingClientRect();
       const mx = e.clientX - rect.left;
@@ -905,27 +1279,53 @@ export class IsometricBattleRenderer {
       this.camScale = newScale;
       this.camX = mx - (mx - this.camX) * ratio;
       this.camY = my - (my - this.camY) * ratio;
+      this.clampCamera();
       this.applyCamera(0, 0);
     };
 
+    canvas.addEventListener('contextmenu', onContextMenu);
     canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
-    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    // CRIT-02: Track ALL window & canvas listeners for guaranteed cleanup on destroy()
+    this.cleanupListeners.push(
+      () => canvas.removeEventListener('contextmenu', onContextMenu),
+      () => canvas.removeEventListener('pointerdown', onPointerDown),
+      () => canvas.removeEventListener('wheel', onWheel),
+      () => window.removeEventListener('keydown', onKeyDown),
+      () => window.removeEventListener('keyup', onKeyUp),
+      () => window.removeEventListener('blur', onWindowBlur),
+      () => window.removeEventListener('pointermove', onPointerMove),
+      () => window.removeEventListener('pointerup', onPointerUp),
+      () => window.removeEventListener('pointercancel', onPointerUp)
+    );
   }
 
-  private handleOrderClick(gx: number, gy: number): void {
+  private handleOrderClick(gx: number, gy: number, attackMove: boolean): void {
     if (!this.latestState) return;
-    const enemyUnit = this.latestState.units.find(
-      (u) => u.team === 'enemy' && Math.hypot(u.x - gx, u.y - gy) <= 1.5
-    );
+    const enemyUnit = this.latestState.units.find((u) => {
+      if (u.team !== 'enemy' || u.hp <= 0) return false;
+      const ux = Math.max(0, Math.min(this.latestState!.width - 1, Math.round(u.x)));
+      const uy = Math.max(0, Math.min(this.latestState!.height - 1, Math.round(u.y)));
+      if (this.latestState!.cipherRevealTimer <= 0 && this.latestState!.fog[uy * this.latestState!.width + ux] !== 2) {
+        return false;
+      }
+      return Math.hypot(u.x - gx, u.y - gy) <= 1.5;
+    });
     if (enemyUnit) {
       this.callbacks.onRightClickEnemy(enemyUnit.id);
       return;
     }
     const enemyBld = this.latestState.buildings.find((b) => {
-      if (b.team !== 'enemy') return false;
+      if (b.team !== 'enemy' || b.hp <= 0) return false;
+      const fogVal = this.latestState!.fog[Math.min(this.latestState!.fog.length - 1, b.gy * this.latestState!.width + b.gx)];
+      if (this.latestState!.cipherRevealTimer <= 0 && fogVal === 0) return false;
       const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
       return gx >= b.gx - 0.5 && gx <= b.gx + fp + 0.5 && gy >= b.gy - 0.5 && gy <= b.gy + fp + 0.5;
     });
@@ -933,20 +1333,136 @@ export class IsometricBattleRenderer {
       this.callbacks.onRightClickEnemy(enemyBld.id);
       return;
     }
-    this.callbacks.onRightClickGround(gx, gy);
+    this.callbacks.onRightClickGround(gx, gy, attackMove);
   }
 
-  public render(state: TacticalState): void {
-    if (this.destroyed) return;
-    this.latestState = state;
-    if (!this.terrainBaked) this.bakeCoHTerrain(state);
+  private getOrCreateBuildingNode(id: string, kind: BuildingKind): BuildingRenderNode {
+    let node = this.buildingNodes.get(id);
+    if (!node) {
+      const container = new Container();
+      const footG = new Graphics();
+      const fallbackG = new Graphics();
+      const scafG = new Graphics();
+      const smokeG = new Graphics();
+      const hudG = new Graphics();
+      container.addChild(footG, fallbackG, scafG, smokeG, hudG);
+      this.entityLayer.addChild(container);
+      node = {
+        container,
+        footG,
+        sprite: null,
+        fallbackG,
+        scafG,
+        smokeG,
+        hudG,
+        kind,
+        hasSprite: false,
+      };
+      this.buildingNodes.set(id, node);
+    }
 
-    // Keyboard camera panning
-    const panSpeed = 12;
-    if (this.keysDown.has('w') || this.keysDown.has('arrowup')) this.camY += panSpeed;
-    if (this.keysDown.has('s') || this.keysDown.has('arrowdown')) this.camY -= panSpeed;
-    if (this.keysDown.has('a') || this.keysDown.has('arrowleft')) this.camX += panSpeed;
-    if (this.keysDown.has('d') || this.keysDown.has('arrowright')) this.camX -= panSpeed;
+    // Attach loaded sprite lazily once textures resolve
+    if (!node.hasSprite) {
+      const tex = this.bldTextures.get(kind);
+      if (tex) {
+        const sp = new Sprite(tex);
+        sp.anchor.set(0.5, 0.72);
+        const targetW =
+          kind === 'hq' ? 118 : kind === 'bunker' ? 66 : kind === 'supply_depot' ? 74 : 108;
+        sp.scale.set(targetW / Math.max(1, tex.width));
+        node.container.addChildAt(sp, 1);
+        node.sprite = sp;
+        node.fallbackG.visible = false;
+        node.hasSprite = true;
+      }
+    }
+    return node;
+  }
+
+  private getOrCreateUnitNode(id: string, kind: UnitKind): UnitRenderNode {
+    let node = this.unitNodes.get(id);
+    if (!node) {
+      const container = new Container();
+      const baseG = new Graphics();
+      const fallbackG = new Graphics();
+      const propG = new Graphics();
+      const hudG = new Graphics();
+      const badgeText = new Text({ text: '', style: this.badgeTextStyle });
+      badgeText.anchor.set(0.5, 1);
+      badgeText.visible = false;
+
+      container.addChild(baseG, fallbackG, propG, hudG, badgeText);
+      this.entityLayer.addChild(container);
+      node = {
+        container,
+        baseG,
+        sprite: null,
+        fallbackG,
+        propG,
+        hudG,
+        badgeText,
+        lastBadgeStr: '',
+        kind,
+        hasSprite: false,
+      };
+      this.unitNodes.set(id, node);
+    }
+
+    if (!node.hasSprite) {
+      const tex = this.unitTextures.get(kind);
+      if (tex) {
+        const sp = new Sprite(tex);
+        sp.anchor.set(0.5, 0.72);
+        node.container.addChildAt(sp, 1);
+        node.sprite = sp;
+        node.fallbackG.visible = false;
+        node.hasSprite = true;
+      }
+    }
+    return node;
+  }
+
+  public render(state: TacticalState, dt = 0.016): void {
+    if (this.destroyed || !this.initialized) return;
+    this.latestState = state;
+    if (!this.terrainBaked) {
+      this.bakeCoHTerrain(state);
+      this.initSmoothFogCanvas();
+    }
+
+    const safeDt = Math.min(0.05, Math.max(0.001, dt));
+
+    // MED-07: dt-normalized inertial keyboard camera panning clamped to battlefield bounds
+    if (!this.hotkeysBlocked) {
+      let ix = 0;
+      let iy = 0;
+      if (this.keysDown.has('w') || this.keysDown.has('arrowup')) iy += 1;
+      if (this.keysDown.has('s') || this.keysDown.has('arrowdown')) iy -= 1;
+      if (this.keysDown.has('a') || this.keysDown.has('arrowleft')) ix += 1;
+      if (this.keysDown.has('d') || this.keysDown.has('arrowright')) ix -= 1;
+
+      const maxSpeed = 760; // px/sec
+      if (ix !== 0 || iy !== 0) {
+        const len = Math.hypot(ix, iy);
+        const targetVx = (ix / len) * maxSpeed;
+        const targetVy = (iy / len) * maxSpeed;
+        const accel = Math.min(1, safeDt * 12);
+        this.camVelX += (targetVx - this.camVelX) * accel;
+        this.camVelY += (targetVy - this.camVelY) * accel;
+      } else {
+        const damp = Math.exp(-safeDt * 11);
+        this.camVelX *= damp;
+        this.camVelY *= damp;
+        if (Math.abs(this.camVelX) < 4) this.camVelX = 0;
+        if (Math.abs(this.camVelY) < 4) this.camVelY = 0;
+      }
+
+      if (this.camVelX !== 0 || this.camVelY !== 0) {
+        this.camX += this.camVelX * safeDt;
+        this.camY += this.camVelY * safeDt;
+        this.clampCamera();
+      }
+    }
 
     // Adaptive screen shake
     const shakeScale = this.quality === 'high' ? 1.0 : this.quality === 'medium' ? 0.5 : 0;
@@ -955,7 +1471,7 @@ export class IsometricBattleRenderer {
     const shakeY = shakeMag > 0.1 ? (Math.random() - 0.5) * 2 * shakeMag : 0;
     this.applyCamera(shakeX, shakeY);
 
-    // 1. Persistent Ground Blast Craters & Scorch Decals (quality-capped)
+    // 1. Ground Blast Craters, Scorch Decals & Subtle Tank Tread Tracks
     this.decalLayer.clear();
     const maxCraters = this.quality === 'high' ? 64 : this.quality === 'medium' ? 24 : 0;
     if (maxCraters > 0 && state.scorchDecals.length > 0) {
@@ -965,165 +1481,210 @@ export class IsometricBattleRenderer {
         const iso = gridToIso(d.x, d.y);
         const rx = d.radius * 22;
         const ry = d.radius * 11;
-        this.decalLayer
-          .ellipse(iso.x, iso.y, rx, ry)
-          .fill({ color: 0x1a1510, alpha: d.alpha * 0.72 });
-        this.decalLayer
-          .ellipse(iso.x, iso.y, rx * 0.55, ry * 0.55)
-          .fill({ color: 0x0b0907, alpha: d.alpha * 0.9 });
+        this.decalLayer.ellipse(iso.x, iso.y, rx, ry).fill({ color: 0x1a1510, alpha: d.alpha * 0.72 });
+        this.decalLayer.ellipse(iso.x, iso.y, rx * 0.55, ry * 0.55).fill({ color: 0x0b0907, alpha: d.alpha * 0.9 });
+      }
+    }
+    if (this.quality !== 'low' && state.treadTracks.length > 0) {
+      for (const tr of state.treadTracks) {
+        const iso = gridToIso(tr.x, tr.y);
+        this.decalLayer.ellipse(iso.x - 4, iso.y + 1, 3.2, 1.5).fill({ color: 0x1c1712, alpha: tr.alpha });
+        this.decalLayer.ellipse(iso.x + 4, iso.y - 1, 3.2, 1.5).fill({ color: 0x1c1712, alpha: tr.alpha });
       }
     }
 
-    // 2. Selected Unit Order Arrows & Production Rally Lines
+    // 2. Selected Unit Order Arrows, Weapon Range Rings & Production Rally Lines
     this.orderLayer.clear();
     for (const b of state.buildings) {
       if (!b.selected || b.team !== 'player' || BUILDING_BLUEPRINTS[b.kind].trainableUnits.length === 0) continue;
-      const from = gridToIso(b.gx + 0.5, b.gy + 0.5);
+      const bc = getBuildingCenter(b);
+      const from = gridToIso(bc.x, bc.y);
       const to = gridToIso(b.rallyPoint.x, b.rallyPoint.y);
       this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: 0x38bdf8, width: 2, alpha: 0.75 });
       this.orderLayer.circle(to.x, to.y, 5).fill({ color: 0x38bdf8, alpha: 0.85 });
       this.orderLayer.moveTo(to.x, to.y).lineTo(to.x, to.y - 16).stroke({ color: 0xfafaf7, width: 1.6 });
-      this.orderLayer
-        .poly([to.x, to.y - 16, to.x + 11, to.y - 12, to.x, to.y - 8])
-        .fill(0x38bdf8);
+      this.orderLayer.poly([to.x, to.y - 16, to.x + 11, to.y - 12, to.x, to.y - 8]).fill(0x38bdf8);
     }
     for (const u of state.units) {
-      if (!u.selected || u.team !== 'player') continue;
+      if (!u.selected || u.team !== 'player' || u.hp <= 0) continue;
+      const from = gridToIso(u.x, u.y);
+      // Weapon range ring on selected unit
+      const range = UNIT_BLUEPRINTS[u.kind].range;
+      this.orderLayer
+        .ellipse(from.x, from.y, range * HALF_TILE_W * 0.95, range * HALF_TILE_H * 0.95)
+        .stroke({ color: u.stance === 'hold' ? 0x38bdf8 : 0xfef08a, width: 1.2, alpha: 0.28 });
+
       const dest = u.path.length > 0 ? u.path[u.path.length - 1] : null;
       if (dest) {
-        const from = gridToIso(u.x, u.y);
         const to = gridToIso(dest.x, dest.y);
-        const lineCol = u.attackMoveTarget ? 0xf59e0b : 0x38bdf8;
-        this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: lineCol, width: 1.5, alpha: 0.55 });
-        this.orderLayer.circle(to.x, to.y, 4).stroke({ color: lineCol, width: 1.5, alpha: 0.8 });
+        const lineCol = u.stance === 'retreat' ? 0xf59e0b : u.attackMoveTarget ? 0xef4444 : 0x38bdf8;
+        this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: lineCol, width: 1.5, alpha: 0.6 });
+        this.orderLayer.circle(to.x, to.y, 4).stroke({ color: lineCol, width: 1.5, alpha: 0.85 });
       }
     }
 
-    // 3. Victory Points
-    this.vpLayer.removeChildren();
+    // 3. Pooled Victory Points with Radial Capture Arcs (CRIT-01 zero-leak)
+    const activeVpIds = new Set<string>();
     for (const vp of state.victoryPoints) {
+      activeVpIds.add(vp.id);
+      let node = this.vpNodes.get(vp.id);
+      if (!node) {
+        const container = new Container();
+        const g = new Graphics();
+        container.addChild(g);
+        this.vpLayer.addChild(container);
+        node = { container, g };
+        this.vpNodes.set(vp.id, node);
+      }
       const iso = gridToIso(vp.gx + 0.5, vp.gy + 0.5);
-      const g = new Graphics();
+      node.container.x = iso.x;
+      node.container.y = iso.y;
+      const g = node.g;
+      g.clear();
+
       const ringCol = vp.owner === 'player' ? 0x38bdf8 : vp.owner === 'enemy' ? 0xef4444 : 0xf59e0b;
-      g.ellipse(iso.x, iso.y, 34, 17).stroke({ color: ringCol, width: 2.5, alpha: 0.9 });
-      g.moveTo(iso.x, iso.y).lineTo(iso.x, iso.y - 34).stroke({ color: 0xfafaf7, width: 2.2 });
-      g.poly([iso.x, iso.y - 34, iso.x + 18, iso.y - 28, iso.x, iso.y - 21]).fill(ringCol);
-      this.vpLayer.addChild(g);
+      g.ellipse(0, 0, 34, 17).stroke({ color: ringCol, width: 2.2, alpha: 0.7 });
+
+      // Radial capture progress arc
+      const capFrac = Math.min(1, Math.abs(vp.captureProgress) / 100);
+      if (capFrac > 0.02) {
+        const capCol = vp.captureProgress > 0 ? 0x38bdf8 : 0xef4444;
+        const segments = Math.max(4, Math.round(capFrac * 24));
+        const startA = -Math.PI / 2;
+        const endA = startA + capFrac * Math.PI * 2;
+        for (let s = 0; s < segments; s++) {
+          const a0 = startA + ((endA - startA) * s) / segments;
+          const a1 = startA + ((endA - startA) * (s + 1)) / segments;
+          g.moveTo(Math.cos(a0) * 39, Math.sin(a0) * 19.5)
+            .lineTo(Math.cos(a1) * 39, Math.sin(a1) * 19.5)
+            .stroke({ color: capCol, width: 3.2, alpha: 0.95 });
+        }
+      }
+
+      // Flagpole + pennant
+      g.moveTo(0, 0).lineTo(0, -34).stroke({ color: 0xfafaf7, width: 2.2 });
+      g.poly([0, -34, 18, -28, 0, -21]).fill(ringCol);
+    }
+    for (const [id, node] of this.vpNodes) {
+      if (!activeVpIds.has(id)) {
+        this.vpLayer.removeChild(node.container);
+        node.container.destroy({ children: true });
+        this.vpNodes.delete(id);
+      }
     }
 
-    // 4. Depth-sorted Isometric Buildings & Units
-    this.entityLayer.removeChildren();
+    // 4. Pooled Depth-Sorted Isometric Buildings & Units (CRIT-01 zero-leak)
     const playerColor = parseInt(FACTIONS[state.config.playerFaction].color.replace('#', ''), 16);
     const enemyColor = parseInt(FACTIONS[state.config.enemyFaction].color.replace('#', ''), 16);
 
-    const badgeTextStyle = new TextStyle({
-      fontFamily: 'JetBrains Mono, monospace',
-      fontSize: 9,
-      fill: 0xfef08a,
-      fontWeight: '900',
-      stroke: { color: 0x111111, width: 2.5 },
-    });
-
-    // Buildings
+    const activeBldIds = new Set<string>();
     for (const b of state.buildings) {
+      if (b.hp <= 0) continue;
       const fogVal = state.fog[Math.min(state.fog.length - 1, b.gy * state.width + b.gx)];
-      if (b.team === 'enemy' && fogVal === 0) continue;
+      const visible = b.team === 'player' || state.cipherRevealTimer > 0 || fogVal > 0;
+      activeBldIds.add(b.id);
+
+      const node = this.getOrCreateBuildingNode(b.id, b.kind);
+      node.container.visible = visible;
+      if (!visible) continue;
 
       const bp = BUILDING_BLUEPRINTS[b.kind];
-      const cx = b.gx + bp.footprint / 2;
-      const cy = b.gy + bp.footprint / 2;
-      const iso = gridToIso(cx, cy);
+      const bc = getBuildingCenter(b);
+      const iso = gridToIso(bc.x, bc.y);
       const col = b.team === 'player' ? playerColor : enemyColor;
 
-      const c = new Container();
-      c.x = iso.x;
-      c.y = iso.y;
-      c.zIndex = isoDepthKey(cx, cy);
+      node.container.x = iso.x;
+      node.container.y = iso.y;
+      node.container.zIndex = isoDepthKey(bc.x, bc.y);
 
-      const footG = new Graphics();
       const footRx = bp.footprint === 2 ? 52 : 30;
       const footRy = bp.footprint === 2 ? 26 : 15;
-      footG.ellipse(0, 6, footRx, footRy).fill({ color: 0x000000, alpha: 0.36 });
+      node.footG.clear();
+      node.footG.ellipse(0, 6, footRx, footRy).fill({ color: 0x000000, alpha: 0.36 });
       if (b.selected) {
-        footG.ellipse(0, 4, footRx + 8, footRy + 5).stroke({ color: 0xfef08a, width: 2.5 });
+        node.footG.ellipse(0, 4, footRx + 8, footRy + 5).stroke({ color: 0xfef08a, width: 2.5 });
       }
-      c.addChild(footG);
 
-      const tex = this.bldTextures.get(b.kind);
       const targetW =
         b.kind === 'hq' ? 118 : b.kind === 'bunker' ? 66 : b.kind === 'supply_depot' ? 74 : 108;
 
-      if (tex) {
-        const sp = new Sprite(tex);
-        sp.anchor.set(0.5, 0.72);
-        const scale = targetW / Math.max(1, tex.width);
-        sp.scale.set(scale);
-        sp.alpha = b.buildProgress < 1 ? 0.4 + b.buildProgress * 0.55 : 1;
-        c.addChild(sp);
+      if (node.sprite) {
+        node.sprite.alpha = b.buildProgress < 1 ? 0.4 + b.buildProgress * 0.55 : 1;
       } else {
-        const fallback = new Graphics();
-        fallback.rect(-24, -36, 48, 36).fill(col).stroke({ color: 0x111111, width: 2 });
-        c.addChild(fallback);
+        node.fallbackG.clear();
+        node.fallbackG.rect(-24, -36, 48, 36).fill(col).stroke({ color: 0x111111, width: 2 });
       }
 
-      // Construction scaffolding overlay while building
+      // Scaffolding overlay
+      node.scafG.clear();
       if (b.buildProgress < 1) {
-        const scaf = new Graphics();
         const hw = targetW * 0.34;
         const hh = targetW * 0.45 * b.buildProgress;
-        scaf.rect(-hw, -hh - 8, hw * 2, hh + 12).stroke({ color: 0xd97706, width: 2 });
-        scaf.moveTo(-hw, -hh - 8).lineTo(hw, 4).moveTo(hw, -hh - 8).lineTo(-hw, 4).stroke({ color: 0xf59e0b, width: 1.2, alpha: 0.85 });
-        c.addChild(scaf);
+        node.scafG.rect(-hw, -hh - 8, hw * 2, hh + 12).stroke({ color: 0xd97706, width: 2 });
+        node.scafG
+          .moveTo(-hw, -hh - 8)
+          .lineTo(hw, 4)
+          .moveTo(hw, -hh - 8)
+          .lineTo(-hw, 4)
+          .stroke({ color: 0xf59e0b, width: 1.2, alpha: 0.85 });
       }
 
       // Damaged building rising smoke plume (Med/High)
+      node.smokeG.clear();
       if (b.buildProgress >= 1 && b.hp / b.maxHp < 0.5 && this.quality !== 'low') {
-        const smoke = new Graphics();
         const t = state.elapsedSec;
         const puffCount = this.quality === 'high' ? 4 : 2;
         for (let i = 0; i < puffCount; i++) {
           const phase = (t * 0.8 + i * 0.27) % 1;
-          smoke
+          node.smokeG
             .circle(Math.sin(t * 2 + i) * 7, -28 - phase * 38, 6 + phase * 11)
             .fill({ color: 0x1f2937, alpha: (1 - phase) * 0.55 });
         }
-        c.addChild(smoke);
       }
 
       // Faction pennant + crisp Swiss health / build bar
       const barY = b.kind === 'hq' ? -68 : b.kind === 'bunker' || b.kind === 'supply_depot' ? -44 : -60;
-      const hudG = new Graphics();
       const hpPct = Math.max(0, b.hp / b.maxHp);
-      hudG.rect(-28, barY, 8, 6).fill(col).stroke({ color: 0x111111, width: 1 });
-      hudG.rect(-18, barY, 44, 6).fill(0x111111);
-      hudG
-        .rect(-17, barY + 1, 42 * hpPct, 4)
-        .fill(b.team === 'player' ? 0x22c55e : 0xef4444);
+      node.hudG.clear();
+      node.hudG.rect(-28, barY, 8, 6).fill(col).stroke({ color: 0x111111, width: 1 });
+      node.hudG.rect(-18, barY, 44, 6).fill(0x111111);
+      node.hudG.rect(-17, barY + 1, 42 * hpPct, 4).fill(b.team === 'player' ? 0x22c55e : 0xef4444);
 
       if (b.buildProgress < 1) {
-        hudG.rect(-18, barY + 8, 44, 4).fill(0x111111);
-        hudG.rect(-17, barY + 9, 42 * b.buildProgress, 2).fill(0xf59e0b);
+        node.hudG.rect(-18, barY + 8, 44, 4).fill(0x111111);
+        node.hudG.rect(-17, barY + 9, 42 * b.buildProgress, 2).fill(0xf59e0b);
       } else if (b.queue.length > 0) {
         const q = b.queue[0];
         const prog = 1 - q.remainingSec / q.totalSec;
-        hudG.rect(-18, barY + 8, 44, 4).fill(0x111111);
-        hudG.rect(-17, barY + 9, 42 * prog, 2).fill(0x38bdf8);
+        node.hudG.rect(-18, barY + 8, 44, 4).fill(0x111111);
+        node.hudG.rect(-17, barY + 9, 42 * prog, 2).fill(0x38bdf8);
       }
-      c.addChild(hudG);
-      this.entityLayer.addChild(c);
+    }
+    for (const [id, node] of this.buildingNodes) {
+      if (!activeBldIds.has(id)) {
+        this.entityLayer.removeChild(node.container);
+        node.container.destroy({ children: true });
+        this.buildingNodes.delete(id);
+      }
     }
 
-    // Units
+    const activeUnitIds = new Set<string>();
     for (const u of state.units) {
-      const ugx = Math.max(0, Math.min(state.width - 1, Math.floor(u.x)));
-      const ugy = Math.max(0, Math.min(state.height - 1, Math.floor(u.y)));
-      if (u.team === 'enemy' && state.fog[ugy * state.width + ugx] !== 2) continue;
+      if (u.hp <= 0 || u.dead) continue;
+      const ugx = Math.max(0, Math.min(state.width - 1, Math.round(u.x)));
+      const ugy = Math.max(0, Math.min(state.height - 1, Math.round(u.y)));
+      const visible =
+        u.team === 'player' || state.cipherRevealTimer > 0 || state.fog[ugy * state.width + ugx] === 2;
+      activeUnitIds.add(u.id);
+
+      const node = this.getOrCreateUnitNode(u.id, u.kind);
+      node.container.visible = visible;
+      if (!visible) continue;
 
       const iso = gridToIso(u.x, u.y);
       const col = u.team === 'player' ? playerColor : enemyColor;
       const isAir = u.kind === 'air_recon';
 
-      // Motion polish: gentle bob when moving, firing recoil kick, airborne hover
       const isMoving = u.path.length > 0;
       const bobY = isAir
         ? -26 + Math.sin(state.elapsedSec * 3.2 + u.moveBobPhase) * 3.5
@@ -1134,22 +1695,22 @@ export class IsometricBattleRenderer {
       const recoilX = -Math.cos(u.facing) * recoilPx;
       const recoilY = -Math.sin(u.facing) * recoilPx * 0.5;
 
-      const c = new Container();
-      c.x = iso.x;
-      c.y = iso.y;
-      c.zIndex = isoDepthKey(u.x, u.y) + (isAir ? 40 : 0.4);
+      node.container.x = iso.x;
+      node.container.y = iso.y;
+      node.container.zIndex = isoDepthKey(u.x, u.y) + (isAir ? 40 : 0.4);
 
-      // Ground shadow & selection ring
-      const baseG = new Graphics();
+      // Ground shadow, faction hull ring & selection ring
       const shadowRx = u.kind === 'medium_tank' || u.kind === 'artillery' ? 24 : 18;
-      baseG.ellipse(0, 4, shadowRx, shadowRx * 0.48).fill({ color: 0x000000, alpha: isAir ? 0.22 : 0.36 });
+      node.baseG.clear();
+      node.baseG.ellipse(0, 4, shadowRx, shadowRx * 0.48).fill({ color: 0x000000, alpha: isAir ? 0.22 : 0.36 });
+      // Subtle faction ground ring
+      node.baseG.ellipse(0, 3, shadowRx - 2, (shadowRx - 2) * 0.48).stroke({ color: col, width: 1.4, alpha: 0.55 });
       if (u.selected) {
-        baseG.ellipse(0, 2, shadowRx + 5, (shadowRx + 5) * 0.52).stroke({ color: 0xfef08a, width: 2.2 });
+        node.baseG
+          .ellipse(0, 2, shadowRx + 5, (shadowRx + 5) * 0.52)
+          .stroke({ color: u.stance === 'hold' ? 0x38bdf8 : u.stance === 'retreat' ? 0xf59e0b : 0xfef08a, width: 2.3 });
       }
-      c.addChild(baseG);
 
-      // Isometric WWII Unit Sprite
-      const tex = this.unitTextures.get(u.kind);
       const targetW =
         u.kind === 'medium_tank'
           ? 74
@@ -1163,67 +1724,85 @@ export class IsometricBattleRenderer {
                   ? 56
                   : 58;
 
-      if (tex) {
-        const sp = new Sprite(tex);
-        sp.anchor.set(0.5, 0.72);
-        const s = targetW / Math.max(1, tex.width);
+      if (node.sprite) {
+        const s = targetW / Math.max(1, node.sprite.texture.width);
         const isoDx = Math.cos(u.facing) - Math.sin(u.facing);
-        sp.scale.set(isoDx < 0 ? -s : s, s);
-        sp.x = recoilX;
-        sp.y = bobY + recoilY;
-        c.addChild(sp);
+        node.sprite.scale.set(isoDx < 0 ? -s : s, s);
+        node.sprite.x = recoilX;
+        node.sprite.y = bobY + recoilY;
       } else {
-        const fb = new Graphics();
-        fb.circle(recoilX, -8 + bobY, 10).fill(col).stroke({ color: 0x111111, width: 1.5 });
-        c.addChild(fb);
+        node.fallbackG.clear();
+        node.fallbackG.circle(recoilX, -8 + bobY, 10).fill(col).stroke({ color: 0x111111, width: 1.5 });
       }
 
-      // Faction pennant, Health bar, Suppression bar, Cover Shield & Veterancy Chevrons
-      const barY = isAir ? -56 : u.kind === 'medium_tank' || u.kind === 'artillery' ? -40 : -34;
-      const hudG = new Graphics();
-      const hpPct = Math.max(0, u.hp / u.maxHp);
-      hudG.rect(-19, barY, 6, 5).fill(col).stroke({ color: 0x111111, width: 1 });
-      hudG.rect(-12, barY, 30, 5).fill(0x111111);
-      hudG
-        .rect(-11, barY + 1, 28 * hpPct, 3)
-        .fill(u.team === 'player' ? 0x22c55e : 0xef4444);
+      // Spinning aircraft propeller blur on air_recon
+      node.propG.clear();
+      if (isAir) {
+        const propAngle = state.elapsedSec * 28 + u.moveBobPhase;
+        const isoDx = Math.cos(u.facing) - Math.sin(u.facing);
+        const noseX = (isoDx < 0 ? -18 : 18) + recoilX;
+        const noseY = -20 + bobY;
+        const px = Math.cos(propAngle) * 7;
+        const py = Math.sin(propAngle) * 3.5;
+        node.propG
+          .moveTo(noseX - px, noseY - py)
+          .lineTo(noseX + px, noseY + py)
+          .stroke({ color: 0xe2e8f0, width: 1.8, alpha: 0.78 });
+        node.propG.circle(noseX, noseY, 2.5).fill({ color: 0xf8fafc, alpha: 0.65 });
+      }
 
-      // Suppression bar (amber) when suppressed
+      // Faction pennant, Health bar, Suppression bar & Cover Shield
+      const barY = isAir ? -56 : u.kind === 'medium_tank' || u.kind === 'artillery' ? -40 : -34;
+      const hpPct = Math.max(0, u.hp / u.maxHp);
+      node.hudG.clear();
+      node.hudG.rect(-19, barY, 6, 5).fill(col).stroke({ color: 0x111111, width: 1 });
+      node.hudG.rect(-12, barY, 30, 5).fill(0x111111);
+      node.hudG.rect(-11, barY + 1, 28 * hpPct, 3).fill(u.team === 'player' ? 0x22c55e : 0xef4444);
+
       if (u.suppression >= 30) {
-        hudG.rect(-12, barY + 6, 30, 3).fill(0x111111);
-        hudG
+        node.hudG.rect(-12, barY + 6, 30, 3).fill(0x111111);
+        node.hudG
           .rect(-11, barY + 6.5, 28 * Math.min(1, u.suppression / 100), 2)
           .fill(u.suppression >= 50 ? 0xf97316 : 0xfacc15);
       }
 
-      // Cover Shield indicator (teal shield next to health bar)
       if (u.inCover) {
-        hudG
+        node.hudG
           .poly([22, barY - 1, 28, barY - 1, 28, barY + 3, 25, barY + 6, 22, barY + 3])
           .fill(0x0ea5e9)
           .stroke({ color: 0x111111, width: 1 });
       }
-      c.addChild(hudG);
 
-      // Veterancy stars & control group badge
-      if (u.vetRank > 0 || (u.team === 'player' && u.controlGroup)) {
-        const labelParts: string[] = [];
-        if (u.controlGroup) labelParts.push(`[${u.controlGroup}]`);
-        if (u.vetRank > 0) labelParts.push('★'.repeat(u.vetRank));
-        const badge = new Text({ text: labelParts.join(' '), style: badgeTextStyle });
-        badge.anchor.set(0.5, 1);
-        badge.x = 0;
-        badge.y = barY - 2;
-        c.addChild(badge);
+      // Stance / Control Group / Veterancy badge (update text only when string changes!)
+      const labelParts: string[] = [];
+      if (u.team === 'player' && u.controlGroup) labelParts.push(`[${u.controlGroup}]`);
+      if (u.stance === 'hold') labelParts.push('HLD');
+      else if (u.stance === 'retreat') labelParts.push('RET');
+      if (u.vetRank > 0) labelParts.push('★'.repeat(u.vetRank));
+      const badgeStr = labelParts.join(' ');
+      if (badgeStr.length > 0) {
+        node.badgeText.visible = true;
+        if (node.lastBadgeStr !== badgeStr) {
+          node.badgeText.text = badgeStr;
+          node.lastBadgeStr = badgeStr;
+        }
+        node.badgeText.x = 0;
+        node.badgeText.y = barY - 2;
+      } else {
+        node.badgeText.visible = false;
       }
-
-      this.entityLayer.addChild(c);
+    }
+    for (const [id, node] of this.unitNodes) {
+      if (!activeUnitIds.has(id)) {
+        this.entityLayer.removeChild(node.container);
+        node.container.destroy({ children: true });
+        this.unitNodes.delete(id);
+      }
     }
 
-    // 5. Projectiles (Glowing Tracers + Parabolic Arcing Artillery Shells), Muzzle Flashes & Explosions
+    // 5. Projectiles, Muzzle Flashes, Shockwaves & Explosions
     this.fxLayer.clear();
 
-    // Muzzle flashes
     for (const mf of state.muzzleFlashes) {
       const iso = gridToIso(mf.x, mf.y);
       const ratio = mf.life / mf.maxLife;
@@ -1232,7 +1811,6 @@ export class IsometricBattleRenderer {
       this.fxLayer.circle(iso.x, iso.y - 12, r * 0.75).fill({ color: 0xfef9c3, alpha: ratio });
     }
 
-    // Projectiles & Tracers
     for (const p of state.projectiles) {
       const totalDist = Math.max(0.01, Math.hypot(p.targetX - p.fromX, p.targetY - p.fromY));
       const curDist = Math.hypot(p.x - p.fromX, p.y - p.fromY);
@@ -1255,62 +1833,65 @@ export class IsometricBattleRenderer {
       this.fxLayer.circle(cur.x, cur.y - 12 - arcLift, p.isArcing ? 3.6 : 2.2).fill(0xffffff);
     }
 
-    // Multi-layer fiery smoke & explosion bursts
     for (const pt of state.particles) {
       const iso = gridToIso(pt.x, pt.y);
       const alpha = Math.max(0, pt.life / pt.maxLife);
       const r = Math.max(4, pt.radius * 22);
-      this.fxLayer.circle(iso.x, iso.y - 12, r * 1.15).fill({ color: 0x1c1917, alpha: alpha * 0.45 });
-      this.fxLayer.circle(iso.x, iso.y - 10, r * 0.85).fill({ color: pt.color, alpha: alpha * 0.72 });
-      this.fxLayer.circle(iso.x, iso.y - 8, r * 0.45).fill({ color: 0xfef08a, alpha: alpha * 0.9 });
-      this.fxLayer.circle(iso.x, iso.y - 10, r * 1.1).stroke({ color: 0xfb923c, width: 1.5, alpha: alpha * 0.55 });
+      if (pt.isShockwave) {
+        this.fxLayer
+          .ellipse(iso.x, iso.y - 6, r * 1.45, r * 0.72)
+          .stroke({ color: pt.color, width: 2.5, alpha: alpha * 0.85 });
+      }
+      this.fxLayer.circle(iso.x, iso.y - 12, r * 1.15).fill({ color: 0x1c1917, alpha: alpha * 0.42 });
+      this.fxLayer.circle(iso.x, iso.y - 10, r * 0.85).fill({ color: pt.color, alpha: alpha * 0.7 });
+      this.fxLayer.circle(iso.x, iso.y - 8, r * 0.42).fill({ color: 0xfef08a, alpha: alpha * 0.88 });
     }
 
-    // Floating Combat Callouts (+VET I, SUPPRESSED)
-    this.calloutLayer.removeChildren();
+    // Pending Atomic Strike countdown warning reticle
+    if (state.pendingAtomicStrike) {
+      const strike = state.pendingAtomicStrike;
+      const iso = gridToIso(strike.x, strike.y);
+      const frac = Math.max(0, strike.countdown / strike.maxCountdown);
+      const pulse = 0.65 + 0.35 * Math.sin(state.elapsedSec * 16);
+      this.fxLayer
+        .ellipse(iso.x, iso.y, 8.5 * HALF_TILE_W, 8.5 * HALF_TILE_H)
+        .fill({ color: 0xef4444, alpha: 0.14 * pulse })
+        .stroke({ color: 0xef4444, width: 3, alpha: 0.9 });
+      this.fxLayer
+        .ellipse(iso.x, iso.y, 8.5 * HALF_TILE_W * frac, 8.5 * HALF_TILE_H * frac)
+        .stroke({ color: 0xfef08a, width: 2.5, alpha: 0.95 });
+    }
+
+    // Pooled Floating Combat Callouts (CRIT-01 zero-leak)
+    const activeCalloutIds = new Set<string>();
     for (const fc of state.floatingCallouts) {
+      activeCalloutIds.add(fc.id);
+      let node = this.calloutNodes.get(fc.id);
+      if (!node) {
+        const text = new Text({ text: fc.text, style: this.getCalloutStyle(fc.color) });
+        text.anchor.set(0.5, 1);
+        this.calloutLayer.addChild(text);
+        node = { text, color: fc.color };
+        this.calloutNodes.set(fc.id, node);
+      }
       const iso = gridToIso(fc.x, fc.y);
       const ratio = fc.life / fc.maxLife;
-      const txt = new Text({
-        text: fc.text,
-        style: new TextStyle({
-          fontFamily: 'JetBrains Mono, monospace',
-          fontSize: 11,
-          fontWeight: '900',
-          fill: fc.color,
-          stroke: { color: 0x111111, width: 3 },
-        }),
-      });
-      txt.anchor.set(0.5, 1);
-      txt.x = iso.x;
-      txt.y = iso.y - 42 - (1 - ratio) * 26;
-      txt.alpha = Math.min(1, ratio * 1.5);
-      this.calloutLayer.addChild(txt);
+      node.text.x = iso.x;
+      node.text.y = iso.y - 42 - (1 - ratio) * 26;
+      node.text.alpha = Math.min(1, ratio * 1.5);
     }
-
-    // 6. Soft Fog of War
-    this.fogLayer.clear();
-    for (let gy = 0; gy < state.height; gy++) {
-      for (let gx = 0; gx < state.width; gx++) {
-        const f = state.fog[gy * state.width + gx];
-        if (f === 2) continue;
-        const iso = gridToIso(gx, gy);
-        this.fogLayer
-          .poly([
-            iso.x,
-            iso.y - HALF_TILE_H,
-            iso.x + HALF_TILE_W,
-            iso.y,
-            iso.x,
-            iso.y + HALF_TILE_H,
-            iso.x - HALF_TILE_W,
-            iso.y,
-          ])
-          .fill({ color: 0x05070a, alpha: f === 0 ? 0.84 : 0.4 });
+    for (const [id, node] of this.calloutNodes) {
+      if (!activeCalloutIds.has(id)) {
+        this.calloutLayer.removeChild(node.text);
+        node.text.destroy();
+        this.calloutNodes.delete(id);
       }
     }
 
-    // 7. Placement Ghost or General Ability Target Reticle
+    // 6. Smooth Soft Offscreen Fog-of-War (~5 Hz update)
+    this.updateSmoothFogCanvas(state);
+
+    // 7. Placement Ghost (HIGH-03 half-tile fixed) or Ability / Atomic Target Reticle
     this.ghostLayer.clear();
     if (state.buildPlacementKind) {
       const ok = canPlaceBuilding(state, 'player', state.buildPlacementKind, this.hoverGrid.x, this.hoverGrid.y);
@@ -1318,7 +1899,8 @@ export class IsometricBattleRenderer {
       const gCol = ok ? 0x22c55e : 0xef4444;
       for (let dy = 0; dy < fp; dy++) {
         for (let dx = 0; dx < fp; dx++) {
-          const iso = gridToIso(this.hoverGrid.x + dx, this.hoverGrid.y + dy);
+          // HIGH-03: Center diamond at (gx + dx + 0.5, gy + dy + 0.5) matching terrain
+          const iso = gridToIso(this.hoverGrid.x + dx + 0.5, this.hoverGrid.y + dy + 0.5);
           this.ghostLayer
             .poly([
               iso.x,
@@ -1330,12 +1912,18 @@ export class IsometricBattleRenderer {
               iso.x - HALF_TILE_W,
               iso.y,
             ])
-            .fill({ color: gCol, alpha: 0.32 })
+            .fill({ color: gCol, alpha: 0.34 })
             .stroke({ color: gCol, width: 2 });
         }
       }
+    } else if (state.atomicTargeting) {
+      const iso = gridToIso(this.hoverGrid.x + 0.5, this.hoverGrid.y + 0.5);
+      this.ghostLayer
+        .ellipse(iso.x, iso.y, 8.5 * HALF_TILE_W, 8.5 * HALF_TILE_H)
+        .fill({ color: 0xf59e0b, alpha: 0.16 })
+        .stroke({ color: 0xef4444, width: 3 });
     } else if (state.abilityTargeting) {
-      const iso = gridToIso(this.hoverGrid.x, this.hoverGrid.y);
+      const iso = gridToIso(this.hoverGrid.x + 0.5, this.hoverGrid.y + 0.5);
       this.ghostLayer
         .ellipse(iso.x, iso.y, 132, 66)
         .fill({ color: 0xd92b2b, alpha: 0.2 })
@@ -1349,8 +1937,8 @@ export class IsometricBattleRenderer {
       const w = this.mountEl.clientWidth;
       const h = this.mountEl.clientHeight;
       for (const wp of this.weatherParticles) {
-        wp.x += wp.vx * 0.016;
-        wp.y += wp.vy * 0.016;
+        wp.x += wp.vx * safeDt;
+        wp.y += wp.vy * safeDt;
         if (wp.x < 0) wp.x += w;
         if (wp.x > w) wp.x -= w;
         if (wp.y > h) {
@@ -1388,9 +1976,50 @@ export class IsometricBattleRenderer {
 
   public destroy(): void {
     this.destroyed = true;
+
+    // CRIT-02: Remove all global window & canvas event listeners
+    for (const cleanup of this.cleanupListeners) {
+      try {
+        cleanup();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    this.cleanupListeners = [];
+    this.keysDown.clear();
+    this.activePointers.clear();
+
+    // Destroy all pooled nodes cleanly
+    for (const node of this.buildingNodes.values()) {
+      node.container.destroy({ children: true });
+    }
+    this.buildingNodes.clear();
+
+    for (const node of this.unitNodes.values()) {
+      node.container.destroy({ children: true });
+    }
+    this.unitNodes.clear();
+
+    for (const node of this.vpNodes.values()) {
+      node.container.destroy({ children: true });
+    }
+    this.vpNodes.clear();
+
+    for (const node of this.calloutNodes.values()) {
+      node.text.destroy();
+    }
+    this.calloutNodes.clear();
+
     try {
       this.terrainTexture?.destroy(true);
-      this.app.destroy(true, { children: true });
+      this.terrainTexture = null;
+      this.fogTexture?.destroy(true);
+      this.fogTexture = null;
+      this.fogCanvas = null;
+      this.fogCtx = null;
+      if (this.initialized) {
+        this.app.destroy(true, { children: true });
+      }
     } catch {
       // Ignore if already destroyed
     }

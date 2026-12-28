@@ -1,5 +1,6 @@
 import { BilingualText } from './i18n';
 import { PowerTier, SHEET_NATIONS, SheetNationSeed } from './sheetNations';
+import { THAI_NATION_NAMES } from './thaiNationNames';
 
 export type FactionId = string;
 export type FactionTier = PowerTier;
@@ -190,6 +191,11 @@ const CUSTOM_GREAT_POWER_IDEAS: Record<string, NationalIdea[]> = {
 function buildFaction(seed: SheetNationSeed): FactionDefinition {
   const hexColor = parseInt(seed.color.replace('#', ''), 16);
   const scale = Math.max(0.25, Math.min(2.2, seed.pwrIndx / 1000000));
+  const thEntry = THAI_NATION_NAMES[seed.id];
+  const nameTh = thEntry?.name ?? seed.nameEn;
+  const shortTh = thEntry?.shortName ?? seed.shortEn;
+  const capitalTh = thEntry?.capital ?? seed.capitalName;
+
   const abilityType =
     seed.navyPwr > seed.armyPwr * 0.75
       ? 'air_strike'
@@ -205,7 +211,7 @@ function buildFaction(seed: SheetNationSeed): FactionDefinition {
       name: { en: `${seed.regime} Doctrine`, th: `หลักนิยม ${seed.regime}` },
       description: {
         en: `1935 canonical statecraft of ${seed.nameEn} (Active Personnel: ${seed.personnel.toLocaleString()}).`,
-        th: `โครงสร้างรัฐปี 1935 ของ ${seed.nameEn} (กำลังพลประจำการ ${seed.personnel.toLocaleString()} นาย)`,
+        th: `โครงสร้างรัฐปี 1935 ของ${nameTh} (กำลังพลประจำการ ${seed.personnel.toLocaleString()} นาย)`,
       },
       modifiers: {
         industryBonus: seed.tier === 'secondary_power' ? 0.12 : 0.08,
@@ -222,19 +228,19 @@ function buildFaction(seed: SheetNationSeed): FactionDefinition {
     regime: seed.regime,
     personnel: seed.personnel,
     pwrIndx: seed.pwrIndx,
-    name: { en: seed.nameEn, th: seed.nameEn },
-    shortName: { en: seed.shortEn, th: seed.shortEn },
+    name: { en: seed.nameEn, th: nameTh },
+    shortName: { en: seed.shortEn, th: shortTh },
     capitalId: seed.capitalId,
-    capitalName: { en: seed.capitalName, th: seed.capitalName },
+    capitalName: { en: seed.capitalName, th: capitalTh },
     blocId: seed.blocId,
     color: seed.color,
     hexColor,
     accentColor: '#111111',
     flagEmoji: seed.id,
-    leader: { en: `${seed.capitalName} • ${seed.regime}`, th: `${seed.capitalName} • ${seed.regime}` },
+    leader: { en: `${seed.capitalName} • ${seed.regime}`, th: `${capitalTh} • ${seed.regime}` },
     summary: {
       en: `${seed.regime} headquartered in ${seed.capitalName}. 1935 Active Military: ${seed.personnel.toLocaleString()} personnel | Power Index: ${seed.pwrIndx.toLocaleString()}.`,
-      th: `ระบอบ ${seed.regime} เมืองหลวง ${seed.capitalName} • กำลังพลประจำการปี 1935: ${seed.personnel.toLocaleString()} นาย | ดัชนีแสนยานุภาพ: ${seed.pwrIndx.toLocaleString()}`,
+      th: `ระบอบ ${seed.regime} เมืองหลวง${capitalTh} • กำลังพลประจำการปี 1935: ${seed.personnel.toLocaleString()} นาย | ดัชนีแสนยานุภาพ: ${seed.pwrIndx.toLocaleString()}`,
     },
     startingResources: {
       industry: Math.round(240 + scale * 220),
@@ -256,12 +262,12 @@ function buildFaction(seed: SheetNationSeed): FactionDefinition {
                 : `${seed.shortEn} Heavy Barrage`,
         th:
           abilityType === 'air_strike'
-            ? `ฝูงบินโจมตี ${seed.shortEn}`
+            ? `ฝูงบินโจมตี${shortTh}`
             : abilityType === 'blitz_charge'
-              ? `จู่โจมสายฟ้าแลบ ${seed.shortEn}`
+              ? `จู่โจมสายฟ้าแลบ${shortTh}`
               : abilityType === 'fortify_line'
-                ? `ปราการป้องกัน ${seed.shortEn}`
-                : `ระดมยิงปืนใหญ่ ${seed.shortEn}`,
+                ? `ปราการป้องกัน${shortTh}`
+                : `ระดมยิงปืนใหญ่${shortTh}`,
       },
       description: {
         en: 'Tactical command ability on the 2D isometric battlefield.',

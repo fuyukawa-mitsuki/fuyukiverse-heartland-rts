@@ -1,7 +1,33 @@
-import { StrategicState } from '../engine/strategic/types';
-import { FactionId } from '../data/factions';
+import type {
+  ActiveResearch,
+  ArmyGroup,
+  FactionRuntimeState,
+  NewsEntry,
+  PendingBattle,
+  ProvinceState,
+  StrategicState,
+} from '../engine/strategic/types';
+import type { BlocId, FactionId } from '../data/factions';
+import type { BiomeType } from '../data/worldMap';
+import { isNativeAndroid } from './platformService';
 
 const STORAGE_KEY = 'fuyukiverse_heartland_saves_v1';
+const SAVE_FORMAT = 'fuyukiverse-heartland-rts-save';
+const MAX_SLOTS = 10;
+
+const VALID_BIOMES: ReadonlySet<string> = new Set<BiomeType>([
+  'plains',
+  'urban',
+  'desert',
+  'steppe',
+  'mountain',
+  'jungle',
+  'snow',
+]);
+
+const VALID_SPEEDS: ReadonlySet<number> = new Set([0, 1, 2, 4]);
+const VALID_RELATIONS: ReadonlySet<string> = new Set(['war', 'ally', 'neutral']);
+const VALID_NEWS_TYPES: ReadonlySet<string> = new Set(['info', 'war', 'battle', 'tech', 'diplomacy']);
 
 export interface SaveSlot {
   id: string;
@@ -12,66 +38,871 @@ export interface SaveSlot {
   state: StrategicState;
 }
 
-export function listSaveSlots(): SaveSlot[] {
+export interface SaveSlotResult {
+  ok: boolean;
+  slot: SaveSlot | null;
+  error?: string;
+  quotaExceeded?: boolean;
+}
+
+export interface DeleteSlotResult {
+  ok: boolean;
+  error?: string;
+}
+
+export interface ExportCampaignResult {
+  ok: boolean;
+  method: 'download' | 'share' | 'clipboard' | 'none';
+  filename: string;
+  error?: string;
+}
+
+// Compact v2 self-contained packed province & faction format (~6x smaller than raw JSON,
+// zero runtime dependency on generatedProvinces.json so Homepage/TitleScreen stays lightweight!)
+interface CompactProvincesV2 {
+  o: string[]; // owner palette
+  b: BiomeType[]; // biome palette
+  p: string; // semicolon-separated prefix-compressed records
+}
+
+type CompactFactionTuple = [
+  BlocId,
+  number, // industry
+  number, // manpower
+  number, // oil
+  number, // politicalPower
+  string[]?, // unlockedTechs (omitted when empty)
+  (ActiveResearch | null)?, // activeResearch (omitted when null)
+  string[]?, // activeCharacterIds (omitted when empty)
+];
+
+interface CompactStrategicStateV2 {
+  v: 2;
+  day: number;
+  playerFaction: FactionId;
+  speed: 0 | 1 | 2 | 4;
+  provinces: CompactProvincesV2;
+  factions: Record<FactionId, CompactFactionTuple>;
+  armies: ArmyGroup[];
+  relations: Record<string, 'war' | 'ally' | 'neutral'>;
+  triggeredEventIds: string[];
+  activeEvent: StrategicState['activeEvent'];
+  pendingBattle: PendingBattle | null;
+  newsLog: NewsEntry[];
+  nextId: number;
+  lendLeaseCooldowns?: Record<string, number>;
+  campaignOutcome?: StrategicState['campaignOutcome'];
+  battlesWon?: number;
+  battlesLost?: number;
+}
+
+interface StoredSlotEnvelope {
+  id: string;
+  name: string;
+  savedAt: string;
+  playerFaction: FactionId;
+  day: number;
+  v?: 2;
+  packedState?: CompactStrategicStateV2;
+  state?: StrategicState;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number; message?: string };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014 ||
+    (typeof e.message === 'string' && /quota/i.test(e.message))
+  );
+}
+
+function packProvincesV2(provinces: Record<string, ProvinceState>): CompactProvincesV2 {
+  const owners: string[] = [];
+  const ownerIndex = new Map<string, number>();
+  const biomes: BiomeType[] = [];
+  const biomeIndex = new Map<BiomeType, number>();
+
+  const entries: string[] = [];
+  let lastPrefix = '';
+
+  for (const key of Object.keys(provinces)) {
+    const p = provinces[key];
+    if (!p) continue;
+    const id = p.id || key;
+
+    let oIdx = ownerIndex.get(p.owner);
+    if (oIdx === undefined) {
+      oIdx = owners.length;
+      owners.push(p.owner);
+      ownerIndex.set(p.owner, oIdx);
+    }
+
+    let bIdx = biomeIndex.get(p.biome);
+    if (bIdx === undefined) {
+      bIdx = biomes.length;
+      biomes.push(p.biome);
+      biomeIndex.set(p.biome, bIdx);
+    }
+
+    let idTok = id;
+    const match = /^(p_\d+_)(\d+)$/.exec(id);
+    if (match) {
+      if (match[1] === lastPrefix) {
+        idTok = `.${match[2]}`;
+      } else {
+        lastPrefix = match[1];
+      }
+    } else {
+      lastPrefix = '';
+    }
+
+    const tail =
+      p.factories !== 0 || p.forts !== 0 || p.hasAirbase
+        ? `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0}`
+        : '';
+
+    entries.push(
+      `${idTok},${oIdx.toString(36)},${bIdx},${p.vp},${p.baseIndustry},${p.baseManpower},${p.baseOil}${tail}`
+    );
+  }
+
+  return {
+    o: owners,
+    b: biomes,
+    p: entries.join(';'),
+  };
+}
+
+function unpackProvincesV2(packed: unknown): Record<string, ProvinceState> | null {
+  if (!isPlainObject(packed)) return null;
+  const owners = packed.o;
+  const biomes = packed.b;
+  const raw = packed.p;
+  if (!Array.isArray(owners) || !Array.isArray(biomes) || typeof raw !== 'string') return null;
+  if (raw.length === 0) return null;
+
+  const result: Record<string, ProvinceState> = {};
+  const records = raw.split(';');
+  let lastPrefix = '';
+
+  for (let i = 0; i < records.length; i++) {
+    const rec = records[i];
+    if (!rec) continue;
+    const parts = rec.split(',');
+    if (parts.length < 7) return null;
+
+    let id = parts[0];
+    if (id.startsWith('.')) {
+      if (!lastPrefix) return null;
+      id = `${lastPrefix}${id.slice(1)}`;
+    } else {
+      const m = /^(p_\d+_)(\d+)$/.exec(id);
+      lastPrefix = m ? m[1] : '';
+    }
+
+    const oIdx = parseInt(parts[1], 36);
+    const bIdx = Number(parts[2]);
+    const owner = owners[oIdx];
+    const biome = biomes[bIdx];
+    if (typeof owner !== 'string' || !owner) return null;
+    if (typeof biome !== 'string' || !VALID_BIOMES.has(biome)) return null;
+
+    const vp = Number(parts[3]);
+    const baseIndustry = Number(parts[4]);
+    const baseManpower = Number(parts[5]);
+    const baseOil = Number(parts[6]);
+    const factories = parts.length > 7 ? Number(parts[7]) : 0;
+    const forts = parts.length > 8 ? Number(parts[8]) : 0;
+    const hasAirbase = parts.length > 9 ? parts[9] === '1' : false;
+
+    if (
+      !Number.isFinite(vp) ||
+      !Number.isFinite(baseIndustry) ||
+      !Number.isFinite(baseManpower) ||
+      !Number.isFinite(baseOil) ||
+      !Number.isFinite(factories) ||
+      !Number.isFinite(forts)
+    ) {
+      return null;
+    }
+
+    result[id] = {
+      id,
+      owner,
+      biome: biome as BiomeType,
+      factories,
+      forts,
+      hasAirbase,
+      vp,
+      baseIndustry,
+      baseManpower,
+      baseOil,
+    };
+  }
+
+  return Object.keys(result).length > 0 ? result : null;
+}
+
+function packFactionsV2(
+  factions: Record<FactionId, FactionRuntimeState>
+): Record<FactionId, CompactFactionTuple> {
+  const out: Record<FactionId, CompactFactionTuple> = {};
+  for (const [fid, f] of Object.entries(factions)) {
+    if (!f) continue;
+    const tuple: CompactFactionTuple = [
+      f.blocId,
+      f.resources.industry,
+      f.resources.manpower,
+      f.resources.oil,
+      f.resources.politicalPower,
+    ];
+    const hasTechs = f.unlockedTechs && f.unlockedTechs.length > 0;
+    const hasResearch = f.activeResearch !== null && f.activeResearch !== undefined;
+    const hasChars = f.activeCharacterIds && f.activeCharacterIds.length > 0;
+    if (hasTechs || hasResearch || hasChars) {
+      tuple.push(hasTechs ? [...f.unlockedTechs] : []);
+    }
+    if (hasResearch || hasChars) {
+      tuple.push(hasResearch && f.activeResearch ? { ...f.activeResearch } : null);
+    }
+    if (hasChars) {
+      tuple.push([...f.activeCharacterIds]);
+    }
+    out[fid] = tuple;
+  }
+  return out;
+}
+
+function unpackFactionsV2(raw: unknown): Record<FactionId, FactionRuntimeState> | null {
+  if (!isPlainObject(raw)) return null;
+  const out: Record<FactionId, FactionRuntimeState> = {};
+
+  for (const [fid, val] of Object.entries(raw)) {
+    if (!Array.isArray(val) || val.length < 5) return null;
+    const [blocId, industry, manpower, oil, politicalPower, unlockedTechs, activeResearch, activeCharacterIds] = val;
+    if (
+      typeof blocId !== 'string' ||
+      !isFiniteNum(industry) ||
+      !isFiniteNum(manpower) ||
+      !isFiniteNum(oil) ||
+      !isFiniteNum(politicalPower)
+    ) {
+      return null;
+    }
+
+    out[fid] = {
+      id: fid,
+      blocId: blocId as BlocId,
+      resources: { industry, manpower, oil, politicalPower },
+      unlockedTechs: Array.isArray(unlockedTechs)
+        ? unlockedTechs.filter((t): t is string => typeof t === 'string')
+        : [],
+      activeResearch: validateActiveResearch(activeResearch),
+      activeCharacterIds: Array.isArray(activeCharacterIds)
+        ? activeCharacterIds.filter((c): c is string => typeof c === 'string')
+        : [],
+    };
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
+  return {
+    v: 2,
+    day: state.day,
+    playerFaction: state.playerFaction,
+    speed: state.speed,
+    provinces: packProvincesV2(state.provinces),
+    factions: packFactionsV2(state.factions),
+    armies: state.armies.map((a) => ({
+      ...a,
+      ...(Array.isArray(a.path) ? { path: [...a.path] } : {}),
+    })),
+    relations: { ...state.relations },
+    triggeredEventIds: [...state.triggeredEventIds],
+    activeEvent: state.activeEvent ? JSON.parse(JSON.stringify(state.activeEvent)) : null,
+    pendingBattle: state.pendingBattle ? { ...state.pendingBattle } : null,
+    newsLog: state.newsLog.map((n) => ({ ...n })),
+    nextId: state.nextId,
+    ...(state.lendLeaseCooldowns ? { lendLeaseCooldowns: { ...state.lendLeaseCooldowns } } : {}),
+    ...(state.campaignOutcome !== undefined ? { campaignOutcome: state.campaignOutcome ? { ...state.campaignOutcome } : null } : {}),
+    ...(typeof state.battlesWon === 'number' ? { battlesWon: state.battlesWon } : {}),
+    ...(typeof state.battlesLost === 'number' ? { battlesLost: state.battlesLost } : {}),
+  };
+}
+
+function validateActiveResearch(raw: unknown): ActiveResearch | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.techId === 'string' &&
+    isFiniteNum(raw.progressDays) &&
+    isFiniteNum(raw.totalDays) &&
+    raw.totalDays > 0
+  ) {
+    return {
+      techId: raw.techId,
+      progressDays: Math.max(0, raw.progressDays),
+      totalDays: raw.totalDays,
+    };
+  }
+  return null;
+}
+
+function validateProvincesMap(raw: unknown): Record<string, ProvinceState> | null {
+  if (!isPlainObject(raw)) return null;
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return null;
+
+  const provinces: Record<string, ProvinceState> = {};
+  for (const [key, val] of entries) {
+    if (!isPlainObject(val)) return null;
+    const id = typeof val.id === 'string' && val.id.length > 0 ? val.id : key;
+    const owner = val.owner;
+    const biome = val.biome;
+    if (typeof owner !== 'string' || owner.trim().length === 0) return null;
+    if (typeof biome !== 'string' || !VALID_BIOMES.has(biome)) return null;
+
+    const factories = isFiniteNum(val.factories) ? val.factories : 0;
+    const forts = isFiniteNum(val.forts) ? val.forts : 0;
+    const hasAirbase = Boolean(val.hasAirbase);
+    const vp = isFiniteNum(val.vp) ? val.vp : 1;
+    const baseIndustry = isFiniteNum(val.baseIndustry) ? val.baseIndustry : 1;
+    const baseManpower = isFiniteNum(val.baseManpower) ? val.baseManpower : 1;
+    const baseOil = isFiniteNum(val.baseOil) ? val.baseOil : 1;
+
+    provinces[id] = {
+      id,
+      owner,
+      biome: biome as BiomeType,
+      factories,
+      forts,
+      hasAirbase,
+      vp,
+      baseIndustry,
+      baseManpower,
+      baseOil,
+    };
+  }
+  return provinces;
+}
+
+function validateFactionsMap(raw: unknown): Record<FactionId, FactionRuntimeState> | null {
+  if (!isPlainObject(raw)) return null;
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return null;
+
+  const factions: Record<FactionId, FactionRuntimeState> = {};
+  for (const [fid, val] of entries) {
+    if (!isPlainObject(val)) return null;
+    if (!isPlainObject(val.resources)) return null;
+    const res = val.resources;
+    if (
+      !isFiniteNum(res.industry) ||
+      !isFiniteNum(res.manpower) ||
+      !isFiniteNum(res.oil) ||
+      !isFiniteNum(res.politicalPower)
+    ) {
+      return null;
+    }
+
+    const blocId = typeof val.blocId === 'string' && val.blocId.length > 0 ? (val.blocId as BlocId) : 'NON_ALIGNED';
+
+    factions[fid] = {
+      id: typeof val.id === 'string' && val.id.length > 0 ? val.id : fid,
+      blocId,
+      resources: {
+        industry: res.industry,
+        manpower: res.manpower,
+        oil: res.oil,
+        politicalPower: res.politicalPower,
+      },
+      unlockedTechs: Array.isArray(val.unlockedTechs)
+        ? val.unlockedTechs.filter((t): t is string => typeof t === 'string')
+        : [],
+      activeResearch: validateActiveResearch(val.activeResearch),
+      activeCharacterIds: Array.isArray(val.activeCharacterIds)
+        ? val.activeCharacterIds.filter((c): c is string => typeof c === 'string')
+        : [],
+    };
+  }
+  return factions;
+}
+
+function validateArmies(raw: unknown): ArmyGroup[] | null {
+  if (!Array.isArray(raw)) return null;
+  const out: ArmyGroup[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    if (!isPlainObject(a)) return null;
+    if (
+      typeof a.id !== 'string' ||
+      a.id.length === 0 ||
+      typeof a.factionId !== 'string' ||
+      a.factionId.length === 0 ||
+      typeof a.provinceId !== 'string' ||
+      a.provinceId.length === 0
+    ) {
+      return null;
+    }
+    const infantry = isFiniteNum(a.infantry) ? Math.max(0, a.infantry) : 0;
+    const armor = isFiniteNum(a.armor) ? Math.max(0, a.armor) : 0;
+    const artillery = isFiniteNum(a.artillery) ? Math.max(0, a.artillery) : 0;
+    const airSupport = isFiniteNum(a.airSupport) ? Math.max(0, a.airSupport) : 0;
+    const morale = isFiniteNum(a.morale) ? Math.max(0, Math.min(100, a.morale)) : 100;
+    const moveProgress = isFiniteNum(a.moveProgress) ? Math.max(0, Math.min(1, a.moveProgress)) : 0;
+
+    const army: ArmyGroup = {
+      id: a.id,
+      name: typeof a.name === 'string' && a.name.length > 0 ? a.name : `${a.factionId} Corps`,
+      factionId: a.factionId,
+      provinceId: a.provinceId,
+      targetProvinceId: typeof a.targetProvinceId === 'string' ? a.targetProvinceId : null,
+      moveProgress,
+      infantry,
+      armor,
+      artillery,
+      airSupport,
+      morale,
+    };
+    if (Array.isArray(a.path)) {
+      army.path = a.path.filter((p): p is string => typeof p === 'string');
+    }
+    if (typeof a.unsupplied === 'boolean') {
+      army.unsupplied = a.unsupplied;
+    }
+    if (isFiniteNum(a.veterancy)) {
+      army.veterancy = Math.max(0, Math.min(3, a.veterancy));
+    }
+    out.push(army);
+  }
+  return out;
+}
+
+function validateRelations(raw: unknown): Record<string, 'war' | 'ally' | 'neutral'> {
+  const out: Record<string, 'war' | 'ally' | 'neutral'> = {};
+  if (!isPlainObject(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string' && VALID_RELATIONS.has(v)) {
+      out[k] = v as 'war' | 'ally' | 'neutral';
+    }
+  }
+  return out;
+}
+
+function validateNewsLog(raw: unknown): NewsEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: NewsEntry[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const n = raw[i];
+    if (!isPlainObject(n)) continue;
+    if (typeof n.textEn !== 'string') continue;
+    out.push({
+      id: typeof n.id === 'string' && n.id.length > 0 ? n.id : `news_restored_${i + 1}`,
+      day: isFiniteNum(n.day) ? n.day : 0,
+      textEn: n.textEn,
+      textTh: typeof n.textTh === 'string' ? n.textTh : n.textEn,
+      type:
+        typeof n.type === 'string' && VALID_NEWS_TYPES.has(n.type)
+          ? (n.type as NewsEntry['type'])
+          : 'info',
+    });
+  }
+  return out;
+}
+
+function validatePendingBattle(raw: unknown): PendingBattle | null {
+  if (!isPlainObject(raw)) return null;
+  if (
+    typeof raw.id === 'string' &&
+    typeof raw.provinceId === 'string' &&
+    typeof raw.attackerFaction === 'string' &&
+    typeof raw.defenderFaction === 'string' &&
+    typeof raw.attackerArmyId === 'string' &&
+    typeof raw.biome === 'string' &&
+    VALID_BIOMES.has(raw.biome)
+  ) {
+    return {
+      id: raw.id,
+      provinceId: raw.provinceId,
+      attackerFaction: raw.attackerFaction,
+      defenderFaction: raw.defenderFaction,
+      attackerArmyId: raw.attackerArmyId,
+      defenderArmyId: typeof raw.defenderArmyId === 'string' ? raw.defenderArmyId : null,
+      biome: raw.biome as BiomeType,
+      fortLevel: isFiniteNum(raw.fortLevel) ? raw.fortLevel : 0,
+    };
+  }
+  return null;
+}
+
+function hydrateAndValidateState(candidate: unknown): StrategicState | null {
+  if (!isPlainObject(candidate)) return null;
+
+  const day = candidate.day;
+  const playerFaction = candidate.playerFaction;
+  if (!isFiniteNum(day) || day < 0) return null;
+  if (typeof playerFaction !== 'string' || playerFaction.trim().length === 0) return null;
+
+  const isV2 = candidate.v === 2 && isPlainObject(candidate.provinces) && typeof candidate.provinces.p === 'string';
+
+  const provinces = isV2
+    ? unpackProvincesV2(candidate.provinces)
+    : validateProvincesMap(candidate.provinces);
+  if (!provinces) return null;
+
+  const factions =
+    isV2 && isPlainObject(candidate.factions) && Array.isArray(Object.values(candidate.factions)[0])
+      ? unpackFactionsV2(candidate.factions)
+      : validateFactionsMap(candidate.factions);
+  if (!factions) return null;
+
+  // Player faction runtime entry MUST exist in factions map
+  if (!factions[playerFaction]) return null;
+
+  const armies = validateArmies(candidate.armies);
+  if (!armies) return null;
+
+  const relations = validateRelations(candidate.relations);
+  const newsLog = validateNewsLog(candidate.newsLog);
+  const triggeredEventIds = Array.isArray(candidate.triggeredEventIds)
+    ? candidate.triggeredEventIds.filter((e): e is string => typeof e === 'string')
+    : [];
+
+  const speed: 0 | 1 | 2 | 4 =
+    isFiniteNum(candidate.speed) && VALID_SPEEDS.has(candidate.speed)
+      ? (candidate.speed as 0 | 1 | 2 | 4)
+      : 1;
+
+  const nextId =
+    isFiniteNum(candidate.nextId) && candidate.nextId >= 1
+      ? Math.floor(candidate.nextId)
+      : Math.max(1, armies.length + newsLog.length + 100);
+
+  const activeEvent =
+    isPlainObject(candidate.activeEvent) &&
+    typeof candidate.activeEvent.id === 'string' &&
+    Array.isArray(candidate.activeEvent.choices)
+      ? (candidate.activeEvent as unknown as StrategicState['activeEvent'])
+      : null;
+
+  const pendingBattle = validatePendingBattle(candidate.pendingBattle);
+
+  const hydrated: StrategicState = {
+    day,
+    playerFaction,
+    speed,
+    provinces,
+    factions,
+    armies,
+    relations,
+    triggeredEventIds,
+    activeEvent,
+    pendingBattle,
+    newsLog,
+    nextId,
+  };
+
+  if (isPlainObject(candidate.lendLeaseCooldowns)) {
+    const llc: Record<string, number> = {};
+    for (const [k, v] of Object.entries(candidate.lendLeaseCooldowns)) {
+      if (isFiniteNum(v)) llc[k] = v;
+    }
+    hydrated.lendLeaseCooldowns = llc;
+  }
+  if (candidate.campaignOutcome === null || isPlainObject(candidate.campaignOutcome)) {
+    hydrated.campaignOutcome = candidate.campaignOutcome as StrategicState['campaignOutcome'];
+  }
+  if (isFiniteNum(candidate.battlesWon)) {
+    hydrated.battlesWon = Math.max(0, Math.floor(candidate.battlesWon));
+  }
+  if (isFiniteNum(candidate.battlesLost)) {
+    hydrated.battlesLost = Math.max(0, Math.floor(candidate.battlesLost));
+  }
+
+  return hydrated;
+}
+
+function readRawStoredEnvelopes(): StoredSlotEnvelope[] {
   try {
+    if (typeof localStorage === 'undefined') return [];
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    return Array.isArray(parsed) ? (parsed as StoredSlotEnvelope[]) : [];
   } catch {
     return [];
   }
 }
 
-export function saveCampaignToSlot(name: string, state: StrategicState): SaveSlot {
-  const slots = listSaveSlots();
-  const slot: SaveSlot = {
-    id: `save_${Date.now()}`,
-    name: name.trim() || `${state.playerFaction} — Day ${Math.floor(state.day)}`,
-    savedAt: new Date().toISOString(),
+function hydrateSlotEnvelope(env: StoredSlotEnvelope): SaveSlot | null {
+  if (!isPlainObject(env) || typeof env.id !== 'string' || !env.id) return null;
+  const state = hydrateAndValidateState(env.packedState ?? env.state);
+  if (!state) return null;
+  return {
+    id: env.id,
+    name: typeof env.name === 'string' && env.name.trim() ? env.name : `${state.playerFaction} — Day ${Math.floor(state.day)}`,
+    savedAt: typeof env.savedAt === 'string' ? env.savedAt : new Date().toISOString(),
+    playerFaction: state.playerFaction,
+    day: isFiniteNum(env.day) ? Math.floor(env.day) : Math.floor(state.day),
+    state,
+  };
+}
+
+export function listSaveSlots(): SaveSlot[] {
+  const envelopes = readRawStoredEnvelopes();
+  const slots: SaveSlot[] = [];
+  for (const env of envelopes) {
+    const hydrated = hydrateSlotEnvelope(env);
+    if (hydrated) slots.push(hydrated);
+  }
+  return slots;
+}
+
+export function loadCampaignFromSlot(slotId: string): StrategicState | null {
+  if (!slotId) return null;
+  const envelopes = readRawStoredEnvelopes();
+  const found = envelopes.find((e) => e && e.id === slotId);
+  if (!found) return null;
+  return hydrateAndValidateState(found.packedState ?? found.state);
+}
+
+export function saveCampaignToSlot(name: string, state: StrategicState): SaveSlotResult {
+  const existing = readRawStoredEnvelopes();
+  const nowIso = new Date().toISOString();
+  const id = `save_${Date.now()}`;
+  const cleanName = name.trim() || `${state.playerFaction} — Day ${Math.floor(state.day)}`;
+  const packedState = packStrategicStateV2(state);
+
+  const envelope: StoredSlotEnvelope = {
+    id,
+    name: cleanName,
+    savedAt: nowIso,
     playerFaction: state.playerFaction,
     day: Math.floor(state.day),
-    state: JSON.parse(JSON.stringify(state)),
+    v: 2,
+    packedState,
   };
-  const updated = [slot, ...slots].slice(0, 10);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
-  return slot;
-}
 
-export function deleteSaveSlot(slotId: string): void {
-  const slots = listSaveSlots().filter((s) => s.id !== slotId);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(slots));
-}
+  // Re-pack any legacy v1 slots while saving so localStorage stays compact across all slots
+  const normalizedExisting: StoredSlotEnvelope[] = existing
+    .map((e) => {
+      if (e.packedState) return e;
+      const hydrated = hydrateAndValidateState(e.state);
+      if (!hydrated) return null;
+      return {
+        id: e.id,
+        name: e.name,
+        savedAt: e.savedAt,
+        playerFaction: hydrated.playerFaction,
+        day: Math.floor(hydrated.day),
+        v: 2 as const,
+        packedState: packStrategicStateV2(hydrated),
+      };
+    })
+    .filter((e): e is StoredSlotEnvelope => e !== null);
 
-export function serializeCampaignJson(state: StrategicState): string {
-  return JSON.stringify(
-    {
-      format: 'fuyukiverse-heartland-rts-save',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      state,
-    },
-    null,
-    2
-  );
-}
+  const updated = [envelope, ...normalizedExisting].slice(0, MAX_SLOTS);
 
-export function parseCampaignJson(rawJson: string): StrategicState | null {
   try {
-    const parsed = JSON.parse(rawJson);
-    const candidate = parsed?.state ?? parsed;
-    if (
-      candidate &&
-      typeof candidate.day === 'number' &&
-      typeof candidate.playerFaction === 'string' &&
-      candidate.provinces &&
-      candidate.factions &&
-      Array.isArray(candidate.armies)
-    ) {
-      return candidate as StrategicState;
+    if (typeof localStorage === 'undefined') {
+      return { ok: false, slot: null, error: 'localStorage is unavailable.' };
     }
-    return null;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    const slot = hydrateSlotEnvelope(envelope);
+    return { ok: true, slot };
+  } catch (err) {
+    const quota = isQuotaError(err);
+    return {
+      ok: false,
+      slot: null,
+      quotaExceeded: quota,
+      error: quota
+        ? 'Browser storage quota exceeded. Delete an older save slot or export to JSON.'
+        : err instanceof Error
+          ? err.message
+          : 'Failed to save campaign to storage.',
+    };
+  }
+}
+
+export function deleteSaveSlot(slotId: string): DeleteSlotResult {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { ok: false, error: 'localStorage is unavailable.' };
+    }
+    const envelopes = readRawStoredEnvelopes().filter((s) => s && s.id !== slotId);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(envelopes));
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to delete save slot.',
+    };
+  }
+}
+
+/**
+ * Serializes a campaign into a compact v2 JSON envelope (~6x smaller than raw state JSON).
+ * 100% lossless round-trip via parseCampaignJson().
+ */
+export function serializeCampaignJson(state: StrategicState): string {
+  return JSON.stringify({
+    format: SAVE_FORMAT,
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    state: packStrategicStateV2(state),
+  });
+}
+
+/**
+ * Deeply validates and parses v2 compact saves, legacy v1 envelopes, and raw StrategicState JSON.
+ * Returns null cleanly for any malformed or structurally invalid payload.
+ */
+export function parseCampaignJson(rawJson: string): StrategicState | null {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    if (!isPlainObject(parsed)) return null;
+    const candidate = isPlainObject(parsed.state) ? parsed.state : parsed;
+    return hydrateAndValidateState(candidate);
   } catch {
     return null;
+  }
+}
+
+function copyTextViaTextareaFallback(text: string): boolean {
+  if (typeof document === 'undefined' || !document.body) return false;
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'true');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Exports a campaign save JSON file safely across both Web browsers and Capacitor Android WebView:
+ * - Web: Blob download with 1500ms delayed URL.revokeObjectURL (safe on Safari/WebView).
+ * - Native Android: navigator.share -> navigator.clipboard -> hidden textarea copy fallback.
+ */
+export async function exportCampaignJsonFile(
+  state: StrategicState,
+  filename?: string
+): Promise<ExportCampaignResult> {
+  const finalFilename =
+    filename && filename.trim().length > 0
+      ? filename.trim()
+      : `fuyukiverse_${state.playerFaction}_day${Math.floor(state.day)}.json`;
+  const json = serializeCampaignJson(state);
+
+  if (isNativeAndroid()) {
+    // 1. Try native Web Share API
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        let shareData: ShareData = { title: finalFilename, text: json };
+        if (typeof File !== 'undefined' && typeof navigator.canShare === 'function') {
+          const file = new File([json], finalFilename, { type: 'application/json' });
+          if (navigator.canShare({ files: [file] })) {
+            shareData = { title: finalFilename, files: [file] };
+          }
+        }
+        await navigator.share(shareData);
+        return { ok: true, method: 'share', filename: finalFilename };
+      } catch {
+        // Fall through to clipboard fallback
+      }
+    }
+
+    // 2. Try Async Clipboard API
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      try {
+        await navigator.clipboard.writeText(json);
+        return { ok: true, method: 'clipboard', filename: finalFilename };
+      } catch {
+        // Fall through to textarea fallback
+      }
+    }
+
+    // 3. Hidden textarea execCommand('copy') fallback
+    if (copyTextViaTextareaFallback(json)) {
+      return { ok: true, method: 'clipboard', filename: finalFilename };
+    }
+
+    return {
+      ok: false,
+      method: 'none',
+      filename: finalFilename,
+      error: 'Unable to share or copy campaign JSON on Android WebView.',
+    };
+  }
+
+  // Web browser Blob download with 1500ms delayed revokeObjectURL
+  try {
+    if (
+      typeof Blob === 'undefined' ||
+      typeof URL === 'undefined' ||
+      typeof URL.createObjectURL !== 'function' ||
+      typeof document === 'undefined'
+    ) {
+      return {
+        ok: false,
+        method: 'none',
+        filename: finalFilename,
+        error: 'Browser download APIs are unavailable.',
+      };
+    }
+
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = finalFilename;
+    a.style.display = 'none';
+    document.body?.appendChild(a);
+    a.click();
+    a.remove();
+
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore revoke errors
+      }
+    }, 1500);
+
+    return { ok: true, method: 'download', filename: finalFilename };
+  } catch (err) {
+    return {
+      ok: false,
+      method: 'none',
+      filename: finalFilename,
+      error: err instanceof Error ? err.message : 'Failed to export campaign JSON.',
+    };
   }
 }

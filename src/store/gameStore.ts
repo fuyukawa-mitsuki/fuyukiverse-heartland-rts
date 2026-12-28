@@ -1,16 +1,95 @@
 import { create } from 'zustand';
-import { FactionId } from '../data/factions';
-import { Language } from '../data/i18n';
-import { BiomeType, WORLD_PROVINCES } from '../data/worldMap';
-import { StrategicState } from '../engine/strategic/types';
-import { createInitialStrategicState } from '../engine/strategic/strategicEngine';
+import { FACTIONS, FactionId } from '../data/factions';
+import type { Language } from '../data/i18n';
+import { SPECIAL_CHARACTERS } from '../data/characters';
+import { TECH_TREE } from '../data/techTree';
+import { BiomeType, PROVINCE_BY_ID, WORLD_PROVINCES } from '../data/worldMap';
+import type { ArmyGroup, StrategicState } from '../engine/strategic/types';
+import {
+  applyBattleOutcomeToStrategic,
+  createInitialStrategicState,
+} from '../engine/strategic/strategicEngine';
 import { getFactionCombatModifiers } from '../engine/strategic/autoResolve';
-import { TacticalBattleConfig } from '../engine/tactical/tacticalTypes';
-import { StrategicMapMode } from '../renderers/StrategicMapRenderer';
+import type {
+  TacticalBattleConfig as BaseTacticalBattleConfig,
+  UnitKind,
+} from '../engine/tactical/tacticalTypes';
+import type { StrategicMapMode } from '../renderers/StrategicMapRenderer';
 import { audioService, AudioVolumes } from '../services/audioService';
 
-export type ScreenMode = 'title' | 'nation_select' | 'skirmish_setup' | 'strategic' | 'tactical';
+export type Screen =
+  | 'home'
+  | 'title'
+  | 'nation_select'
+  | 'skirmish_setup'
+  | 'strategic'
+  | 'tactical';
+export type ScreenMode = Screen;
 export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type AiDifficulty = 'recruit' | 'commander' | 'marshal';
+export type TacticalMapPreset =
+  | 'standard'
+  | 'river_crossing'
+  | 'urban_fortress'
+  | 'open_steppe'
+  | 'mountain_pass';
+
+export type TacticalUnlockUnitKind =
+  | UnitKind
+  | 'at_gun'
+  | 'light_tank';
+
+export interface TacticalBattleConfig extends BaseTacticalBattleConfig {
+  aiDifficulty?: AiDifficulty;
+  mapPreset?: TacticalMapPreset;
+  unlockedUnits?: TacticalUnlockUnitKind[];
+  playerVisionBonus?: number;
+  enemyVisionBonus?: number;
+  playerAtomicUnlocked?: boolean;
+  enemyAtomicUnlocked?: boolean;
+  playerStartVetBonus?: number;
+  enemyStartVetBonus?: number;
+  startingReqBonus?: number;
+  startingTickets?: number;
+  mapSeed?: number;
+}
+
+export interface SkirmishOptions {
+  aiDifficulty?: AiDifficulty;
+  mapPreset?: TacticalMapPreset;
+  startingReqBonus?: number;
+  startingTickets?: number;
+  mapSeed?: number;
+}
+
+export interface QuickFlashpointPreset {
+  id?: string;
+  titleEn?: string;
+  titleTh?: string;
+  playerFaction: FactionId;
+  enemyFaction: FactionId;
+  biome: BiomeType;
+  mapPreset?: TacticalMapPreset;
+  aiDifficulty?: AiDifficulty;
+  fortLevel?: number;
+  startingReqBonus?: number;
+  startingTickets?: number;
+  mapSeed?: number;
+  playerStartingForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  enemyStartingForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+}
+
+export interface TacticalResultPayload {
+  playerWon?: boolean;
+  winner?: 'player' | 'enemy';
+  forcedRetreat?: boolean;
+  survivingPlayerForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  survivingEnemyForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  playerRemaining?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  enemyRemaining?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  survivingPlayerVetAvg?: number;
+  survivingEnemyVetAvg?: number;
+}
 
 export interface DispatchTransition {
   titleEn: string;
@@ -26,6 +105,8 @@ interface PersistedSettings {
   quality: GraphicsQuality;
   volumes: AudioVolumes;
   muted: boolean;
+  lang: Language;
+  aiDifficulty: AiDifficulty;
 }
 
 function detectDefaultQuality(): GraphicsQuality {
@@ -39,6 +120,8 @@ function loadSettings(): PersistedSettings {
     quality: detectDefaultQuality(),
     volumes: { master: 0.75, music: 0.38, sfx: 0.85 },
     muted: false,
+    lang: 'en',
+    aiDifficulty: 'commander',
   };
   if (typeof window === 'undefined') return fallback;
   try {
@@ -55,9 +138,17 @@ function loadSettings(): PersistedSettings {
       sfx: typeof parsed.volumes?.sfx === 'number' ? parsed.volumes.sfx : fallback.volumes.sfx,
     };
     const muted = Boolean(parsed.muted);
+    const lang: Language = parsed.lang === 'th' || parsed.lang === 'en' ? parsed.lang : fallback.lang;
+    const aiDifficulty: AiDifficulty =
+      parsed.aiDifficulty === 'recruit' ||
+      parsed.aiDifficulty === 'commander' ||
+      parsed.aiDifficulty === 'marshal'
+        ? parsed.aiDifficulty
+        : fallback.aiDifficulty;
+
     audioService.setVolumes(volumes);
     audioService.setMuted(muted);
-    return { quality, volumes, muted };
+    return { quality, volumes, muted, lang, aiDifficulty };
   } catch {
     return fallback;
   }
@@ -68,19 +159,68 @@ function saveSettings(s: PersistedSettings): void {
   try {
     window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
   } catch {
-    // Ignore quota errors in private mode
+    // Ignore quota / security errors in private browsing
   }
+}
+
+const ALL_TACTICAL_UNITS: TacticalUnlockUnitKind[] = [
+  'infantry',
+  'anti_tank',
+  'mechanized',
+  'medium_tank',
+  'artillery',
+  'air_recon',
+];
+
+function computeFactionTacticalTechBonuses(state: StrategicState, factionId: FactionId) {
+  const runtime = state.factions[factionId];
+  const unlockedTechs = runtime?.unlockedTechs ?? [];
+  const unlockedSet = new Set<TacticalUnlockUnitKind>(['infantry', 'anti_tank', 'mechanized']);
+  let visionBonus = 0;
+  let atomicUnlocked = false;
+
+  for (const tid of unlockedTechs) {
+    const node = TECH_TREE.find((t) => t.id === tid);
+    if (!node) continue;
+    if (node.effects.unlockUnit) unlockedSet.add(node.effects.unlockUnit);
+    if (node.effects.visionBonus) visionBonus += node.effects.visionBonus;
+    if (node.effects.unlockAtomicStrike) atomicUnlocked = true;
+  }
+
+  for (const cid of runtime?.activeCharacterIds ?? []) {
+    const ch = SPECIAL_CHARACTERS.find((c) => c.id === cid);
+    if (ch?.modifiers.visionBonus) {
+      visionBonus += ch.modifiers.visionBonus;
+    }
+  }
+
+  return {
+    unlockedUnits: [...unlockedSet],
+    visionBonus,
+    atomicUnlocked,
+  };
+}
+
+function deriveArmyVetBonus(army: ArmyGroup | null | undefined): number {
+  if (!army) return 0;
+  const extended = army as ArmyGroup & { veterancy?: number };
+  if (typeof extended.veterancy === 'number' && Number.isFinite(extended.veterancy)) {
+    return Math.max(0, Math.min(3, Math.floor(extended.veterancy)));
+  }
+  return 0;
 }
 
 const initialSettings = loadSettings();
 
-interface GameStore {
-  screen: ScreenMode;
+export interface GameStore {
+  screen: Screen;
   lang: Language;
   muted: boolean;
   quality: GraphicsQuality;
+  aiDifficulty: AiDifficulty;
   volumes: AudioVolumes;
   settingsOpen: boolean;
+  fieldManualOpen: boolean;
   dispatchTransition: DispatchTransition | null;
 
   strategic: StrategicState | null;
@@ -95,11 +235,13 @@ interface GameStore {
   toggleLang: () => void;
   setMuted: (muted: boolean) => void;
   setQuality: (quality: GraphicsQuality) => void;
+  setAiDifficulty: (difficulty: AiDifficulty) => void;
   setAudioVolumes: (volumes: Partial<AudioVolumes>) => void;
   setSettingsOpen: (open: boolean) => void;
+  setFieldManualOpen: (open: boolean) => void;
   clearDispatchTransition: () => void;
 
-  goToScreen: (screen: ScreenMode) => void;
+  goToScreen: (screen: Screen) => void;
   startGrandCampaign: (factionId: FactionId) => void;
   loadCampaignState: (state: StrategicState) => void;
   setSelectedProvince: (pid: string | null) => void;
@@ -108,171 +250,326 @@ interface GameStore {
   bumpRev: () => void;
 
   enterPendingIsometricBattle: () => void;
-  startSkirmishBattle: (playerFaction: FactionId, enemyFaction: FactionId, biome: BiomeType) => void;
+  startSkirmishBattle: (
+    playerFaction: FactionId,
+    enemyFaction: FactionId,
+    biome: BiomeType,
+    options?: SkirmishOptions
+  ) => void;
+  startQuickFlashpoint: (preset: QuickFlashpointPreset) => void;
+  applyTacticalResult: (result: TacticalResultPayload) => void;
   exitTacticalToStrategic: () => void;
 }
 
-export const useGameStore = create<GameStore>((set, get) => ({
-  screen: 'title',
-  lang: 'en',
-  muted: initialSettings.muted,
-  quality: initialSettings.quality,
-  volumes: initialSettings.volumes,
-  settingsOpen: false,
-  dispatchTransition: null,
-
-  strategic: null,
-  selectedProvinceId: null,
-  selectedArmyId: null,
-  mapMode: 'political',
-  activeTacticalConfig: null,
-  rev: 0,
-
-  setLang: (lang) => set({ lang }),
-  toggleLang: () => set((s) => ({ lang: s.lang === 'en' ? 'th' : 'en' })),
-  setMuted: (muted) => {
-    audioService.setMuted(muted);
-    const { quality, volumes } = get();
-    saveSettings({ quality, volumes, muted });
-    set({ muted });
-  },
-  setQuality: (quality) => {
-    const { volumes, muted } = get();
-    saveSettings({ quality, volumes, muted });
-    set({ quality });
-  },
-  setAudioVolumes: (partial) => {
-    const nextVolumes: AudioVolumes = {
-      ...get().volumes,
-      ...partial,
-    };
-    audioService.setVolumes(nextVolumes);
-    const { quality, muted } = get();
-    saveSettings({ quality, volumes: nextVolumes, muted });
-    set({ volumes: nextVolumes });
-  },
-  setSettingsOpen: (open) => set({ settingsOpen: open }),
-  clearDispatchTransition: () => set({ dispatchTransition: null }),
-
-  goToScreen: (screen) => set({ screen }),
-
-  startGrandCampaign: (factionId) => {
-    const state = createInitialStrategicState(factionId);
-    const cap = WORLD_PROVINCES.find((p) => p.owner === factionId && p.isCapital)?.id ?? null;
-    set({
-      strategic: state,
-      selectedProvinceId: cap,
-      selectedArmyId: null,
-      screen: 'strategic',
-      rev: get().rev + 1,
+export const useGameStore = create<GameStore>((set, get) => {
+  const persistCurrentSettings = (overrides?: Partial<PersistedSettings>) => {
+    const cur = get();
+    saveSettings({
+      quality: overrides?.quality ?? cur.quality,
+      volumes: overrides?.volumes ?? cur.volumes,
+      muted: overrides?.muted ?? cur.muted,
+      lang: overrides?.lang ?? cur.lang,
+      aiDifficulty: overrides?.aiDifficulty ?? cur.aiDifficulty,
     });
-  },
+  };
 
-  loadCampaignState: (state) => {
-    set({
-      strategic: state,
-      selectedProvinceId: null,
-      selectedArmyId: null,
-      screen: 'strategic',
-      rev: get().rev + 1,
-    });
-  },
+  return {
+    screen: 'title',
+    lang: initialSettings.lang,
+    muted: initialSettings.muted,
+    quality: initialSettings.quality,
+    aiDifficulty: initialSettings.aiDifficulty,
+    volumes: initialSettings.volumes,
+    settingsOpen: false,
+    fieldManualOpen: false,
+    dispatchTransition: null,
 
-  setSelectedProvince: (pid) => set({ selectedProvinceId: pid }),
-  setSelectedArmy: (aid) => set({ selectedArmyId: aid }),
-  setMapMode: (mode) => set({ mapMode: mode }),
-  bumpRev: () => set((s) => ({ rev: s.rev + 1 })),
+    strategic: null,
+    selectedProvinceId: null,
+    selectedArmyId: null,
+    mapMode: 'political',
+    activeTacticalConfig: null,
+    rev: 0,
 
-  enterPendingIsometricBattle: () => {
-    const st = get().strategic;
-    if (!st || !st.pendingBattle) return;
-    const pb = st.pendingBattle;
-    const provTpl = WORLD_PROVINCES.find((p) => p.id === pb.provinceId);
-    const atkArmy = st.armies.find((a) => a.id === pb.attackerArmyId);
-    const defArmy = pb.defenderArmyId ? st.armies.find((a) => a.id === pb.defenderArmyId) : null;
+    setLang: (lang) => {
+      persistCurrentSettings({ lang });
+      set({ lang });
+    },
+    toggleLang: () => {
+      const next: Language = get().lang === 'en' ? 'th' : 'en';
+      persistCurrentSettings({ lang: next });
+      set({ lang: next });
+    },
+    setMuted: (muted) => {
+      audioService.setMuted(muted);
+      persistCurrentSettings({ muted });
+      set({ muted });
+    },
+    setQuality: (quality) => {
+      persistCurrentSettings({ quality });
+      set({ quality });
+    },
+    setAiDifficulty: (aiDifficulty) => {
+      persistCurrentSettings({ aiDifficulty });
+      set({ aiDifficulty });
+    },
+    setAudioVolumes: (partial) => {
+      const nextVolumes: AudioVolumes = {
+        ...get().volumes,
+        ...partial,
+      };
+      audioService.setVolumes(nextVolumes);
+      persistCurrentSettings({ volumes: nextVolumes });
+      set({ volumes: nextVolumes });
+    },
+    setSettingsOpen: (open) => set({ settingsOpen: open }),
+    setFieldManualOpen: (open) => set({ fieldManualOpen: open }),
+    clearDispatchTransition: () => set({ dispatchTransition: null }),
 
-    const playerIsAttacker = pb.attackerFaction === st.playerFaction;
-    const enemyFaction = playerIsAttacker ? pb.defenderFaction : pb.attackerFaction;
+    goToScreen: (screen) => set({ screen }),
 
-    const pMods = getFactionCombatModifiers(st, st.playerFaction);
-    const eMods = getFactionCombatModifiers(st, enemyFaction);
+    startGrandCampaign: (factionId) => {
+      const state = createInitialStrategicState(factionId);
+      const cap =
+        FACTIONS[factionId]?.capitalId ??
+        WORLD_PROVINCES.find((p) => p.owner === factionId && p.isCapital)?.id ??
+        null;
+      set({
+        strategic: state,
+        selectedProvinceId: cap,
+        selectedArmyId: null,
+        screen: 'strategic',
+        rev: get().rev + 1,
+      });
+    },
 
-    const atkForce = atkArmy
-      ? { infantry: atkArmy.infantry, armor: atkArmy.armor, artillery: atkArmy.artillery, airSupport: atkArmy.airSupport }
-      : { infantry: 3, armor: 1, artillery: 1, airSupport: 0 };
-    const defForce = defArmy
-      ? { infantry: defArmy.infantry, armor: defArmy.armor, artillery: defArmy.artillery, airSupport: defArmy.airSupport }
-      : { infantry: 3, armor: 0, artillery: 1, airSupport: 0 };
+    loadCampaignState: (state) => {
+      set({
+        strategic: state,
+        selectedProvinceId: null,
+        selectedArmyId: null,
+        screen: 'strategic',
+        rev: get().rev + 1,
+      });
+    },
 
-    const cfg: TacticalBattleConfig = {
-      mode: 'campaign',
-      provinceId: pb.provinceId,
-      provinceNameEn: provTpl?.name.en ?? pb.provinceId,
-      provinceNameTh: provTpl?.name.th ?? pb.provinceId,
-      biome: pb.biome,
-      playerFaction: st.playerFaction,
-      enemyFaction,
-      playerIsAttacker,
-      playerStartingForce: playerIsAttacker ? atkForce : defForce,
-      enemyStartingForce: playerIsAttacker ? defForce : atkForce,
-      fortLevel: pb.fortLevel,
-      playerAttackMult: pMods.attackMult,
-      playerDefenseMult: pMods.defenseMult,
-      enemyAttackMult: eMods.attackMult,
-      enemyDefenseMult: eMods.defenseMult,
-      seed: Math.floor(st.day * 97 + pb.provinceId.length * 31) || 1935,
-    };
+    setSelectedProvince: (pid) => set({ selectedProvinceId: pid }),
+    setSelectedArmy: (aid) => set({ selectedArmyId: aid }),
+    setMapMode: (mode) => set({ mapMode: mode }),
+    bumpRev: () => set((s) => ({ rev: s.rev + 1 })),
 
-    set({
-      activeTacticalConfig: cfg,
-      screen: 'tactical',
-      dispatchTransition: {
-        titleEn: cfg.provinceNameEn.toUpperCase(),
-        titleTh: cfg.provinceNameTh,
-        subtitleEn: `${st.playerFaction} VS ${enemyFaction} // ${pb.biome.toUpperCase()} SECTOR`,
-        subtitleTh: `${st.playerFaction} ปะทะ ${enemyFaction} // สมรภูมิ ${pb.biome.toUpperCase()}`,
-        code: 'DEPLOYING TO SECTOR // 1935',
-      },
-    });
-  },
+    enterPendingIsometricBattle: () => {
+      const st = get().strategic;
+      if (!st || !st.pendingBattle) return;
+      const pb = st.pendingBattle;
+      const provTpl = PROVINCE_BY_ID.get(pb.provinceId) ?? null;
+      const atkArmy = st.armies.find((a) => a.id === pb.attackerArmyId);
+      const defArmy = pb.defenderArmyId ? st.armies.find((a) => a.id === pb.defenderArmyId) : null;
 
-  startSkirmishBattle: (playerFaction, enemyFaction, biome) => {
-    const cfg: TacticalBattleConfig = {
-      mode: 'skirmish',
-      provinceId: 'skirmish_sector',
-      provinceNameEn: 'Heartland Skirmish Sector',
-      provinceNameTh: 'สมรภูมิฮาร์ทแลนด์ (Skirmish)',
-      biome,
-      playerFaction,
-      enemyFaction,
-      playerIsAttacker: true,
-      playerStartingForce: { infantry: 4, armor: 2, artillery: 1, airSupport: 1 },
-      enemyStartingForce: { infantry: 4, armor: 2, artillery: 1, airSupport: 1 },
-      fortLevel: 1,
-      playerAttackMult: 1.0,
-      playerDefenseMult: 1.0,
-      enemyAttackMult: 1.0,
-      enemyDefenseMult: 1.0,
-      seed: Date.now() % 100000,
-    };
-    set({
-      activeTacticalConfig: cfg,
-      screen: 'tactical',
-      dispatchTransition: {
-        titleEn: 'HEARTLAND SKIRMISH SECTOR',
-        titleTh: 'สมรภูมิฮาร์ทแลนด์ (SKIRMISH)',
-        subtitleEn: `${playerFaction} VS ${enemyFaction} // ${biome.toUpperCase()} OPERATION`,
-        subtitleTh: `${playerFaction} ปะทะ ${enemyFaction} // ยุทธการ ${biome.toUpperCase()}`,
-        code: 'TACTICAL DISPATCH // 1935',
-      },
-    });
-  },
+      const playerIsAttacker = pb.attackerFaction === st.playerFaction;
+      const enemyFaction = playerIsAttacker ? pb.defenderFaction : pb.attackerFaction;
 
-  exitTacticalToStrategic: () => {
-    set((s) => ({
-      activeTacticalConfig: null,
-      screen: s.strategic ? 'strategic' : 'title',
-      rev: s.rev + 1,
-    }));
-  },
-}));
+      const pMods = getFactionCombatModifiers(st, st.playerFaction);
+      const eMods = getFactionCombatModifiers(st, enemyFaction);
+      const pTech = computeFactionTacticalTechBonuses(st, st.playerFaction);
+      const eTech = computeFactionTacticalTechBonuses(st, enemyFaction);
+
+      const atkForce = atkArmy
+        ? { infantry: atkArmy.infantry, armor: atkArmy.armor, artillery: atkArmy.artillery, airSupport: atkArmy.airSupport }
+        : { infantry: 3, armor: 1, artillery: 1, airSupport: 0 };
+      const defForce = defArmy
+        ? { infantry: defArmy.infantry, armor: defArmy.armor, artillery: defArmy.artillery, airSupport: defArmy.airSupport }
+        : { infantry: 3, armor: 0, artillery: 1, airSupport: 0 };
+
+      const seed = Math.floor(st.day * 97 + pb.provinceId.length * 31) || 1935;
+      const cfg: TacticalBattleConfig = {
+        mode: 'campaign',
+        provinceId: pb.provinceId,
+        provinceNameEn: provTpl?.name.en ?? pb.provinceId,
+        provinceNameTh: provTpl?.name.th ?? pb.provinceId,
+        biome: pb.biome,
+        playerFaction: st.playerFaction,
+        enemyFaction,
+        playerIsAttacker,
+        playerStartingForce: playerIsAttacker ? atkForce : defForce,
+        enemyStartingForce: playerIsAttacker ? defForce : atkForce,
+        fortLevel: pb.fortLevel,
+        playerAttackMult: pMods.attackMult,
+        playerDefenseMult: pMods.defenseMult,
+        enemyAttackMult: eMods.attackMult,
+        enemyDefenseMult: eMods.defenseMult,
+        seed,
+        mapSeed: seed,
+        aiDifficulty: get().aiDifficulty,
+        mapPreset: pb.biome === 'urban' ? 'urban_fortress' : pb.biome === 'mountain' ? 'mountain_pass' : 'standard',
+        unlockedUnits: pTech.unlockedUnits,
+        playerVisionBonus: pTech.visionBonus,
+        enemyVisionBonus: eTech.visionBonus,
+        playerAtomicUnlocked: pTech.atomicUnlocked,
+        enemyAtomicUnlocked: eTech.atomicUnlocked,
+        playerStartVetBonus: deriveArmyVetBonus(playerIsAttacker ? atkArmy : defArmy),
+        enemyStartVetBonus: deriveArmyVetBonus(playerIsAttacker ? defArmy : atkArmy),
+      };
+
+      set({
+        activeTacticalConfig: cfg,
+        screen: 'tactical',
+        dispatchTransition: {
+          titleEn: cfg.provinceNameEn.toUpperCase(),
+          titleTh: cfg.provinceNameTh,
+          subtitleEn: `${st.playerFaction} VS ${enemyFaction} // ${pb.biome.toUpperCase()} SECTOR`,
+          subtitleTh: `${st.playerFaction} ปะทะ ${enemyFaction} // สมรภูมิ ${pb.biome.toUpperCase()}`,
+          code: 'DEPLOYING TO SECTOR // 1935',
+        },
+      });
+    },
+
+    startSkirmishBattle: (playerFaction, enemyFaction, biome, options) => {
+      const difficulty = options?.aiDifficulty ?? get().aiDifficulty;
+      const mapPreset = options?.mapPreset ?? 'standard';
+      const seed = options?.mapSeed ?? (Date.now() % 100000);
+      const cfg: TacticalBattleConfig = {
+        mode: 'skirmish',
+        provinceId: 'skirmish_sector',
+        provinceNameEn: 'Heartland Skirmish Sector',
+        provinceNameTh: 'สมรภูมิฮาร์ทแลนด์ (Skirmish)',
+        biome,
+        playerFaction,
+        enemyFaction,
+        playerIsAttacker: true,
+        playerStartingForce: { infantry: 4, armor: 2, artillery: 1, airSupport: 1 },
+        enemyStartingForce: { infantry: 4, armor: 2, artillery: 1, airSupport: 1 },
+        fortLevel: 1,
+        playerAttackMult: 1.0,
+        playerDefenseMult: 1.0,
+        enemyAttackMult: 1.0,
+        enemyDefenseMult: 1.0,
+        seed,
+        mapSeed: seed,
+        aiDifficulty: difficulty,
+        mapPreset,
+        unlockedUnits: [...ALL_TACTICAL_UNITS],
+        startingReqBonus: options?.startingReqBonus ?? 0,
+        startingTickets: options?.startingTickets,
+      };
+      set({
+        activeTacticalConfig: cfg,
+        screen: 'tactical',
+        dispatchTransition: {
+          titleEn: 'HEARTLAND SKIRMISH SECTOR',
+          titleTh: 'สมรภูมิฮาร์ทแลนด์ (SKIRMISH)',
+          subtitleEn: `${playerFaction} VS ${enemyFaction} // ${biome.toUpperCase()} OPERATION`,
+          subtitleTh: `${playerFaction} ปะทะ ${enemyFaction} // ยุทธการ ${biome.toUpperCase()}`,
+          code: 'TACTICAL DISPATCH // 1935',
+        },
+      });
+    },
+
+    startQuickFlashpoint: (preset) => {
+      const difficulty = preset.aiDifficulty ?? get().aiDifficulty;
+      const mapPreset = preset.mapPreset ?? 'standard';
+      const seed = preset.mapSeed ?? (Date.now() % 100000);
+      const titleEn = preset.titleEn ?? `${preset.playerFaction} vs ${preset.enemyFaction} Flashpoint`;
+      const titleTh = preset.titleTh ?? `ยุทธการสายฟ้าแลบ ${preset.playerFaction} ปะทะ ${preset.enemyFaction}`;
+
+      const cfg: TacticalBattleConfig = {
+        mode: 'skirmish',
+        provinceId: preset.id ?? 'flashpoint_sector',
+        provinceNameEn: titleEn,
+        provinceNameTh: titleTh,
+        biome: preset.biome,
+        playerFaction: preset.playerFaction,
+        enemyFaction: preset.enemyFaction,
+        playerIsAttacker: true,
+        playerStartingForce: preset.playerStartingForce ?? { infantry: 4, armor: 2, artillery: 1, airSupport: 1 },
+        enemyStartingForce: preset.enemyStartingForce ?? { infantry: 4, armor: 2, artillery: 1, airSupport: 1 },
+        fortLevel: preset.fortLevel ?? 1,
+        playerAttackMult: 1.0,
+        playerDefenseMult: 1.0,
+        enemyAttackMult: 1.0,
+        enemyDefenseMult: 1.0,
+        seed,
+        mapSeed: seed,
+        aiDifficulty: difficulty,
+        mapPreset,
+        unlockedUnits: [...ALL_TACTICAL_UNITS],
+        startingReqBonus: preset.startingReqBonus ?? 120,
+        startingTickets: preset.startingTickets ?? 250,
+      };
+
+      set({
+        activeTacticalConfig: cfg,
+        screen: 'tactical',
+        dispatchTransition: {
+          titleEn: titleEn.toUpperCase(),
+          titleTh,
+          subtitleEn: `${preset.playerFaction} VS ${preset.enemyFaction} // ${preset.biome.toUpperCase()} FLASHPOINT`,
+          subtitleTh: `${preset.playerFaction} ปะทะ ${preset.enemyFaction} // แนวรบ ${preset.biome.toUpperCase()}`,
+          code: '1935 FLASHPOINT DEPLOYMENT',
+        },
+      });
+    },
+
+    applyTacticalResult: (result) => {
+      const { strategic, activeTacticalConfig } = get();
+      if (strategic && strategic.pendingBattle && activeTacticalConfig?.mode === 'campaign') {
+        const pb = strategic.pendingBattle;
+        const rawWon =
+          typeof result.playerWon === 'boolean' ? result.playerWon : result.winner === 'player';
+        const playerWon = !result.forcedRetreat && rawWon;
+        const winner: 'attacker' | 'defender' =
+          (playerWon && activeTacticalConfig.playerIsAttacker) ||
+          (!playerWon && !activeTacticalConfig.playerIsAttacker)
+            ? 'attacker'
+            : 'defender';
+
+        const zeroForce = { infantry: 0, armor: 0, artillery: 0, airSupport: 0 };
+        const pForce = result.survivingPlayerForce ?? result.playerRemaining ?? zeroForce;
+        const eForce = result.survivingEnemyForce ?? result.enemyRemaining ?? zeroForce;
+
+        const atkRemaining = activeTacticalConfig.playerIsAttacker ? pForce : eForce;
+        const defRemaining = activeTacticalConfig.playerIsAttacker ? eForce : pForce;
+
+        applyBattleOutcomeToStrategic(
+          strategic,
+          pb.provinceId,
+          pb.attackerArmyId,
+          pb.defenderArmyId,
+          winner,
+          atkRemaining,
+          defRemaining
+        );
+
+        // Cross-layer Veterancy carryover: surviving veteran squads reinforce parent strategic army
+        const applyVetCarryover = (armyId: string | null, vetAvg?: number) => {
+          if (!armyId || typeof vetAvg !== 'number' || !Number.isFinite(vetAvg) || vetAvg <= 0) return;
+          const army = strategic.armies.find((a) => a.id === armyId) as
+            | (ArmyGroup & { veterancy?: number })
+            | undefined;
+          if (!army) return;
+          army.morale = Math.min(100, Math.round(army.morale + vetAvg * 6));
+          army.veterancy = Math.min(3, Math.max(army.veterancy ?? 0, Math.round(vetAvg * 10) / 10));
+        };
+
+        const playerArmyId = activeTacticalConfig.playerIsAttacker ? pb.attackerArmyId : pb.defenderArmyId;
+        const enemyArmyId = activeTacticalConfig.playerIsAttacker ? pb.defenderArmyId : pb.attackerArmyId;
+        applyVetCarryover(playerArmyId, result.survivingPlayerVetAvg);
+        applyVetCarryover(enemyArmyId, result.survivingEnemyVetAvg);
+      }
+
+      set((s) => ({
+        activeTacticalConfig: null,
+        screen: s.strategic ? 'strategic' : 'title',
+        rev: s.rev + 1,
+      }));
+    },
+
+    exitTacticalToStrategic: () => {
+      set((s) => ({
+        activeTacticalConfig: null,
+        screen: s.strategic ? 'strategic' : 'title',
+        rev: s.rev + 1,
+      }));
+    },
+  };
+});

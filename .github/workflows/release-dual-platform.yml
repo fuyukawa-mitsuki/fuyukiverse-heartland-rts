@@ -24,10 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
@@ -105,7 +105,14 @@ jobs:
           - **Package ID**: \`com.fuyukiverse.heartland1935\` | **Version**: \`1.2.${{ github.run_number }}\` (versionCode \`${{ github.run_number }}\`)"
 
           if gh release view latest >/dev/null 2>&1; then
-            gh release delete-asset latest FuyukiVerse-1935-latest.apk -y || true
+            STALE_APKS=$(gh release view latest --json assets --jq '.assets[].name | select(endswith(".apk"))' || true)
+            if [ -n "$STALE_APKS" ]; then
+              while IFS= read -r asset_name; do
+                if [ -n "$asset_name" ]; then
+                  gh release delete-asset latest "$asset_name" -y || true
+                fi
+              done <<< "$STALE_APKS"
+            fi
             gh release edit latest \
               --target "${{ github.sha }}" \
               --title "$RELEASE_TITLE" \

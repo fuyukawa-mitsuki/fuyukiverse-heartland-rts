@@ -1,8 +1,19 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowUpRight, Volume2, VolumeX, Trash2, Upload, X, Settings, Smartphone } from 'lucide-react';
-import { UI_STRINGS, tText } from '../data/i18n';
+import {
+  ArrowUpRight,
+  Volume2,
+  VolumeX,
+  Trash2,
+  Upload,
+  X,
+  Settings,
+  Smartphone,
+  BookOpen,
+  Home,
+} from 'lucide-react';
+import { UI_STRINGS, tText, tr } from '../data/i18n';
 import { FACTIONS, BLOCS, BlocId } from '../data/factions';
-import { WORLD_PROVINCES } from '../data/worldMap';
+import { PROVINCE_COUNT, TOTAL_NATIONS } from '../data/worldStats';
 import { useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
 import { deleteSaveSlot, listSaveSlots, parseCampaignJson, SaveSlot } from '../services/saveService';
@@ -11,7 +22,16 @@ import { getAppVersion, isNativeAndroid, openExternalUrl } from '../services/pla
 import { checkForAndroidUpdate, LATEST_APK_DOWNLOAD_URL, UpdateCheckResult } from '../services/updateService';
 
 export const TitleScreen: React.FC = () => {
-  const { lang, toggleLang, muted, setMuted, setSettingsOpen, goToScreen, loadCampaignState } = useGameStore();
+  const {
+    lang,
+    toggleLang,
+    muted,
+    setMuted,
+    setSettingsOpen,
+    setFieldManualOpen,
+    goToScreen,
+    loadCampaignState,
+  } = useGameStore();
   const [showLoad, setShowLoad] = useState(false);
   const [saves, setSaves] = useState<SaveSlot[]>(() => listSaveSlots());
   const [importErr, setImportErr] = useState<string | null>(null);
@@ -54,24 +74,53 @@ export const TitleScreen: React.FC = () => {
   const blocList: BlocId[] = ['ATO', 'IFN', 'EURASIAN_UNION', 'TREATY_OF_ROME', 'AUF'];
 
   return (
-    <div className="h-[100dvh] w-full bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
+    <div className="h-[100dvh] w-full bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden safe-pad">
       {/* Top Swiss Editorial Index Bar */}
-      <header className="shrink-0 h-11 border-b-2 border-[#111111] grid grid-cols-12 items-stretch text-[11px] font-bold uppercase tracking-[0.14em]">
+      <header className="shrink-0 h-11 border-b-2 border-[#111111] grid grid-cols-12 items-stretch text-[11px] font-bold uppercase tracking-[0.14em] bg-[#FAFAF7]">
         <div className="col-span-6 sm:col-span-5 px-3 sm:px-5 flex items-center gap-2.5 border-r border-[#111111] truncate">
-          <span className="inline-block w-3 h-3 bg-[#D92B2B] shrink-0" />
+          <img
+            src="./brand/fv-symbol.svg"
+            alt="FuyukiVerse"
+            className="w-6 h-6 object-contain shrink-0"
+          />
           <span className="truncate">FUYUKIVERSE ARCHIVE // A003 SEASON 6</span>
         </div>
-        <div className="hidden sm:flex col-span-4 px-5 items-center justify-between border-r border-[#111111] font-mono-num text-[#525252] truncate">
-          <span className="truncate">CODENAME RRR • 1935</span>
+        <div className="hidden sm:flex col-span-3 px-4 items-center justify-between border-r border-[#111111] font-mono-num text-[#525252] truncate">
+          <span className="truncate">CODENAME RRR</span>
           <span className="text-[10px] font-black text-[#111111]">v{appVersion}</span>
         </div>
-        <div className="col-span-6 sm:col-span-3 flex items-stretch justify-end">
+        <div className="col-span-6 sm:col-span-4 flex items-stretch justify-end">
+          {!nativeAndroid && (
+            <button
+              onClick={() => {
+                audioService.playClick();
+                goToScreen('home');
+              }}
+              className="px-2.5 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer flex items-center gap-1"
+              title={tr('home.backHome', lang)}
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{tr('home.backHome', lang)}</span>
+            </button>
+          )}
+          <button
+            onClick={() => {
+              audioService.playClick();
+              setFieldManualOpen(true);
+            }}
+            className="px-2.5 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer flex items-center gap-1"
+            title={tr('home.fieldManual', lang)}
+            aria-label="Open Field Manual"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">{tr('home.fieldManual', lang)}</span>
+          </button>
           <button
             onClick={() => {
               audioService.playClick();
               toggleLang();
             }}
-            className="px-3 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer"
+            className="px-2.5 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer"
           >
             {lang === 'en' ? 'EN / ไทย' : 'ไทย / EN'}
           </button>
@@ -80,7 +129,7 @@ export const TitleScreen: React.FC = () => {
               audioService.playClick();
               setSettingsOpen(true);
             }}
-            className="px-3 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer"
+            className="px-2.5 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer"
             title="Settings"
             aria-label="Open Settings"
           >
@@ -88,7 +137,7 @@ export const TitleScreen: React.FC = () => {
           </button>
           <button
             onClick={handleMute}
-            className="px-3 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer"
+            className="px-2.5 border-l border-[#111111] hover:bg-[#111111] hover:text-[#F4F2EC] transition-colors cursor-pointer"
             title="Audio"
           >
             {muted ? <VolumeX className="w-4 h-4 text-[#D92B2B]" /> : <Volume2 className="w-4 h-4" />}
@@ -135,8 +184,8 @@ export const TitleScreen: React.FC = () => {
 
             <p className="mt-4 text-xs md:text-sm xl:text-base text-[#333333] max-w-xl leading-relaxed border-l-4 border-[#111111] pl-3.5">
               {lang === 'th'
-                ? `บัญชาการประเทศใดก็ได้จากทั้งหมด 54 ชาติบนแผนที่โลกเวกเตอร์ SVG กว่า ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และซูมเข้าสู่สมรภูมิไอโซเมตริกสร้างฐานแบบเรียลไทม์ ท่ามกลางวิกฤตการณ์ปี 1935`
-                : `Command any of all 54 canonical 1935 nations across a razor-sharp ${WORLD_PROVINCES.length.toLocaleString()}-province SVG world theater and zoom into real-time 2D isometric base-building tactical engagements.`}
+                ? `บัญชาการประเทศใดก็ได้จากทั้งหมด ${TOTAL_NATIONS} ชาติบนแผนที่โลกเวกเตอร์ SVG กว่า ${PROVINCE_COUNT.toLocaleString()} จังหวัด และซูมเข้าสู่สมรภูมิไอโซเมตริกสร้างฐานแบบเรียลไทม์ ท่ามกลางวิกฤตการณ์ปี 1935`
+                : `Command any of all ${TOTAL_NATIONS} canonical 1935 nations across a razor-sharp ${PROVINCE_COUNT.toLocaleString()}-province SVG world theater and zoom into real-time 2D isometric base-building tactical engagements.`}
             </p>
           </div>
 
@@ -152,7 +201,7 @@ export const TitleScreen: React.FC = () => {
                   <div key={bid} className="border border-[#111111] bg-[#F4F2EC] p-1.5">
                     <div className="w-full h-1.5 mb-1" style={{ backgroundColor: b.color }} />
                     <div className="font-mono-num text-[9px] font-bold truncate">
-                      {bid.replace('_', ' ')}
+                      {bid.replace(/_/g, ' ')}
                     </div>
                   </div>
                 );
@@ -181,8 +230,8 @@ export const TitleScreen: React.FC = () => {
                 </div>
                 <div className="text-[11px] opacity-90 mt-1">
                   {lang === 'th'
-                    ? `แผนที่ SVG ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด • 54 ชาติ • การทูต • เหตุการณ์ 1935`
-                    : `${WORLD_PROVINCES.length.toLocaleString()}-Province Vector SVG Map • 54 Nations • 1935 Crises`}
+                    ? `แผนที่ SVG ${PROVINCE_COUNT.toLocaleString()} จังหวัด • ${TOTAL_NATIONS} ชาติ • การทูต • เหตุการณ์ 1935`
+                    : `${PROVINCE_COUNT.toLocaleString()}-Province Vector SVG Map • ${TOTAL_NATIONS} Nations • 1935 Crises`}
                 </div>
               </div>
             </button>
@@ -212,14 +261,14 @@ export const TitleScreen: React.FC = () => {
               </div>
             </button>
 
-            <div className={`grid ${nativeAndroid ? 'grid-cols-1' : 'grid-cols-12'} divide-x-2 divide-[#111111] bg-[#E8E4DA]`}>
+            <div className="grid grid-cols-12 divide-x-2 divide-[#111111] bg-[#E8E4DA]">
               <button
                 onClick={() => {
                   audioService.playClick();
                   setSaves(listSaveSlots());
                   setShowLoad(true);
                 }}
-                className={`${nativeAndroid ? 'col-span-1' : 'col-span-7'} px-5 xl:px-7 py-4 xl:py-5 hover:bg-[#111111] hover:text-[#FAFAF7] text-[#111111] text-left flex items-center justify-between transition-colors cursor-pointer`}
+                className="col-span-7 px-5 xl:px-7 py-4 xl:py-5 hover:bg-[#111111] hover:text-[#FAFAF7] text-[#111111] text-left flex items-center justify-between transition-colors cursor-pointer"
               >
                 <div className="min-w-0">
                   <div className="font-mono-num text-[9px] font-bold tracking-[0.14em] uppercase opacity-70">
@@ -232,7 +281,26 @@ export const TitleScreen: React.FC = () => {
                 <ArrowUpRight className="w-4 h-4 shrink-0" />
               </button>
 
-              {!nativeAndroid && (
+              {nativeAndroid ? (
+                <button
+                  onClick={() => {
+                    audioService.playClick();
+                    setFieldManualOpen(true);
+                  }}
+                  className="col-span-5 px-4 py-4 xl:py-5 bg-[#1B3B6F] hover:bg-[#111111] text-[#FAFAF7] text-left flex items-center justify-between transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono-num text-[9px] font-bold tracking-[0.14em] uppercase opacity-80 flex items-center gap-1">
+                      <BookOpen className="w-3 h-3" />
+                      <span>OFFLINE GUIDE</span>
+                    </div>
+                    <div className="font-display text-sm xl:text-base font-black uppercase mt-0.5 truncate">
+                      {tr('home.fieldManual', lang)}
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-4 h-4 shrink-0" />
+                </button>
+              ) : (
                 <a
                   href={LATEST_APK_DOWNLOAD_URL}
                   target="_blank"
@@ -290,7 +358,7 @@ export const TitleScreen: React.FC = () => {
                         <div className="text-xs font-bold uppercase flex items-center gap-2">
                           <span
                             className="inline-block w-2.5 h-2.5 border border-[#111111]"
-                            style={{ backgroundColor: FACTIONS[s.playerFaction].color }}
+                            style={{ backgroundColor: FACTIONS[s.playerFaction]?.color ?? '#555' }}
                           />
                           <span>{s.name}</span>
                         </div>

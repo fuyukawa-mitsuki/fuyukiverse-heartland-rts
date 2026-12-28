@@ -12,6 +12,27 @@ export default defineConfig({
     __APP_VERSION__: JSON.stringify(appVersion),
     __APP_BUILD__: JSON.stringify(appBuild),
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/') || id.includes('node_modules/scheduler/')) {
+            return 'react-vendor';
+          }
+          if (id.includes('node_modules/pixi.js') || id.includes('node_modules/@pixi/')) {
+            return 'pixi-vendor';
+          }
+          if (id.includes('node_modules/@capacitor/')) {
+            return 'capacitor-vendor';
+          }
+          if (id.includes('generatedProvinces.json') || id.includes('bakedGeoPaths.json') || id.includes('src/data/worldMap.ts')) {
+            return 'world-data';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: '127.0.0.1',

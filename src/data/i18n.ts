@@ -1,3 +1,6 @@
+import { STRATEGIC_I18N } from './strategicI18n';
+import { TACTICAL_I18N } from './tacticalI18n';
+
 export type Language = 'en' | 'th';
 
 export interface BilingualText {
@@ -7,6 +10,62 @@ export interface BilingualText {
 
 export function tText(text: BilingualText, lang: Language): string {
   return lang === 'th' ? text.th : text.en;
+}
+
+export const HOMEPAGE_I18N: { en: Record<string, string>; th: Record<string, string> } = {
+  en: {
+    'home.badge': 'FUYUKIVERSE // A003 SEASON 6 • CODENAME RRR',
+    'home.playNow': 'PLAY NOW IN BROWSER',
+    'home.continueCampaign': 'CONTINUE CAMPAIGN',
+    'home.downloadApk': 'DOWNLOAD ANDROID APK',
+    'home.commandHub': 'COMMAND HUB',
+    'home.fieldManual': 'FIELD MANUAL',
+    'home.heroKicker': 'DUAL-LAYER 1935 GRAND RTS • WEB & OFFLINE ANDROID',
+    'home.heroDesc':
+      'Command any of 54 canonical 1935 nations across 1,787 razor-sharp Voronoi SVG provinces, manage supply lines and global diplomacy, then drop straight into Company of Heroes–inspired 2D isometric tactical battles.',
+    'home.secFeatures': '01 // DUAL-LAYER WARFARE',
+    'home.secBlocs': '02 // FIVE IDEOLOGICAL BLOCS OF 1935',
+    'home.secFlashpoints': '03 // INSTANT FLASHPOINT SKIRMISHES',
+    'home.secLore': '04 // THE PROMISE OF HEARTLAND (1919–1935)',
+    'home.secControls': '05 // COMMAND CONTROLS (DESKTOP & TOUCH)',
+    'home.deployFlashpoint': 'DEPLOY TO SECTOR',
+    'home.backHome': 'HOME',
+  },
+  th: {
+    'home.badge': 'ฟุยุกิเวิร์ส // A003 ซีซัน 6 • รหัส RRR',
+    'home.playNow': 'เล่นทันทีบนเว็บ',
+    'home.continueCampaign': 'เล่นแคมเปญต่อ',
+    'home.downloadApk': 'ดาวน์โหลด APK แอนดรอยด์',
+    'home.commandHub': 'ศูนย์บัญชาการ',
+    'home.fieldManual': 'คู่มือสนามรบ',
+    'home.heroKicker': 'มหาสงครามยุทธศาสตร์สองชั้น 1935 • เว็บและแอนดรอยด์ออฟไลน์',
+    'home.heroDesc':
+      'บัญชาการชาติใดก็ได้จากทั้งหมด 54 ชาติในจักรวาลปี 1935 บนแผนที่เวกเตอร์ SVG 1,787 จังหวัด คุมเส้นทางส่งกำลังบำรุงและการทูตโลก แล้วซูมเข้าสู่สมรภูมิไอโซเมตริกสไตล์ Company of Heroes แบบเรียลไทม์',
+    'home.secFeatures': '01 // สงครามสองระดับ (ยุทธศาสตร์ + ยุทธวิธี)',
+    'home.secBlocs': '02 // ห้ากลุ่มมหาอำนาจแห่งปี 1935',
+    'home.secFlashpoints': '03 // สมรภูมิจุดปะทะด่วน (คลิกเดียวลุยทันที)',
+    'home.secLore': '04 // คำสัญญาแห่งฮาร์ทแลนด์ (1919–1935)',
+    'home.secControls': '05 // การควบคุมบัญชาการ (พีซีและหน้าจอสัมผัส)',
+    'home.deployFlashpoint': 'ส่งกำลังเข้าสมรภูมิ',
+    'home.backHome': 'หน้าแรก',
+  },
+};
+
+export const UNIFIED_I18N: { en: Record<string, string>; th: Record<string, string> } = {
+  en: {
+    ...HOMEPAGE_I18N.en,
+    ...STRATEGIC_I18N.en,
+    ...TACTICAL_I18N.en,
+  },
+  th: {
+    ...HOMEPAGE_I18N.th,
+    ...STRATEGIC_I18N.th,
+    ...TACTICAL_I18N.th,
+  },
+};
+
+export function tr(key: string, lang: Language, fallback?: string): string {
+  return UNIFIED_I18N[lang][key] ?? UNIFIED_I18N.en[key] ?? fallback ?? key;
 }
 
 export const UI_STRINGS = {
@@ -60,6 +119,7 @@ export const UI_STRINGS = {
     political: { en: 'Political', th: 'การเมือง' },
     bloc: { en: 'Blocs', th: 'กลุ่มอำนาจ' },
     resource: { en: 'Resources', th: 'ทรัพยากร' },
+    supply: { en: 'Supply & Fronts', th: 'ส่งกำลัง/แนวรบ' },
   },
   speed: {
     paused: { en: 'PAUSED', th: 'หยุดชั่วคราว' },
@@ -77,8 +137,8 @@ export const UI_STRINGS = {
     recruitDivision: { en: 'Raise Division', th: 'เกณฑ์กองพล' },
     garrison: { en: 'Stationed Armies', th: 'กองทัพที่ประจำการ' },
     moveHint: {
-      en: 'Select your army, then click an adjacent province to march or attack.',
-      th: 'เลือกกองทัพของคุณ แล้วคลิกจังหวัดข้างเคียงเพื่อเคลื่อนทัพหรือโจมตี',
+      en: 'Select your army, then click any reachable province to plot a multi-hop march or attack.',
+      th: 'เลือกกองทัพของคุณ แล้วคลิกจังหวัดเป้าหมายเพื่อวางเส้นทางเคลื่อนทัพหรือเข้าตี',
     },
   },
   diplomacy: {
@@ -105,8 +165,8 @@ export const UI_STRINGS = {
     specialAbility: { en: 'General Ability', th: 'ความสามารถแม่ทัพ' },
     retreat: { en: 'Retreat', th: 'ถอนทัพ' },
     controlsHint: {
-      en: 'LMB/Drag: Select • RMB: Move/Attack • WASD/Arrows: Pan • Scroll: Zoom',
-      th: 'คลิกซ้าย/ลาก: เลือก • คลิกขวา: เคลื่อนที่/โจมตี • WASD: เลื่อนกล้อง • สกรอลล์: ซูม',
+      en: 'WASD/Arrows: Pan • Q: Attack-Move • X: Stop • R: Retreat • G: Hold • RMB: Move/Attack',
+      th: 'WASD/ลูกศร: เลื่อนกล้อง • Q: บุกโจมตี • X: หยุด • R: ถอนกำลัง • G: ตรึงแนว • คลิกขวา: เคลื่อนที่/ตี',
     },
   },
   biomes: {
