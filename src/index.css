@@ -1,34 +1,46 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    --swiss-paper: #F4F2EC;
+    --swiss-white: #FAFAF7;
+    --swiss-muted: #E8E4DA;
+    --swiss-ink: #111111;
+    --swiss-ink-2: #525252;
+    --swiss-red: #D92B2B;
+    --swiss-blue: #1B3B6F;
+  }
+
   body {
-    font-family: 'Inter', 'Noto Sans Thai', system-ui, sans-serif;
+    font-family: 'Helvetica Neue', 'Inter', 'Noto Sans Thai', Arial, sans-serif;
+    background-color: #F4F2EC;
+    color: #111111;
     user-select: none;
     overflow: hidden;
   }
 
   .font-display {
-    font-family: 'Cinzel', 'Noto Sans Thai', Georgia, serif;
+    font-family: 'Helvetica Neue', 'Inter', 'Noto Sans Thai', Arial, sans-serif;
+    letter-spacing: -0.03em;
   }
 
   .font-mono-num {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     font-variant-numeric: tabular-nums;
   }
 }
 
-/* Custom war-room scrollbars */
+/* Crisp Swiss architectural scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #111622;
+  background: #E8E4DA;
 }
 ::-webkit-scrollbar-thumb {
-  background: #3d485e;
-  border-radius: 3px;
+  background: #111111;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #c89b3c;
+  background: #D92B2B;
 }

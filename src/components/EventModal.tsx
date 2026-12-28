@@ -1,5 +1,4 @@
 import React from 'react';
-import { Newspaper } from 'lucide-react';
 import { LoreEvent, EventChoice } from '../data/events';
 import { Language, tText } from '../data/i18n';
 
@@ -11,35 +10,39 @@ interface EventModalProps {
 
 export const EventModal: React.FC<EventModalProps> = ({ event, lang, onChoose }) => {
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-xl rounded-xl border-2 border-amber-500/50 bg-[#121722] shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 bg-gradient-to-r from-amber-950/80 via-slate-900 to-amber-950/80 border-b border-amber-500/30 flex items-center justify-between">
-          <div className="flex items-center gap-2.5 text-amber-300">
-            <Newspaper className="w-5 h-5" />
-            <span className="font-display text-sm font-bold tracking-wider uppercase">
-              {lang === 'th' ? 'ข่าวกรองโลก 1935' : '1935 WORLD DISPATCH'}
-            </span>
-          </div>
-          <span className="text-xs font-mono-num text-amber-200/80">{tText(event.dateLabel, lang)}</span>
+    <div className="fixed inset-0 z-50 bg-[#111111]/70 flex items-center justify-center p-4">
+      <div className="w-full max-w-xl border-2 border-[#111111] bg-[#FAFAF7] text-[#111111]">
+        {/* Red Swiss Signal Header */}
+        <div className="px-6 py-3 bg-[#D92B2B] text-[#FAFAF7] border-b-2 border-[#111111] flex items-center justify-between">
+          <span className="font-mono-num text-[11px] font-bold uppercase tracking-[0.18em]">
+            {lang === 'th' ? 'โทรเลขข่าวกรอง 1935' : '1935 DIPLOMATIC DISPATCH'}
+          </span>
+          <span className="font-mono-num text-xs font-bold">{tText(event.dateLabel, lang)}</span>
         </div>
 
         <div className="p-6">
-          <h2 className="font-display text-xl font-bold text-amber-100 mb-3">
+          <h2 className="font-display text-2xl font-black uppercase tracking-tight leading-tight mb-3">
             {tText(event.title, lang)}
           </h2>
-          <p className="text-sm text-slate-300 leading-relaxed mb-6">
+          <p className="text-sm text-[#333333] leading-relaxed border-l-4 border-[#111111] pl-4 mb-6">
             {tText(event.description, lang)}
           </p>
 
-          <div className="space-y-2.5">
-            {event.choices.map((ch) => (
+          <div className="divide-y divide-[#111111] border-2 border-[#111111]">
+            {event.choices.map((ch, idx) => (
               <button
                 key={ch.id}
                 onClick={() => onChoose(ch)}
-                className="w-full text-left p-3.5 rounded-lg border border-amber-500/35 bg-slate-900/90 hover:bg-amber-950/40 hover:border-amber-400 transition cursor-pointer"
+                className="w-full text-left p-4 bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] transition-colors cursor-pointer group"
               >
-                <div className="text-sm font-semibold text-amber-100">{tText(ch.label, lang)}</div>
-                <div className="text-xs text-emerald-300/90 mt-1">{tText(ch.effectText, lang)}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-xs uppercase tracking-wide">
+                    0{idx + 1} // {tText(ch.label, lang)}
+                  </span>
+                </div>
+                <div className="font-mono-num text-[11px] font-bold text-[#1B3B6F] group-hover:text-[#FAFAF7] mt-1">
+                  {tText(ch.effectText, lang)}
+                </div>
               </button>
             ))}
           </div>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Swords, Zap, Shield } from 'lucide-react';
+import { ArrowUpRight } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
 import { WORLD_PROVINCES } from '../data/worldMap';
 import { Language, UI_STRINGS, tText } from '../data/i18n';
@@ -28,75 +28,78 @@ export const BattlePromptModal: React.FC<BattlePromptModalProps> = ({
   const defArmy = pb.defenderArmyId ? state.armies.find((a) => a.id === pb.defenderArmyId) : null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-lg rounded-xl border-2 border-rose-500/50 bg-[#111622] shadow-2xl overflow-hidden">
-        <div className="px-6 py-4 bg-gradient-to-r from-rose-950/90 via-slate-900 to-rose-950/90 border-b border-rose-500/30 flex items-center gap-2.5">
-          <Swords className="w-5 h-5 text-rose-400" />
-          <span className="font-display text-base font-bold text-rose-200 tracking-wider">
+    <div className="fixed inset-0 z-50 bg-[#111111]/75 flex items-center justify-center p-4">
+      <div className="w-full max-w-lg border-2 border-[#111111] bg-[#FAFAF7] text-[#111111]">
+        <div className="px-6 py-3 bg-[#D92B2B] text-[#FAFAF7] border-b-2 border-[#111111] flex items-center justify-between">
+          <span className="font-mono-num text-xs font-bold uppercase tracking-[0.16em]">
             {tText(UI_STRINGS.battle.clashDetected, lang)}
+          </span>
+          <span className="font-mono-num text-[11px] font-bold">
+            FORT LV.{pb.fortLevel}
           </span>
         </div>
 
         <div className="p-6">
-          <div className="text-center mb-5">
-            <div className="text-lg font-bold text-amber-100">
+          <div className="border-b-2 border-[#111111] pb-3 mb-5">
+            <div className="font-display text-2xl font-black uppercase tracking-tight">
               {prov ? tText(prov.name, lang) : pb.provinceId}
             </div>
-            <div className="text-xs text-slate-400 mt-0.5">
-              {tText(UI_STRINGS.biomes[pb.biome], lang)} • {tText(UI_STRINGS.province.forts, lang)}: Lv.{pb.fortLevel}
+            <div className="font-mono-num text-[11px] uppercase text-[#525252] mt-0.5">
+              {tText(UI_STRINGS.biomes[pb.biome], lang)}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-4 mb-6">
-            <div className="p-3.5 rounded-lg bg-slate-900/90 border border-amber-500/30">
-              <div className="text-[10px] uppercase font-bold text-amber-400 mb-1">
+          <div className="grid grid-cols-2 border-2 border-[#111111] divide-x-2 divide-[#111111] mb-6 bg-[#F4F2EC]">
+            <div className="p-4">
+              <div className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#D92B2B] mb-1">
                 {tText(UI_STRINGS.battle.attacker, lang)}
               </div>
-              <div className="font-bold text-sm text-white">
-                {atkFac.flagEmoji} {tText(atkFac.shortName, lang)}
+              <div className="font-bold text-sm uppercase flex items-center gap-2">
+                <span className="w-3 h-3 border border-[#111111]" style={{ backgroundColor: atkFac.color }} />
+                <span>{tText(atkFac.shortName, lang)}</span>
               </div>
               {atkArmy && (
-                <div className="mt-2 text-xs text-slate-300 space-y-0.5 font-mono-num">
+                <div className="mt-3 text-xs font-mono-num space-y-0.5 text-[#333333]">
                   <div>INF: {atkArmy.infantry} • ARM: {atkArmy.armor}</div>
                   <div>ART: {atkArmy.artillery} • AIR: {atkArmy.airSupport}</div>
                 </div>
               )}
             </div>
 
-            <div className="p-3.5 rounded-lg bg-slate-900/90 border border-sky-500/30">
-              <div className="text-[10px] uppercase font-bold text-sky-400 mb-1 flex items-center gap-1">
-                <Shield className="w-3 h-3" /> {tText(UI_STRINGS.battle.defender, lang)}
+            <div className="p-4">
+              <div className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#1B3B6F] mb-1">
+                {tText(UI_STRINGS.battle.defender, lang)}
               </div>
-              <div className="font-bold text-sm text-white">
-                {defFac.flagEmoji} {tText(defFac.shortName, lang)}
+              <div className="font-bold text-sm uppercase flex items-center gap-2">
+                <span className="w-3 h-3 border border-[#111111]" style={{ backgroundColor: defFac.color }} />
+                <span>{tText(defFac.shortName, lang)}</span>
               </div>
-              <div className="mt-2 text-xs text-slate-300 space-y-0.5 font-mono-num">
+              <div className="mt-3 text-xs font-mono-num space-y-0.5 text-[#333333]">
                 {defArmy ? (
                   <>
                     <div>INF: {defArmy.infantry} • ARM: {defArmy.armor}</div>
                     <div>ART: {defArmy.artillery} • AIR: {defArmy.airSupport}</div>
                   </>
                 ) : (
-                  <div>{lang === 'th' ? 'กองกำลังป้องกันท้องถิ่น' : 'Local Garrison Militia'}</div>
+                  <div>{lang === 'th' ? 'กองกำลังท้องถิ่น' : 'LOCAL GARRISON'}</div>
                 )}
               </div>
             </div>
           </div>
 
-          <div className="flex flex-col gap-2.5">
+          <div className="grid grid-cols-1 gap-2">
             <button
               onClick={onEnterIsometric}
-              className="flex items-center justify-center gap-2 w-full py-3.5 rounded-lg bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-slate-950 font-bold text-sm cursor-pointer"
+              className="w-full py-3.5 px-4 bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-display text-xs font-black uppercase tracking-[0.12em] flex items-center justify-center gap-2 cursor-pointer transition-colors"
             >
-              <Swords className="w-4 h-4" />
               <span>{tText(UI_STRINGS.battle.enterIsometric, lang)}</span>
+              <ArrowUpRight className="w-4 h-4" />
             </button>
             <button
               onClick={onAutoResolve}
-              className="flex items-center justify-center gap-2 w-full py-2.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
+              className="w-full py-3 px-4 border-2 border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-xs font-bold uppercase tracking-[0.12em] cursor-pointer transition-colors"
             >
-              <Zap className="w-4 h-4 text-amber-400" />
-              <span>{tText(UI_STRINGS.battle.autoResolve, lang)}</span>
+              {tText(UI_STRINGS.battle.autoResolve, lang)}
             </button>
           </div>
         </div>

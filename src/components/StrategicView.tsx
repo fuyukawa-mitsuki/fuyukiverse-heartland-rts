@@ -1,25 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Pause,
-  Play,
   FastForward,
-  Factory,
-  Users,
-  Fuel,
-  Crown,
-  FlaskConical,
-  Handshake,
-  Save,
-  Home,
-  Languages,
   Volume2,
   VolumeX,
-  Shield,
-  Plane,
-  Swords,
+  Home,
   Download,
+  X,
+  Plus,
+  Minus,
+  Maximize2,
+  Menu,
 } from 'lucide-react';
-import { BLOCS, FACTIONS, FactionId, PLAYABLE_FACTIONS } from '../data/factions';
+import { FACTIONS, FactionId } from '../data/factions';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { TECH_TREE, TechBranch } from '../data/techTree';
 import { WORLD_PROVINCES } from '../data/worldMap';
@@ -70,10 +63,10 @@ export const StrategicView: React.FC = () => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<StrategicMapRenderer | null>(null);
   const [leftPanel, setLeftPanel] = useState<LeftPanel>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  // Initialize PixiJS Strategic Map Renderer
   useEffect(() => {
     const el = mountRef.current;
     if (!el || !strategic) return;
@@ -119,14 +112,12 @@ export const StrategicView: React.FC = () => {
     };
   }, []);
 
-  // Sync renderer whenever state/selection/mapMode/lang updates
   useEffect(() => {
     if (rendererRef.current && strategic) {
       rendererRef.current.syncState(strategic, selectedProvinceId, selectedArmyId, mapMode, lang);
     }
   }, [strategic, selectedProvinceId, selectedArmyId, mapMode, lang, rev]);
 
-  // Real-time strategic simulation loop
   useEffect(() => {
     let rafId = 0;
     let lastTime = performance.now();
@@ -142,7 +133,6 @@ export const StrategicView: React.FC = () => {
       if (st && st.speed > 0 && !st.activeEvent && !st.pendingBattle) {
         const hadEvent = Boolean(st.activeEvent);
         const hadBattle = Boolean(st.pendingBattle);
-        // 1x = ~1.2 game days/sec, 2x = 2.4, 4x = 4.8
         const dtDays = dt * st.speed * 1.2;
         tickStrategic(st, dtDays);
 
@@ -183,6 +173,9 @@ export const StrategicView: React.FC = () => {
   const provArmies = selectedProvinceId
     ? strategic.armies.filter((a) => a.provinceId === selectedProvinceId)
     : [];
+  const activeSelectedArmy = selectedArmyId
+    ? strategic.armies.find((a) => a.id === selectedArmyId) ?? null
+    : null;
 
   const setSpeed = (sp: 0 | 1 | 2 | 4) => {
     audioService.playClick();
@@ -230,112 +223,151 @@ export const StrategicView: React.FC = () => {
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#0b1626] select-none">
-      {/* PixiJS World Map Canvas */}
-      <div ref={mountRef} className="absolute inset-0" />
+    <div className="relative h-screen w-screen overflow-hidden bg-[#DCE3EB] text-[#111111] select-none">
+      {/* PixiJS High-Definition Natural Earth 50m World Map */}
+      <div ref={mountRef} className="absolute inset-0 touch-none" />
 
-      {/* TOP WAR-ROOM BAR */}
-      <div className="absolute top-0 left-0 right-0 z-20 h-14 px-4 bg-[#0c121e]/92 backdrop-blur-md border-b border-amber-500/30 flex items-center justify-between gap-4">
-        {/* Nation Badge */}
-        <div className="flex items-center gap-3">
-          <span className="text-2xl">{playerDef.flagEmoji}</span>
-          <div>
-            <div className="text-xs font-bold text-amber-200 leading-tight">
-              {tText(playerDef.shortName, lang)}
-            </div>
-            <div className="text-[10px] text-slate-400">
-              {tText(BLOCS[playerFac.blocId].name, lang).split('(')[0]}
-            </div>
-          </div>
-        </div>
-
-        {/* 4 Resources */}
-        <div className="flex items-center gap-4 text-xs font-mono-num">
-          <div className="flex items-center gap-1.5" title={tText(UI_STRINGS.resources.industry, lang)}>
-            <Factory className="w-4 h-4 text-amber-400" />
-            <span className="font-bold text-amber-100">{Math.floor(playerFac.resources.industry)}</span>
-            <span className="text-[10px] text-emerald-400">+{income.industry}/d</span>
-          </div>
-          <div className="flex items-center gap-1.5" title={tText(UI_STRINGS.resources.manpower, lang)}>
-            <Users className="w-4 h-4 text-emerald-400" />
-            <span className="font-bold text-emerald-100">{Math.floor(playerFac.resources.manpower)}</span>
-            <span className="text-[10px] text-emerald-400">+{income.manpower}/d</span>
-          </div>
-          <div className="flex items-center gap-1.5" title={tText(UI_STRINGS.resources.oil, lang)}>
-            <Fuel className="w-4 h-4 text-sky-400" />
-            <span className="font-bold text-sky-100">{Math.floor(playerFac.resources.oil)}</span>
-            <span className="text-[10px] text-emerald-400">+{income.oil}/d</span>
-          </div>
-          <div className="flex items-center gap-1.5" title={tText(UI_STRINGS.resources.politicalPower, lang)}>
-            <Crown className="w-4 h-4 text-purple-400" />
-            <span className="font-bold text-purple-100">{Math.floor(playerFac.resources.politicalPower)}</span>
-            <span className="text-[10px] text-emerald-400">+{income.politicalPower}/d</span>
-          </div>
-        </div>
-
-        {/* Date & Speed Controls */}
-        <div className="flex items-center gap-2">
-          <div className="px-3 py-1 rounded bg-slate-900 border border-slate-700 font-mono-num text-xs font-bold text-amber-200 min-w-[118px] text-center">
-            {formatCampaignDate(strategic.day, lang)}
-          </div>
-          <div className="flex items-center rounded bg-slate-900 border border-slate-700 overflow-hidden">
+      {/* TOP SWISS ARCHITECTURAL DATA BAR (Responsive Desktop + Mobile) */}
+      <header className="absolute top-0 left-0 right-0 z-20 bg-[#FAFAF7] border-b-2 border-[#111111]">
+        <div className="h-12 flex items-stretch justify-between">
+          {/* Left: Mobile Menu Toggle + Nation Identity */}
+          <div className="flex items-stretch">
             <button
-              onClick={() => setSpeed(0)}
-              className={`px-2 py-1.5 cursor-pointer ${strategic.speed === 0 ? 'bg-amber-600 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}`}
-              title="Pause"
+              onClick={() => {
+                audioService.playClick();
+                setMobileMenuOpen((v) => !v);
+              }}
+              className="lg:hidden px-3 border-r-2 border-[#111111] bg-[#FAFAF7] active:bg-[#111111] active:text-white flex items-center justify-center cursor-pointer"
+              aria-label="Open Command Menu"
             >
-              <Pause className="w-3.5 h-3.5" />
+              <Menu className="w-4 h-4" />
             </button>
-            {([1, 2, 4] as const).map((sp) => (
-              <button
-                key={sp}
-                onClick={() => setSpeed(sp)}
-                className={`px-2 py-1 text-[11px] font-bold font-mono-num cursor-pointer ${
-                  strategic.speed === sp ? 'bg-amber-600 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                {sp === 4 ? <FastForward className="w-3.5 h-3.5 inline" /> : `${sp}x`}
-              </button>
+            <div className="flex items-center gap-2.5 px-3 md:px-4 border-r-2 border-[#111111] bg-[#111111] text-[#FAFAF7]">
+              <span className="w-3 h-3 border border-[#FAFAF7] shrink-0" style={{ backgroundColor: playerDef.color }} />
+              <div>
+                <div className="font-display text-xs font-black uppercase tracking-wider leading-none">
+                  {playerDef.id} <span className="hidden sm:inline">// {tText(playerDef.shortName, lang)}</span>
+                </div>
+                <div className="hidden sm:block font-mono-num text-[9px] uppercase tracking-widest text-[#CCCCCC] mt-0.5">
+                  {playerFac.blocId.replace('_', ' ')}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Desktop 4-Resource Tabular Strip */}
+          <div className="hidden lg:flex items-stretch divide-x divide-[#111111] font-mono-num text-xs">
+            {[
+              { code: 'IC', val: Math.floor(playerFac.resources.industry), inc: income.industry },
+              { code: 'MP', val: Math.floor(playerFac.resources.manpower), inc: income.manpower },
+              { code: 'OIL', val: Math.floor(playerFac.resources.oil), inc: income.oil },
+              { code: 'PP', val: Math.floor(playerFac.resources.politicalPower), inc: income.politicalPower },
+            ].map((r) => (
+              <div key={r.code} className="px-3.5 flex items-center gap-2">
+                <span className="text-[10px] font-bold text-[#525252]">{r.code}</span>
+                <span className="font-black text-[#111111]">{r.val}</span>
+                <span className="text-[10px] font-bold text-[#1B3B6F]">+{r.inc}</span>
+              </div>
             ))}
           </div>
 
+          {/* Date, Speed & System Controls */}
+          <div className="flex items-stretch border-l-2 border-[#111111]">
+            <div className="px-2.5 md:px-4 flex items-center font-mono-num text-[11px] md:text-xs font-black uppercase tracking-wider bg-[#F4F2EC] border-r border-[#111111] min-w-[92px] md:min-w-[126px] justify-center">
+              {formatCampaignDate(strategic.day, lang)}
+            </div>
+            <div className="flex items-stretch divide-x divide-[#111111] border-r border-[#111111]">
+              <button
+                onClick={() => setSpeed(0)}
+                className={`px-2.5 cursor-pointer ${strategic.speed === 0 ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'}`}
+                title="Pause"
+              >
+                <Pause className="w-3.5 h-3.5" />
+              </button>
+              {([1, 2, 4] as const).map((sp) => (
+                <button
+                  key={sp}
+                  onClick={() => setSpeed(sp)}
+                  className={`px-2 md:px-2.5 font-mono-num text-[11px] font-bold cursor-pointer ${
+                    strategic.speed === sp ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'
+                  }`}
+                >
+                  {sp === 4 ? <FastForward className="w-3.5 h-3.5 inline" /> : `${sp}X`}
+                </button>
+              ))}
+            </div>
+            <button
+              onClick={() => {
+                audioService.playClick();
+                toggleLang();
+              }}
+              className="px-2.5 md:px-3 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+            >
+              {lang === 'en' ? 'TH' : 'EN'}
+            </button>
+            <button
+              onClick={() => setMuted(audioService.toggleMute())}
+              className="hidden sm:flex items-center px-3 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-3.5 h-3.5 text-[#D92B2B]" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+            <button
+              onClick={() => goToScreen('title')}
+              className="px-2.5 md:px-3 hover:bg-[#D92B2B] hover:text-white cursor-pointer"
+              title="Title Menu"
+            >
+              <Home className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Compact Resource Strip (< lg) */}
+        <div className="lg:hidden grid grid-cols-4 border-t border-[#111111] divide-x divide-[#111111] bg-[#F4F2EC] font-mono-num text-[11px]">
+          {[
+            { code: 'IC', val: Math.floor(playerFac.resources.industry) },
+            { code: 'MP', val: Math.floor(playerFac.resources.manpower) },
+            { code: 'OIL', val: Math.floor(playerFac.resources.oil) },
+            { code: 'PP', val: Math.floor(playerFac.resources.politicalPower) },
+          ].map((r) => (
+            <div key={r.code} className="py-1 px-2 flex items-center justify-between">
+              <span className="text-[9px] font-bold text-[#525252]">{r.code}</span>
+              <span className="font-black">{r.val}</span>
+            </div>
+          ))}
+        </div>
+      </header>
+
+      {/* ACTIVE MARCH ORDER BANNER (Touch-Friendly Feedback) */}
+      {activeSelectedArmy && (
+        <div className="absolute top-22 lg:top-16 left-1/2 -translate-x-1/2 z-30 border-2 border-[#111111] bg-[#D92B2B] text-[#FAFAF7] px-3.5 py-2 flex items-center gap-3">
+          <span className="font-mono-num text-[11px] font-bold uppercase tracking-wider">
+            {lang === 'th'
+              ? `เคลื่อนทัพ: ${activeSelectedArmy.name} — แตะจังหวัดข้างเคียง`
+              : `MARCH: ${activeSelectedArmy.name} — TAP ADJACENT PROVINCE`}
+          </span>
           <button
-            onClick={() => {
-              audioService.playClick();
-              toggleLang();
-            }}
-            className="p-1.5 rounded bg-slate-900 border border-slate-700 text-amber-200 hover:bg-slate-800 cursor-pointer"
-            title="Switch EN / TH"
+            onClick={() => setSelectedArmy(null)}
+            className="px-2 py-0.5 bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
           >
-            <Languages className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => setMuted(audioService.toggleMute())}
-            className="p-1.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-emerald-400" />}
-          </button>
-          <button
-            onClick={() => goToScreen('title')}
-            className="p-1.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
-            title="Title Menu"
-          >
-            <Home className="w-4 h-4" />
+            ✕
           </button>
         </div>
-      </div>
+      )}
 
-      {/* LEFT SIDEBAR NAVIGATION */}
-      <div className="absolute top-18 left-3 z-20 flex flex-col gap-2">
+      {/* LEFT SWISS INDEX TABS (Desktop always visible; Mobile via Menu toggle) */}
+      <nav
+        className={`${
+          mobileMenuOpen ? 'flex' : 'hidden lg:flex'
+        } absolute top-22 lg:top-16 left-3 md:left-4 z-30 flex-col border-2 border-[#111111] divide-y divide-[#111111] bg-[#FAFAF7]`}
+      >
         {(
           [
-            { id: 'tech', icon: FlaskConical, label: UI_STRINGS.panels.technology },
-            { id: 'diplomacy', icon: Handshake, label: UI_STRINGS.panels.diplomacy },
-            { id: 'characters', icon: Users, label: UI_STRINGS.panels.characters },
-            { id: 'save', icon: Save, label: UI_STRINGS.panels.saveLoad },
+            { id: 'tech', num: '01', label: UI_STRINGS.panels.technology },
+            { id: 'diplomacy', num: '02', label: UI_STRINGS.panels.diplomacy },
+            { id: 'characters', num: '03', label: UI_STRINGS.panels.characters },
+            { id: 'save', num: '04', label: UI_STRINGS.panels.saveLoad },
           ] as const
         ).map((item) => {
-          const Icon = item.icon;
           const active = leftPanel === item.id;
           return (
             <button
@@ -343,441 +375,465 @@ export const StrategicView: React.FC = () => {
               onClick={() => {
                 audioService.playClick();
                 setLeftPanel(active ? null : item.id);
+                setMobileMenuOpen(false);
               }}
-              className={`flex items-center gap-2 px-3 py-2.5 rounded-lg border text-xs font-semibold transition cursor-pointer ${
-                active
-                  ? 'border-amber-400 bg-amber-950/85 text-amber-100'
-                  : 'border-slate-700/80 bg-[#0d1422]/90 text-slate-200 hover:border-slate-500'
+              className={`px-4 py-3 lg:py-2.5 text-left text-[11px] font-bold uppercase tracking-wider flex items-center gap-2.5 cursor-pointer transition-colors ${
+                active ? 'bg-[#D92B2B] text-[#FAFAF7]' : 'hover:bg-[#111111] hover:text-[#FAFAF7]'
               }`}
             >
-              <Icon className="w-4 h-4 text-amber-400" />
+              <span className="font-mono-num text-[10px] opacity-70">{item.num}</span>
               <span>{tText(item.label, lang)}</span>
             </button>
           );
         })}
-      </div>
+      </nav>
 
-      {/* LEFT DRAWER CONTENT */}
+      {/* LEFT DRAWER DOSSIER (Full-width responsive sheet on mobile) */}
       {leftPanel && (
-        <div className="absolute top-18 left-44 z-20 w-96 max-h-[calc(100vh-110px)] overflow-y-auto rounded-xl border border-amber-500/35 bg-[#0d1422]/95 backdrop-blur-md p-4 shadow-2xl">
-          {leftPanel === 'tech' && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                <h3 className="font-display text-sm font-bold text-amber-200">
-                  {tText(UI_STRINGS.panels.technology, lang)}
-                </h3>
-                {playerFac.activeResearch && (
-                  <span className="text-[11px] font-mono-num text-sky-300">
-                    {Math.round(
-                      (playerFac.activeResearch.progressDays / playerFac.activeResearch.totalDays) * 100
-                    )}
-                    %
-                  </span>
-                )}
-              </div>
+        <aside className="absolute top-22 lg:top-16 left-3 right-3 sm:right-auto lg:left-52 z-30 sm:w-96 max-h-[calc(100vh-140px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
+          <div className="sticky top-0 z-10 px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-center justify-between">
+            <span className="font-mono-num text-[11px] font-bold uppercase tracking-[0.14em]">
+              {leftPanel.toUpperCase()}
+            </span>
+            <button onClick={() => setLeftPanel(null)} className="p-1 cursor-pointer hover:text-[#D92B2B]">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
 
-              {(['land', 'air_naval', 'hard_tech', 'soft_tech'] as TechBranch[]).map((branch) => (
-                <div key={branch} className="space-y-1.5">
-                  <div className="text-[11px] uppercase font-bold text-slate-400 tracking-wider">
-                    {branch.replace('_', ' ')}
+          <div className="p-4">
+            {leftPanel === 'tech' && (
+              <div className="space-y-4">
+                {(['land', 'air_naval', 'hard_tech', 'soft_tech'] as TechBranch[]).map((branch) => (
+                  <div key={branch} className="space-y-1.5">
+                    <div className="font-mono-num text-[10px] font-bold uppercase tracking-[0.14em] text-[#525252] border-b border-[#111111] pb-1">
+                      {branch.replace('_', ' ')}
+                    </div>
+                    {TECH_TREE.filter((t) => t.branch === branch).map((tech) => {
+                      const unlocked = playerFac.unlockedTechs.includes(tech.id);
+                      const researching = playerFac.activeResearch?.techId === tech.id;
+                      const prereqOk = !tech.prereq || playerFac.unlockedTechs.includes(tech.prereq);
+                      return (
+                        <div
+                          key={tech.id}
+                          className={`p-2.5 border border-[#111111] text-xs ${
+                            unlocked
+                              ? 'bg-[#E8E4DA]'
+                              : researching
+                                ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                                : 'bg-[#FAFAF7]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold uppercase text-[11px]">{tText(tech.name, lang)}</span>
+                            {unlocked ? (
+                              <span className="font-mono-num text-[10px] font-black">DONE</span>
+                            ) : researching ? (
+                              <span className="font-mono-num text-[10px] font-bold">
+                                {Math.ceil(playerFac.activeResearch!.totalDays - playerFac.activeResearch!.progressDays)}D
+                              </span>
+                            ) : (
+                              <button
+                                disabled={!prereqOk || Boolean(playerFac.activeResearch)}
+                                onClick={() => {
+                                  if (startResearch(strategic, strategic.playerFaction, tech.id)) {
+                                    audioService.playOrder();
+                                    bumpRev();
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num font-bold text-[10px] cursor-pointer"
+                              >
+                                {tech.costIC} IC / {tech.costPP} PP
+                              </button>
+                            )}
+                          </div>
+                          <p className={`text-[11px] mt-1 ${researching ? 'opacity-85' : 'text-[#525252]'}`}>
+                            {tText(tech.description, lang)}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
-                  {TECH_TREE.filter((t) => t.branch === branch).map((tech) => {
-                    const unlocked = playerFac.unlockedTechs.includes(tech.id);
-                    const researching = playerFac.activeResearch?.techId === tech.id;
-                    const prereqOk = !tech.prereq || playerFac.unlockedTechs.includes(tech.prereq);
+                ))}
+              </div>
+            )}
+
+            {leftPanel === 'diplomacy' && (
+              <div className="divide-y divide-[#111111] border border-[#111111]">
+                {(Object.keys(FACTIONS) as FactionId[])
+                  .filter((fid) => fid !== strategic.playerFaction)
+                  .map((fid) => {
+                    const f = FACTIONS[fid];
+                    const rel = getRelation(strategic, strategic.playerFaction, fid);
                     return (
-                      <div
-                        key={tech.id}
-                        className={`p-2.5 rounded-lg border text-xs ${
-                          unlocked
-                            ? 'border-emerald-600/60 bg-emerald-950/30'
-                            : researching
-                              ? 'border-sky-400 bg-sky-950/40'
-                              : 'border-slate-800 bg-slate-900/80'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-amber-100">{tText(tech.name, lang)}</span>
-                          {unlocked ? (
-                            <span className="text-[10px] text-emerald-400 font-bold">✓</span>
-                          ) : researching ? (
-                            <span className="text-[10px] text-sky-300 font-mono-num">
-                              {Math.ceil(playerFac.activeResearch!.totalDays - playerFac.activeResearch!.progressDays)}d
-                            </span>
-                          ) : (
+                      <div key={fid} className="p-3 bg-[#F4F2EC] space-y-2">
+                        <div className="flex items-center justify-between">
+                          <div className="text-xs font-bold uppercase flex items-center gap-2">
+                            <span className="w-2.5 h-2.5 border border-[#111111]" style={{ backgroundColor: f.color }} />
+                            <span>{tText(f.shortName, lang)}</span>
+                          </div>
+                          <span
+                            className={`font-mono-num text-[9px] font-bold px-1.5 py-0.5 uppercase ${
+                              rel === 'war'
+                                ? 'bg-[#D92B2B] text-white'
+                                : rel === 'ally'
+                                  ? 'bg-[#1B3B6F] text-white'
+                                  : 'border border-[#111111] text-[#111111]'
+                            }`}
+                          >
+                            {rel === 'war'
+                              ? tText(UI_STRINGS.diplomacy.atWar, lang)
+                              : rel === 'ally'
+                                ? tText(UI_STRINGS.diplomacy.allied, lang)
+                                : tText(UI_STRINGS.diplomacy.neutral, lang)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {rel !== 'war' && (
                             <button
-                              disabled={!prereqOk || Boolean(playerFac.activeResearch)}
                               onClick={() => {
-                                if (startResearch(strategic, strategic.playerFaction, tech.id)) {
+                                if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'declare_war')) {
+                                  audioService.playAlert();
+                                  bumpRev();
+                                }
+                              }}
+                              className="px-2.5 py-1.5 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                            >
+                              {tText(UI_STRINGS.diplomacy.declareWar, lang)} (25 PP)
+                            </button>
+                          )}
+                          {rel === 'war' && (
+                            <button
+                              onClick={() => {
+                                if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'offer_peace')) {
                                   audioService.playOrder();
                                   bumpRev();
                                 }
                               }}
-                              className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-35 text-slate-950 font-bold text-[10px] cursor-pointer"
+                              className="px-2.5 py-1.5 bg-[#1B3B6F] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
-                              {tech.costIC} IC / {tech.costPP} PP
+                              {tText(UI_STRINGS.diplomacy.offerPeace, lang)} (40 PP)
+                            </button>
+                          )}
+                          {rel === 'neutral' && (
+                            <button
+                              onClick={() => {
+                                if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'invite_bloc')) {
+                                  audioService.playOrder();
+                                  bumpRev();
+                                }
+                              }}
+                              className="px-2.5 py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                            >
+                              {tText(UI_STRINGS.diplomacy.inviteBloc, lang)} (60 PP)
+                            </button>
+                          )}
+                          {rel !== 'war' && (
+                            <button
+                              onClick={() => {
+                                if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'lend_lease')) {
+                                  audioService.playClick();
+                                  bumpRev();
+                                }
+                              }}
+                              className="px-2.5 py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                            >
+                              LEND-LEASE (80 IC)
                             </button>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-400 mt-1">{tText(tech.description, lang)}</p>
                       </div>
                     );
                   })}
-                </div>
-              ))}
-            </div>
-          )}
+              </div>
+            )}
 
-          {leftPanel === 'diplomacy' && (
-            <div className="space-y-2.5">
-              <h3 className="font-display text-sm font-bold text-amber-200 border-b border-slate-800 pb-2">
-                {tText(UI_STRINGS.panels.diplomacy, lang)}
-              </h3>
-              {(Object.keys(FACTIONS) as FactionId[])
-                .filter((fid) => fid !== strategic.playerFaction)
-                .map((fid) => {
-                  const f = FACTIONS[fid];
-                  const rel = getRelation(strategic, strategic.playerFaction, fid);
-                  return (
-                    <div
-                      key={fid}
-                      className="p-2.5 rounded-lg border border-slate-800 bg-slate-900/85 space-y-2"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs font-bold text-slate-100">
-                          {f.flagEmoji} {tText(f.shortName, lang)}
-                          <span className="ml-1.5 text-[10px] text-slate-400">
-                            ({strategic.factions[fid].blocId.replace('_', ' ')})
-                          </span>
-                        </div>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                            rel === 'war'
-                              ? 'bg-rose-950 text-rose-300 border border-rose-700'
-                              : rel === 'ally'
-                                ? 'bg-emerald-950 text-emerald-300 border border-emerald-700'
-                                : 'bg-slate-800 text-slate-300'
-                          }`}
-                        >
-                          {rel === 'war'
-                            ? tText(UI_STRINGS.diplomacy.atWar, lang)
-                            : rel === 'ally'
-                              ? tText(UI_STRINGS.diplomacy.allied, lang)
-                              : tText(UI_STRINGS.diplomacy.neutral, lang)}
+            {leftPanel === 'characters' && (
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <div className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#525252]">
+                    NATIONAL IDEAS
+                  </div>
+                  {playerDef.ideas.map((idea) => (
+                    <div key={idea.id} className="p-3 border border-[#111111] bg-[#F4F2EC]">
+                      <div className="text-xs font-black uppercase">{tText(idea.name, lang)}</div>
+                      <div className="text-[11px] text-[#444444] mt-1">{tText(idea.description, lang)}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  <div className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#525252]">
+                    SPECIAL CHARACTERS (1935)
+                  </div>
+                  {SPECIAL_CHARACTERS.filter((c) => c.factionId === strategic.playerFaction).map((ch) => (
+                    <div key={ch.id} className="p-3 border border-[#111111] bg-[#FAFAF7]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase">{tText(ch.name, lang)}</span>
+                        <span className="font-mono-num text-[9px] font-bold px-1.5 py-0.5 bg-[#111111] text-white">
+                          {ch.tag}
                         </span>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {rel !== 'war' && (
-                          <button
-                            onClick={() => {
-                              if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'declare_war')) {
-                                audioService.playAlert();
-                                bumpRev();
-                              }
-                            }}
-                            className="px-2 py-1 rounded bg-rose-700/80 hover:bg-rose-600 text-[10px] font-bold text-white cursor-pointer"
-                          >
-                            {tText(UI_STRINGS.diplomacy.declareWar, lang)} (25 PP)
-                          </button>
-                        )}
-                        {rel === 'war' && (
-                          <button
-                            onClick={() => {
-                              if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'offer_peace')) {
-                                audioService.playOrder();
-                                bumpRev();
-                              }
-                            }}
-                            className="px-2 py-1 rounded bg-sky-700/80 hover:bg-sky-600 text-[10px] font-bold text-white cursor-pointer"
-                          >
-                            {tText(UI_STRINGS.diplomacy.offerPeace, lang)} (40 PP)
-                          </button>
-                        )}
-                        {rel === 'neutral' && (
-                          <button
-                            onClick={() => {
-                              if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'invite_bloc')) {
-                                audioService.playOrder();
-                                bumpRev();
-                              }
-                            }}
-                            className="px-2 py-1 rounded bg-emerald-700/80 hover:bg-emerald-600 text-[10px] font-bold text-white cursor-pointer"
-                          >
-                            {tText(UI_STRINGS.diplomacy.inviteBloc, lang)} (60 PP)
-                          </button>
-                        )}
-                        {rel !== 'war' && (
-                          <button
-                            onClick={() => {
-                              if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'lend_lease')) {
-                                audioService.playClick();
-                                bumpRev();
-                              }
-                            }}
-                            className="px-2 py-1 rounded bg-slate-700 hover:bg-slate-600 text-[10px] font-semibold text-slate-100 cursor-pointer"
-                          >
-                            {tText(UI_STRINGS.diplomacy.lendLease, lang)} (80 IC)
-                          </button>
-                        )}
-                      </div>
+                      <div className="text-[11px] font-bold text-[#1B3B6F] mt-1">{tText(ch.bonusSummary, lang)}</div>
+                      <div className="text-[11px] text-[#525252] mt-1">{tText(ch.bio, lang)}</div>
                     </div>
-                  );
-                })}
-            </div>
-          )}
-
-          {leftPanel === 'characters' && (
-            <div className="space-y-4">
-              <h3 className="font-display text-sm font-bold text-amber-200 border-b border-slate-800 pb-2">
-                {tText(UI_STRINGS.panels.characters, lang)}
-              </h3>
-              <div className="space-y-2">
-                {playerDef.ideas.map((idea) => (
-                  <div key={idea.id} className="p-2.5 rounded-lg bg-amber-950/25 border border-amber-500/30">
-                    <div className="text-xs font-bold text-amber-200">{tText(idea.name, lang)}</div>
-                    <div className="text-[11px] text-slate-300 mt-0.5">{tText(idea.description, lang)}</div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-              <div className="space-y-2">
-                {SPECIAL_CHARACTERS.filter((c) => c.factionId === strategic.playerFaction).map((ch) => (
-                  <div key={ch.id} className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-700">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white">{tText(ch.name, lang)}</span>
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950 text-sky-300">{ch.tag}</span>
-                    </div>
-                    <div className="text-[11px] text-emerald-300 mt-0.5">{tText(ch.bonusSummary, lang)}</div>
-                    <div className="text-[11px] text-slate-400 mt-1">{tText(ch.bio, lang)}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+            )}
 
-          {leftPanel === 'save' && (
-            <div className="space-y-3">
-              <h3 className="font-display text-sm font-bold text-amber-200 border-b border-slate-800 pb-2">
-                {tText(UI_STRINGS.panels.saveLoad, lang)}
-              </h3>
-              <input
-                type="text"
-                value={saveName}
-                onChange={(e) => setSaveName(e.target.value)}
-                placeholder={`${playerDef.shortName.en} — ${formatCampaignDate(strategic.day, lang)}`}
-                className="w-full px-3 py-2 rounded bg-slate-900 border border-slate-700 text-xs text-white"
-              />
-              <button
-                onClick={() => {
-                  saveCampaignToSlot(saveName, strategic);
-                  audioService.playOrder();
-                  setSaveNotice(lang === 'th' ? 'บันทึกแคมเปญเรียบร้อย!' : 'Campaign saved to LocalStorage!');
-                  setTimeout(() => setSaveNotice(null), 2500);
-                }}
-                className="w-full py-2 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 font-bold text-xs cursor-pointer"
-              >
-                {lang === 'th' ? 'บันทึกแคมเปญ' : 'Save to Browser Slot'}
-              </button>
-              <button
-                onClick={handleExportJson}
-                className="flex items-center justify-center gap-2 w-full py-2 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 font-semibold text-xs cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{lang === 'th' ? 'ส่งออกไฟล์ JSON' : 'Export Campaign JSON'}</span>
-              </button>
-              {saveNotice && <div className="text-xs text-emerald-400 text-center">{saveNotice}</div>}
-            </div>
-          )}
-        </div>
+            {leftPanel === 'save' && (
+              <div className="space-y-3">
+                <input
+                  type="text"
+                  value={saveName}
+                  onChange={(e) => setSaveName(e.target.value)}
+                  placeholder={`${playerDef.id} — ${formatCampaignDate(strategic.day, lang)}`}
+                  className="w-full px-3 py-2 border-2 border-[#111111] bg-[#F4F2EC] text-xs font-mono-num text-[#111111]"
+                />
+                <button
+                  onClick={() => {
+                    saveCampaignToSlot(saveName, strategic);
+                    audioService.playOrder();
+                    setSaveNotice(lang === 'th' ? 'บันทึกเรียบร้อย' : 'SAVED TO ARCHIVE');
+                    setTimeout(() => setSaveNotice(null), 2500);
+                  }}
+                  className="w-full py-3 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-xs font-bold uppercase cursor-pointer"
+                >
+                  {lang === 'th' ? 'บันทึกแคมเปญ' : 'SAVE CAMPAIGN'}
+                </button>
+                <button
+                  onClick={handleExportJson}
+                  className="flex items-center justify-center gap-2 w-full py-3 border-2 border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-xs font-bold uppercase cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{lang === 'th' ? 'ส่งออก JSON' : 'EXPORT JSON'}</span>
+                </button>
+                {saveNotice && (
+                  <div className="font-mono-num text-xs font-bold text-[#1B3B6F] text-center">{saveNotice}</div>
+                )}
+              </div>
+            )}
+          </div>
+        </aside>
       )}
 
-      {/* RIGHT PROVINCE & ARMY INSPECTOR */}
+      {/* RIGHT PROVINCE & ARMY DOSSIER (Bottom sheet on mobile, right inspector on desktop) */}
       {selectedProv && selectedProvTpl && (
-        <div className="absolute top-18 right-3 z-20 w-80 rounded-xl border border-amber-500/35 bg-[#0d1422]/94 backdrop-blur-md p-4 shadow-2xl space-y-3">
-          <div className="flex items-start justify-between border-b border-slate-800 pb-2.5">
+        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-80 max-h-[52vh] lg:max-h-[calc(100vh-190px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
+          <div className="px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-start justify-between gap-2">
             <div>
-              <h3 className="font-display text-sm font-bold text-amber-100">
-                {selectedProvTpl.isCapital ? '★ ' : ''}
+              <div className="font-display text-sm font-black uppercase tracking-tight leading-tight">
                 {tText(selectedProvTpl.name, lang)}
-              </h3>
-              <div className="text-xs text-slate-400 mt-0.5">
-                {FACTIONS[selectedProv.owner].flagEmoji} {tText(FACTIONS[selectedProv.owner].shortName, lang)} •{' '}
-                {tText(UI_STRINGS.biomes[selectedProv.biome], lang)}
+              </div>
+              <div className="font-mono-num text-[10px] text-[#CCCCCC] mt-0.5">
+                {selectedProvTpl.lat.toFixed(1)}°N, {selectedProvTpl.lon.toFixed(1)}°E • {selectedProv.owner}
               </div>
             </div>
-            <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-600/40 text-amber-300 font-mono-num text-xs font-bold">
-              {selectedProv.vp} VP
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 text-center text-[11px] font-mono-num">
-            <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-              <div className="text-slate-400">{tText(UI_STRINGS.province.factories, lang)}</div>
-              <div className="font-bold text-amber-300">{selectedProv.factories}</div>
-            </div>
-            <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-              <div className="text-slate-400">{tText(UI_STRINGS.province.forts, lang)}</div>
-              <div className="font-bold text-sky-300">Lv.{selectedProv.forts}</div>
-            </div>
-            <div className="p-1.5 rounded bg-slate-900 border border-slate-800">
-              <div className="text-slate-400">{tText(UI_STRINGS.province.airbase, lang)}</div>
-              <div className="font-bold text-emerald-300">{selectedProv.hasAirbase ? '✓' : '—'}</div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="font-mono-num text-xs font-black px-2 py-0.5 bg-[#D92B2B] text-white">
+                {selectedProv.vp} VP
+              </span>
+              <button
+                onClick={() => setSelectedProvince(null)}
+                className="p-1 hover:text-[#D92B2B] cursor-pointer"
+                aria-label="Close province sheet"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
           </div>
 
-          {/* Own Province Construction & Recruitment */}
-          {selectedProv.owner === strategic.playerFaction && (
-            <div className="space-y-2 border-t border-slate-800 pt-2.5">
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  onClick={() => {
-                    if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'factory')) {
-                      audioService.playOrder();
-                      bumpRev();
-                    }
-                  }}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-amber-200 cursor-pointer"
-                >
-                  <Factory className="w-3 h-3 mx-auto mb-0.5" />
-                  120 IC
-                </button>
-                <button
-                  onClick={() => {
-                    if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'fort')) {
-                      audioService.playOrder();
-                      bumpRev();
-                    }
-                  }}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-semibold text-sky-200 cursor-pointer"
-                >
-                  <Shield className="w-3 h-3 mx-auto mb-0.5" />
-                  90 IC
-                </button>
-                <button
-                  disabled={selectedProv.hasAirbase}
-                  onClick={() => {
-                    if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'airbase')) {
-                      audioService.playOrder();
-                      bumpRev();
-                    }
-                  }}
-                  className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-[10px] font-semibold text-emerald-200 cursor-pointer"
-                >
-                  <Plane className="w-3 h-3 mx-auto mb-0.5" />
-                  140 IC
-                </button>
+          <div className="p-3.5 space-y-3">
+            <div className="grid grid-cols-3 border border-[#111111] divide-x divide-[#111111] text-center font-mono-num bg-[#F4F2EC]">
+              <div className="p-2">
+                <div className="text-[9px] font-bold text-[#525252] uppercase">FACTORIES</div>
+                <div className="text-sm font-black">{selectedProv.factories}</div>
               </div>
-
-              <div className="grid grid-cols-3 gap-1.5">
-                <button
-                  onClick={() => {
-                    if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'infantry')) {
-                      audioService.playOrder();
-                      bumpRev();
-                    }
-                  }}
-                  className="py-1.5 rounded bg-amber-700/80 hover:bg-amber-600 text-[10px] font-bold text-white cursor-pointer"
-                >
-                  +INF (70 IC)
-                </button>
-                <button
-                  onClick={() => {
-                    if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'armor')) {
-                      audioService.playOrder();
-                      bumpRev();
-                    }
-                  }}
-                  className="py-1.5 rounded bg-amber-700/80 hover:bg-amber-600 text-[10px] font-bold text-white cursor-pointer"
-                >
-                  +ARM (140 IC)
-                </button>
-                <button
-                  onClick={() => {
-                    if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'artillery')) {
-                      audioService.playOrder();
-                      bumpRev();
-                    }
-                  }}
-                  className="py-1.5 rounded bg-amber-700/80 hover:bg-amber-600 text-[10px] font-bold text-white cursor-pointer"
-                >
-                  +ART (110 IC)
-                </button>
+              <div className="p-2">
+                <div className="text-[9px] font-bold text-[#525252] uppercase">FORTS</div>
+                <div className="text-sm font-black">LV.{selectedProv.forts}</div>
+              </div>
+              <div className="p-2">
+                <div className="text-[9px] font-bold text-[#525252] uppercase">AIRBASE</div>
+                <div className="text-sm font-black">{selectedProv.hasAirbase ? 'YES' : 'NO'}</div>
               </div>
             </div>
-          )}
 
-          {/* Stationed Armies */}
-          <div className="border-t border-slate-800 pt-2.5 space-y-1.5">
-            <div className="text-[11px] font-bold uppercase text-slate-400">
-              {tText(UI_STRINGS.province.garrison, lang)} ({provArmies.length})
-            </div>
-            {provArmies.length === 0 ? (
-              <div className="text-xs text-slate-500">—</div>
-            ) : (
-              provArmies.map((a) => {
-                const mine = a.factionId === strategic.playerFaction;
-                const active = selectedArmyId === a.id;
-                return (
+            {selectedProv.owner === strategic.playerFaction && (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-3 gap-1">
                   <button
-                    key={a.id}
                     onClick={() => {
-                      if (mine) {
-                        audioService.playClick();
-                        setSelectedArmy(active ? null : a.id);
+                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'factory')) {
+                        audioService.playOrder();
+                        bumpRev();
                       }
                     }}
-                    className={`w-full text-left p-2 rounded-lg border text-xs transition ${
-                      active
-                        ? 'border-amber-400 bg-amber-950/50'
-                        : 'border-slate-800 bg-slate-900/80 hover:border-slate-600'
-                    } ${mine ? 'cursor-pointer' : 'cursor-default'}`}
+                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    <div className="flex items-center justify-between font-bold text-amber-100">
-                      <span>
-                        {FACTIONS[a.factionId].flagEmoji} {a.name}
-                      </span>
-                      {mine && <Swords className="w-3.5 h-3.5 text-amber-400" />}
-                    </div>
-                    <div className="text-[11px] font-mono-num text-slate-300 mt-1">
-                      INF:{a.infantry} ARM:{a.armor} ART:{a.artillery} AIR:{a.airSupport}
-                    </div>
+                    +FAC 120
                   </button>
-                );
-              })
+                  <button
+                    onClick={() => {
+                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'fort')) {
+                        audioService.playOrder();
+                        bumpRev();
+                      }
+                    }}
+                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white font-mono-num text-[10px] font-bold cursor-pointer"
+                  >
+                    +FRT 90
+                  </button>
+                  <button
+                    disabled={selectedProv.hasAirbase}
+                    onClick={() => {
+                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'airbase')) {
+                        audioService.playOrder();
+                        bumpRev();
+                      }
+                    }}
+                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
+                  >
+                    +AIR 140
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    onClick={() => {
+                      if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'infantry')) {
+                        audioService.playOrder();
+                        bumpRev();
+                      }
+                    }}
+                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
+                  >
+                    +INF 70
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'armor')) {
+                        audioService.playOrder();
+                        bumpRev();
+                      }
+                    }}
+                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
+                  >
+                    +ARM 140
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'artillery')) {
+                        audioService.playOrder();
+                        bumpRev();
+                      }
+                    }}
+                    className="py-2 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
+                  >
+                    +ART 110
+                  </button>
+                </div>
+              </div>
             )}
-            <p className="text-[10px] text-slate-400 pt-1">{tText(UI_STRINGS.province.moveHint, lang)}</p>
+
+            <div className="border-t border-[#111111] pt-2.5 space-y-1.5">
+              <div className="font-mono-num text-[10px] font-bold uppercase tracking-wider text-[#525252]">
+                {tText(UI_STRINGS.province.garrison, lang)} ({provArmies.length})
+              </div>
+              {provArmies.length === 0 ? (
+                <div className="font-mono-num text-xs text-[#777777]">NONE</div>
+              ) : (
+                provArmies.map((a) => {
+                  const mine = a.factionId === strategic.playerFaction;
+                  const active = selectedArmyId === a.id;
+                  return (
+                    <button
+                      key={a.id}
+                      onClick={() => {
+                        if (mine) {
+                          audioService.playClick();
+                          setSelectedArmy(active ? null : a.id);
+                        }
+                      }}
+                      className={`w-full text-left p-2.5 border border-[#111111] text-xs transition-colors ${
+                        active ? 'bg-[#D92B2B] text-white' : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
+                      } ${mine ? 'cursor-pointer' : 'cursor-default'}`}
+                    >
+                      <div className="font-bold uppercase flex items-center gap-2">
+                        <span
+                          className="w-2.5 h-2.5 border border-current"
+                          style={{ backgroundColor: FACTIONS[a.factionId].color }}
+                        />
+                        <span className="truncate">{a.name}</span>
+                      </div>
+                      <div className="font-mono-num text-[10px] mt-1 opacity-85">
+                        INF:{a.infantry} ARM:{a.armor} ART:{a.artillery} AIR:{a.airSupport}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+              <p className="text-[10px] text-[#525252] leading-snug">{tText(UI_STRINGS.province.moveHint, lang)}</p>
+            </div>
           </div>
-        </div>
+        </aside>
       )}
 
-      {/* BOTTOM-LEFT MAP MODES */}
-      <div className="absolute bottom-4 left-4 z-20 flex items-center gap-1.5 p-1 rounded-lg bg-[#0d1422]/90 border border-slate-700/80">
-        {(['political', 'bloc', 'resource'] as StrategicMapMode[]).map((m) => (
+      {/* BOTTOM-LEFT TOUCH ZOOM + MAP MODE SWITCHER */}
+      <div className="absolute bottom-3 left-3 md:left-4 z-20 flex flex-col gap-2">
+        <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7] w-fit">
           <button
-            key={m}
-            onClick={() => {
-              audioService.playClick();
-              setMapMode(m);
-            }}
-            className={`px-3 py-1.5 rounded text-xs font-semibold cursor-pointer ${
-              mapMode === m ? 'bg-amber-600 text-slate-950' : 'text-slate-300 hover:bg-slate-800'
-            }`}
+            onClick={() => rendererRef.current?.zoomBy(1.25)}
+            className="w-10 h-10 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+            aria-label="Zoom In"
           >
-            {tText(UI_STRINGS.mapModes[m], lang)}
+            <Plus className="w-4 h-4" />
           </button>
-        ))}
+          <button
+            onClick={() => rendererRef.current?.zoomBy(0.8)}
+            className="w-10 h-10 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+            aria-label="Zoom Out"
+          >
+            <Minus className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => rendererRef.current?.resetView()}
+            className="w-10 h-10 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+            aria-label="Fit World Map"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+          {(['political', 'bloc', 'resource'] as StrategicMapMode[]).map((m) => (
+            <button
+              key={m}
+              onClick={() => {
+                audioService.playClick();
+                setMapMode(m);
+              }}
+              className={`px-3 py-2 font-mono-num text-[10px] md:text-[11px] font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                mapMode === m ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+              }`}
+            >
+              {tText(UI_STRINGS.mapModes[m], lang)}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* BOTTOM-RIGHT NEWS TICKER */}
-      <div className="absolute bottom-4 right-4 z-20 w-96 max-h-36 overflow-y-auto rounded-xl border border-slate-700/80 bg-[#0d1422]/90 backdrop-blur-md p-3 space-y-1.5">
+      {/* BOTTOM-RIGHT SWISS WIRE TICKER (Hidden on very small screens to keep map unobstructed) */}
+      <div className="hidden lg:block absolute bottom-4 right-4 z-20 w-96 max-h-36 overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7] p-3 space-y-1.5">
         {strategic.newsLog.slice(0, 6).map((n) => (
-          <div key={n.id} className="text-[11px] leading-snug text-slate-300 border-b border-slate-800/70 pb-1 last:border-none">
-            <span className="font-mono-num text-amber-400 mr-1.5">[{formatCampaignDate(n.day, lang)}]</span>
+          <div key={n.id} className="text-[11px] leading-snug border-b border-[#111111]/20 pb-1 last:border-none">
+            <span className="font-mono-num font-bold text-[#D92B2B] mr-1.5">
+              [{formatCampaignDate(n.day, lang)}]
+            </span>
             <span>{lang === 'th' ? n.textTh : n.textEn}</span>
           </div>
         ))}
       </div>
 
-      {/* SCRIPTED 1935 CRISIS EVENT MODAL */}
       {strategic.activeEvent && (
         <EventModal
           event={strategic.activeEvent}
@@ -790,7 +846,6 @@ export const StrategicView: React.FC = () => {
         />
       )}
 
-      {/* BATTLE ENGAGEMENT MODAL */}
       {strategic.pendingBattle && (
         <BattlePromptModal
           state={strategic}

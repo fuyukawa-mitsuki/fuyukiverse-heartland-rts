@@ -1,6 +1,12 @@
-import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
-import { BLOCS, FACTIONS } from '../data/factions';
+import { Application, Container, Graphics, Sprite, Text, TextStyle, Texture } from 'pixi.js';
+import { FACTIONS } from '../data/factions';
 import { WORLD_PROVINCES, ProvinceTemplate } from '../data/worldMap';
+import {
+  getProjectedProvincePositions,
+  MAP_HEIGHT,
+  MAP_WIDTH,
+  renderHDWorldMapToCanvas,
+} from '../data/geoProjection';
 import { Language } from '../data/i18n';
 import { StrategicState } from '../engine/strategic/types';
 import { areProvincesConnected } from '../engine/strategic/strategicEngine';
@@ -13,40 +19,20 @@ export interface StrategicRendererCallbacks {
   onOrderArmyMove: (armyId: string, targetProvinceId: string) => void;
 }
 
-/**
- * Stylized continent backdrop silhouettes in 1600x860 world coordinates
- */
-const CONTINENT_SHAPES: number[][] = [
-  // North America
-  [70, 140, 290, 120, 420, 200, 390, 380, 280, 450, 210, 440, 150, 320, 90, 230],
-  // South America
-  [370, 490, 500, 520, 540, 640, 460, 780, 400, 740, 360, 580],
-  // Europe
-  [640, 140, 880, 120, 920, 320, 860, 405, 760, 400, 640, 395, 650, 240],
-  // Africa
-  [635, 425, 895, 435, 975, 560, 885, 770, 785, 750, 695, 595, 625, 495],
-  // Eurasia / Russia / Asia
-  [890, 125, 1420, 155, 1410, 350, 1370, 535, 1250, 600, 1140, 535, 1020, 550, 920, 450, 890, 280],
-  // Japan Archipelago
-  [1430, 330, 1495, 365, 1475, 430, 1420, 415],
-  // Australia
-  [1365, 645, 1525, 645, 1530, 760, 1380, 755],
-];
-
 export class StrategicMapRenderer {
   private app: Application;
   private worldContainer: Container;
-  private bgLayer: Graphics;
+  private mapCanvas: HTMLCanvasElement;
+  private mapTexture: Texture | null = null;
+  private mapSprite: Sprite | null = null;
   private linkLayer: Graphics;
   private provinceLayer: Container;
   private armyLayer: Container;
   private labelLayer: Container;
 
   private callbacks: StrategicRendererCallbacks;
-  private selectedProvinceId: string | null = null;
-  private selectedArmyId: string | null = null;
-  private mapMode: StrategicMapMode = 'political';
-  private lang: Language = 'en';
+  private projectedPositions: Map<string, { x: number; y: number }>;
+  private lastBakedKey = '';
 
   private isDragging = false;
   private dragStart = { x: 0, y: 0 };
@@ -54,23 +40,27 @@ export class StrategicMapRenderer {
   private dragMoved = false;
   private destroyed = false;
 
-  private provinceNodes = new Map<string, { g: Graphics; tpl: ProvinceTemplate }>();
+  private selectedArmyId: string | null = null;
+  private provinceNodes = new Map<string, { g: Graphics; tpl: ProvinceTemplate; pos: { x: number; y: number } }>();
 
   constructor(callbacks: StrategicRendererCallbacks) {
     this.callbacks = callbacks;
     this.app = new Application();
     this.worldContainer = new Container();
-    this.bgLayer = new Graphics();
+    this.mapCanvas = document.createElement('canvas');
+    this.mapCanvas.width = MAP_WIDTH;
+    this.mapCanvas.height = MAP_HEIGHT;
     this.linkLayer = new Graphics();
     this.provinceLayer = new Container();
     this.armyLayer = new Container();
     this.labelLayer = new Container();
+    this.projectedPositions = getProjectedProvincePositions();
   }
 
   async init(mountEl: HTMLElement): Promise<void> {
     await this.app.init({
       resizeTo: mountEl,
-      backgroundColor: 0x0b1626,
+      backgroundColor: 0xdce3eb,
       antialias: true,
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       autoDensity: true,
@@ -80,8 +70,13 @@ export class StrategicMapRenderer {
     mountEl.innerHTML = '';
     mountEl.appendChild(this.app.canvas);
 
+    this.mapTexture = Texture.from(this.mapCanvas);
+    this.mapSprite = new Sprite(this.mapTexture);
+    this.mapSprite.width = MAP_WIDTH;
+    this.mapSprite.height = MAP_HEIGHT;
+
     this.worldContainer.addChild(
-      this.bgLayer,
+      this.mapSprite,
       this.linkLayer,
       this.provinceLayer,
       this.armyLayer,
@@ -89,37 +84,15 @@ export class StrategicMapRenderer {
     );
     this.app.stage.addChild(this.worldContainer);
 
-    // Fit map cleanly centered
-    const scale = Math.min(mountEl.clientWidth / 1600, mountEl.clientHeight / 860) * 0.96;
-    this.worldContainer.scale.set(Math.max(0.55, Math.min(1.15, scale)));
-    this.worldContainer.x = (mountEl.clientWidth - 1600 * this.worldContainer.scale.x) / 2;
-    this.worldContainer.y = (mountEl.clientHeight - 860 * this.worldContainer.scale.y) / 2;
+    // Fit 3200x1640 HD map cleanly inside viewport
+    const scale = Math.min(mountEl.clientWidth / MAP_WIDTH, mountEl.clientHeight / MAP_HEIGHT) * 1.02;
+    this.worldContainer.scale.set(Math.max(0.32, Math.min(1.0, scale)));
+    this.worldContainer.x = (mountEl.clientWidth - MAP_WIDTH * this.worldContainer.scale.x) / 2;
+    this.worldContainer.y = (mountEl.clientHeight - MAP_HEIGHT * this.worldContainer.scale.y) / 2;
 
-    this.drawBackdrop();
     this.drawConnections();
     this.setupProvinces();
     this.attachPointerControls(mountEl);
-  }
-
-  private drawBackdrop(): void {
-    const g = this.bgLayer;
-    g.clear();
-
-    // Ocean gradient backdrop & lat/lon graticule
-    g.rect(0, 0, 1600, 860).fill({ color: 0x0c1a2e });
-
-    // Graticule grid
-    for (let x = 0; x <= 1600; x += 100) {
-      g.moveTo(x, 0).lineTo(x, 860).stroke({ color: 0x1b3250, width: 1, alpha: 0.45 });
-    }
-    for (let y = 0; y <= 860; y += 100) {
-      g.moveTo(0, y).lineTo(1600, y).stroke({ color: 0x1b3250, width: 1, alpha: 0.45 });
-    }
-
-    // Stylized landmass silhouettes
-    for (const poly of CONTINENT_SHAPES) {
-      g.poly(poly).fill({ color: 0x172434, alpha: 0.92 }).stroke({ color: 0x2d4a6c, width: 2, alpha: 0.7 });
-    }
   }
 
   private drawConnections(): void {
@@ -128,23 +101,25 @@ export class StrategicMapRenderer {
     const drawn = new Set<string>();
 
     for (const p of WORLD_PROVINCES) {
+      const from = this.projectedPositions.get(p.id);
+      if (!from) continue;
+
       for (const nid of p.neighbors) {
         const key = p.id < nid ? `${p.id}|${nid}` : `${nid}|${p.id}`;
         if (drawn.has(key)) continue;
         drawn.add(key);
-        const target = WORLD_PROVINCES.find((x) => x.id === nid);
-        if (!target) continue;
-        g.moveTo(p.x, p.y).lineTo(target.x, target.y).stroke({ color: 0x475569, width: 1.8, alpha: 0.6 });
+        const to = this.projectedPositions.get(nid);
+        if (!to) continue;
+        g.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: 0x111111, width: 1.4, alpha: 0.25 });
       }
       for (const sid of p.seaLinks ?? []) {
         const key = p.id < sid ? `sea:${p.id}|${sid}` : `sea:${sid}|${p.id}`;
         if (drawn.has(key)) continue;
         drawn.add(key);
-        const target = WORLD_PROVINCES.find((x) => x.id === sid);
-        if (!target) continue;
-        // Skip wrap-around visual clutter if across the whole canvas
-        if (Math.abs(p.x - target.x) > 1050) continue;
-        g.moveTo(p.x, p.y).lineTo(target.x, target.y).stroke({ color: 0x38bdf8, width: 1.2, alpha: 0.3 });
+        const to = this.projectedPositions.get(sid);
+        if (!to) continue;
+        if (Math.abs(from.x - to.x) > 1900) continue;
+        g.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: 0x1b3b6f, width: 1.3, alpha: 0.28 });
       }
     }
   }
@@ -155,19 +130,21 @@ export class StrategicMapRenderer {
     this.provinceNodes.clear();
 
     const labelStyle = new TextStyle({
-      fontFamily: 'Inter, Noto Sans Thai, sans-serif',
-      fontSize: 10,
-      fill: 0xe2e8f0,
-      stroke: { color: 0x090d16, width: 3 },
-      fontWeight: '600',
+      fontFamily: 'Inter, Helvetica Neue, Noto Sans Thai, sans-serif',
+      fontSize: 16,
+      fill: 0x111111,
+      stroke: { color: 0xf4f2ec, width: 4 },
+      fontWeight: '700',
+      letterSpacing: 0.8,
     });
 
     for (const tpl of WORLD_PROVINCES) {
+      const pos = this.projectedPositions.get(tpl.id) ?? { x: MAP_WIDTH / 2, y: MAP_HEIGHT / 2 };
       const g = new Graphics();
       g.eventMode = 'static';
       g.cursor = 'pointer';
-      g.x = tpl.x;
-      g.y = tpl.y;
+      g.x = pos.x;
+      g.y = pos.y;
       g.on('pointerup', () => {
         if (this.dragMoved) return;
         if (this.selectedArmyId) {
@@ -176,42 +153,101 @@ export class StrategicMapRenderer {
         this.callbacks.onSelectProvince(tpl.id);
       });
       this.provinceLayer.addChild(g);
-      this.provinceNodes.set(tpl.id, { g, tpl });
+      this.provinceNodes.set(tpl.id, { g, tpl, pos });
 
       const lbl = new Text({
-        text: tpl.isCapital ? `★ ${tpl.name.en.split('(')[0].trim()}` : tpl.name.en.split(' ')[0],
+        text: tpl.name.en.split('(')[0].trim().toUpperCase(),
         style: labelStyle,
       });
       lbl.anchor.set(0.5, 0);
-      lbl.x = tpl.x;
-      lbl.y = tpl.y + tpl.radius * 0.68;
+      lbl.x = pos.x;
+      lbl.y = pos.y + 18;
       lbl.label = tpl.id;
       this.labelLayer.addChild(lbl);
     }
   }
 
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartScale = 1;
+  private mountEl: HTMLElement | null = null;
+
+  public zoomBy(factor: number): void {
+    if (this.destroyed || !this.mountEl) return;
+    const cx = this.mountEl.clientWidth / 2;
+    const cy = this.mountEl.clientHeight / 2;
+    const oldScale = this.worldContainer.scale.x;
+    const newScale = Math.max(0.28, Math.min(2.6, oldScale * factor));
+    const ratio = newScale / oldScale;
+    this.worldContainer.scale.set(newScale);
+    this.worldContainer.x = cx - (cx - this.worldContainer.x) * ratio;
+    this.worldContainer.y = cy - (cy - this.worldContainer.y) * ratio;
+  }
+
+  public resetView(): void {
+    if (this.destroyed || !this.mountEl) return;
+    const scale = Math.min(this.mountEl.clientWidth / MAP_WIDTH, this.mountEl.clientHeight / MAP_HEIGHT) * 1.02;
+    this.worldContainer.scale.set(Math.max(0.28, Math.min(1.0, scale)));
+    this.worldContainer.x = (this.mountEl.clientWidth - MAP_WIDTH * this.worldContainer.scale.x) / 2;
+    this.worldContainer.y = (this.mountEl.clientHeight - MAP_HEIGHT * this.worldContainer.scale.y) / 2;
+  }
+
   private attachPointerControls(mountEl: HTMLElement): void {
+    this.mountEl = mountEl;
     const canvas = this.app.canvas;
+    canvas.style.touchAction = 'none';
 
     const onPointerDown = (e: PointerEvent) => {
-      if (e.button !== 0 && e.button !== 1) return;
-      this.isDragging = true;
-      this.dragMoved = false;
-      this.dragStart = { x: e.clientX, y: e.clientY };
-      this.worldStart = { x: this.worldContainer.x, y: this.worldContainer.y };
+      if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size === 1) {
+        this.isDragging = true;
+        this.dragMoved = false;
+        this.dragStart = { x: e.clientX, y: e.clientY };
+        this.worldStart = { x: this.worldContainer.x, y: this.worldContainer.y };
+      } else if (this.activePointers.size === 2) {
+        this.isDragging = false;
+        this.dragMoved = true;
+        const pts = Array.from(this.activePointers.values());
+        this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.pinchStartScale = this.worldContainer.scale.x;
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (!this.activePointers.has(e.pointerId)) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (this.activePointers.size === 2 && this.pinchStartDist > 0) {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const rect = mountEl.getBoundingClientRect();
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+
+        const oldScale = this.worldContainer.scale.x;
+        const newScale = Math.max(0.28, Math.min(2.6, this.pinchStartScale * (dist / this.pinchStartDist)));
+        const ratio = newScale / oldScale;
+        this.worldContainer.scale.set(newScale);
+        this.worldContainer.x = midX - (midX - this.worldContainer.x) * ratio;
+        this.worldContainer.y = midY - (midY - this.worldContainer.y) * ratio;
+        this.dragMoved = true;
+        return;
+      }
+
       if (!this.isDragging) return;
       const dx = e.clientX - this.dragStart.x;
       const dy = e.clientY - this.dragStart.y;
-      if (Math.hypot(dx, dy) > 5) this.dragMoved = true;
+      if (Math.hypot(dx, dy) > 8) this.dragMoved = true;
       this.worldContainer.x = this.worldStart.x + dx;
       this.worldContainer.y = this.worldStart.y + dy;
     };
 
-    const onPointerUp = () => {
-      this.isDragging = false;
+    const onPointerUp = (e: PointerEvent) => {
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size < 2) this.pinchStartDist = 0;
+      if (this.activePointers.size === 0) this.isDragging = false;
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -221,8 +257,8 @@ export class StrategicMapRenderer {
       const my = e.clientY - rect.top;
 
       const oldScale = this.worldContainer.scale.x;
-      const factor = e.deltaY < 0 ? 1.12 : 0.89;
-      const newScale = Math.max(0.45, Math.min(2.2, oldScale * factor));
+      const factor = e.deltaY < 0 ? 1.15 : 0.87;
+      const newScale = Math.max(0.28, Math.min(2.6, oldScale * factor));
       const ratio = newScale / oldScale;
 
       this.worldContainer.scale.set(newScale);
@@ -233,6 +269,7 @@ export class StrategicMapRenderer {
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     canvas.addEventListener('wheel', onWheel, { passive: false });
   }
 
@@ -244,27 +281,26 @@ export class StrategicMapRenderer {
     lang: Language
   ): void {
     if (this.destroyed) return;
-    this.selectedProvinceId = selectedProvinceId;
     this.selectedArmyId = selectedArmyId;
-    this.mapMode = mapMode;
-    this.lang = lang;
+
+    // Re-bake HD 50m Natural Earth vector map only when ownership, mode, or selection changes
+    const ownerSig = Object.values(state.provinces)
+      .map((p) => p.owner)
+      .join(',');
+    const bakeKey = `${mapMode}|${selectedProvinceId ?? ''}|${ownerSig}`;
+    if (bakeKey !== this.lastBakedKey && this.mapTexture) {
+      this.lastBakedKey = bakeKey;
+      renderHDWorldMapToCanvas(this.mapCanvas, state, mapMode, selectedProvinceId);
+      this.mapTexture.source.update();
+    }
 
     const selectedArmy = selectedArmyId ? state.armies.find((a) => a.id === selectedArmyId) : null;
 
-    // 1. Update province hex/circle colors & selection highlights
+    // 1. Swiss geometric province markers
     for (const [pid, { g, tpl }] of this.provinceNodes.entries()) {
       const prov = state.provinces[pid];
       if (!prov) continue;
       g.clear();
-
-      let fillColor = FACTIONS[prov.owner].hexColor;
-      if (mapMode === 'bloc') {
-        const blocId = state.factions[prov.owner].blocId;
-        fillColor = BLOCS[blocId].hexColor;
-      } else if (mapMode === 'resource') {
-        const score = prov.baseIndustry + prov.baseOil * 1.4;
-        fillColor = score >= 32 ? 0xf59e0b : score >= 22 ? 0x10b981 : 0x334155;
-      }
 
       const isSelected = pid === selectedProvinceId;
       const isReachable =
@@ -272,72 +308,77 @@ export class StrategicMapRenderer {
         selectedArmy.provinceId !== pid &&
         areProvincesConnected(selectedArmy.provinceId, pid);
 
-      // Draw hexagonal territory token
-      const r = tpl.radius * 0.72;
-      const hexPts: number[] = [];
-      for (let i = 0; i < 6; i++) {
-        const a = (Math.PI / 3) * i - Math.PI / 6;
-        hexPts.push(Math.cos(a) * r, Math.sin(a) * r);
+      // Generous invisible hit area for effortless clicking
+      g.circle(0, 0, 24).fill({ color: 0x000000, alpha: 0.001 });
+
+      const size = tpl.isCapital ? 13 : 9;
+      if (isSelected) {
+        g.rect(-size - 6, -size - 6, (size + 6) * 2, (size + 6) * 2).stroke({
+          color: 0xd92b2b,
+          width: 3.5,
+        });
+      } else if (isReachable) {
+        g.rect(-size - 5, -size - 5, (size + 5) * 2, (size + 5) * 2).stroke({
+          color: 0x1b3b6f,
+          width: 3,
+        });
       }
 
-      g.poly(hexPts)
-        .fill({ color: fillColor, alpha: isSelected ? 0.96 : 0.8 })
-        .stroke({
-          color: isSelected ? 0xfef08a : isReachable ? 0x38bdf8 : 0x0f172a,
-          width: isSelected ? 3.2 : isReachable ? 2.4 : 1.5,
-        });
+      g.rect(-size, -size, size * 2, size * 2)
+        .fill({ color: tpl.isCapital ? 0x111111 : 0xf4f2ec })
+        .stroke({ color: 0x111111, width: 2.2 });
 
-      // Capital gold ring
       if (tpl.isCapital) {
-        g.circle(0, 0, r * 0.35).fill({ color: 0xfbbf24, alpha: 0.95 });
+        g.rect(-4, -4, 8, 8).fill({ color: 0xd92b2b });
+      } else {
+        g.rect(-3.5, -3.5, 7, 7).fill({ color: FACTIONS[prov.owner].hexColor });
       }
     }
 
-    // Update province labels for language
+    // Update labels
     for (const child of this.labelLayer.children) {
       if (child instanceof Text) {
         const tpl = WORLD_PROVINCES.find((p) => p.id === child.label);
         if (tpl) {
           const raw = lang === 'th' ? tpl.name.th : tpl.name.en;
           const short = raw.split('(')[0].trim();
-          child.text = tpl.isCapital ? `★ ${short.slice(0, 14)}` : short.slice(0, 11);
+          child.text = tpl.isCapital ? short.toUpperCase().slice(0, 16) : short.toUpperCase().slice(0, 12);
         }
       }
     }
 
-    // 2. Render armies & movement vectors
+    // 2. Swiss NATO-style geometric army counters
     this.armyLayer.removeChildren();
     const badgeStyle = new TextStyle({
       fontFamily: 'JetBrains Mono, monospace',
-      fontSize: 10,
-      fill: 0xffffff,
+      fontSize: 15,
+      fill: 0x111111,
       fontWeight: '700',
     });
 
     for (const army of state.armies) {
-      const fromTpl = WORLD_PROVINCES.find((p) => p.id === army.provinceId);
-      if (!fromTpl) continue;
+      const from = this.projectedPositions.get(army.provinceId);
+      if (!from) continue;
 
-      let ax = fromTpl.x;
-      let ay = fromTpl.y - 10;
+      let ax = from.x;
+      let ay = from.y - 26;
 
       if (army.targetProvinceId) {
-        const toTpl = WORLD_PROVINCES.find((p) => p.id === army.targetProvinceId);
-        if (toTpl) {
-          // Draw animated march arrow
+        const to = this.projectedPositions.get(army.targetProvinceId);
+        if (to) {
           const arrow = new Graphics();
           arrow
-            .moveTo(fromTpl.x, fromTpl.y)
-            .lineTo(toTpl.x, toTpl.y)
+            .moveTo(from.x, from.y)
+            .lineTo(to.x, to.y)
             .stroke({
-              color: army.factionId === state.playerFaction ? 0xfbbf24 : 0xef4444,
-              width: 2.5,
-              alpha: 0.85,
+              color: army.factionId === state.playerFaction ? 0xd92b2b : 0x111111,
+              width: 3.5,
+              alpha: 0.9,
             });
           this.armyLayer.addChild(arrow);
 
-          ax = fromTpl.x + (toTpl.x - fromTpl.x) * army.moveProgress;
-          ay = fromTpl.y + (toTpl.y - fromTpl.y) * army.moveProgress - 10;
+          ax = from.x + (to.x - from.x) * army.moveProgress;
+          ay = from.y + (to.y - from.y) * army.moveProgress - 26;
         }
       }
 
@@ -358,15 +399,15 @@ export class StrategicMapRenderer {
       });
 
       const bg = new Graphics();
-      bg.roundRect(-16, -9, 32, 18, 4)
-        .fill({ color: FACTIONS[army.factionId].hexColor, alpha: 0.96 })
-        .stroke({
-          color: isSelected ? 0xfef08a : isPlayer ? 0xf8fafc : 0x0f172a,
-          width: isSelected ? 2.5 : 1.4,
-        });
+      // Crisp Swiss rectangular military chit with left color strip
+      bg.rect(-26, -13, 52, 26)
+        .fill({ color: 0xfafaf7 })
+        .stroke({ color: isSelected ? 0xd92b2b : 0x111111, width: isSelected ? 3.5 : 2 });
+      bg.rect(-26, -13, 10, 26).fill({ color: FACTIONS[army.factionId].hexColor });
 
       const txt = new Text({ text: `${totalDivs}`, style: badgeStyle });
       txt.anchor.set(0.5, 0.5);
+      txt.x = 5;
       token.addChild(bg, txt);
       this.armyLayer.addChild(token);
     }

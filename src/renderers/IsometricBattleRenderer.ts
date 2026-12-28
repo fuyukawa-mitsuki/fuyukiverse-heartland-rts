@@ -178,8 +178,51 @@ export class IsometricBattleRenderer {
     this.terrainBaked = true;
   }
 
+  private touchMode: 'select' | 'order' | 'pan' = 'select';
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartScale = 1;
+  private mountEl: HTMLElement | null = null;
+
+  public setTouchMode(mode: 'select' | 'order' | 'pan'): void {
+    this.touchMode = mode;
+  }
+
+  public zoomBy(factor: number): void {
+    if (this.destroyed || !this.mountEl) return;
+    const cx = this.mountEl.clientWidth / 2;
+    const cy = this.mountEl.clientHeight / 2;
+    const oldScale = this.worldContainer.scale.x;
+    const newScale = Math.max(0.42, Math.min(1.65, oldScale * factor));
+    const ratio = newScale / oldScale;
+    this.worldContainer.scale.set(newScale);
+    this.worldContainer.x = cx - (cx - this.worldContainer.x) * ratio;
+    this.worldContainer.y = cy - (cy - this.worldContainer.y) * ratio;
+  }
+
+  private issueOrderAt(gPos: { x: number; y: number }): void {
+    if (!this.latestState) return;
+    const enemyUnit = this.latestState.units.find(
+      (u) => u.team === 'enemy' && Math.hypot(u.x - gPos.x, u.y - gPos.y) < 1.5
+    );
+    if (enemyUnit) {
+      this.callbacks.onRightClickEnemy(enemyUnit.id);
+      return;
+    }
+    const enemyBld = this.latestState.buildings.find(
+      (b) => b.team === 'enemy' && Math.hypot(b.gx + 0.5 - gPos.x, b.gy + 0.5 - gPos.y) < 2.0
+    );
+    if (enemyBld) {
+      this.callbacks.onRightClickEnemy(enemyBld.id);
+      return;
+    }
+    this.callbacks.onRightClickGround(gPos.x, gPos.y);
+  }
+
   private attachControls(mountEl: HTMLElement): void {
+    this.mountEl = mountEl;
     const canvas = this.app.canvas;
+    canvas.style.touchAction = 'none';
 
     const onContextMenu = (e: MouseEvent) => e.preventDefault();
     canvas.addEventListener('contextmenu', onContextMenu);
@@ -191,11 +234,24 @@ export class IsometricBattleRenderer {
 
     const onPointerDown = (e: PointerEvent) => {
       if (!this.latestState) return;
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      // 2-finger pinch-to-zoom on touchscreens
+      if (this.activePointers.size === 2) {
+        this.isBoxSelecting = false;
+        this.isPanning = false;
+        this.selectionBoxLayer.clear();
+        const pts = Array.from(this.activePointers.values());
+        this.pinchStartDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        this.pinchStartScale = this.worldContainer.scale.x;
+        return;
+      }
+
       const gPos = this.screenToGrid(e.clientX, e.clientY);
       const gx = Math.floor(gPos.x);
       const gy = Math.floor(gPos.y);
 
-      if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+      if (e.button === 1 || (e.button === 0 && e.shiftKey) || (e.button === 0 && this.touchMode === 'pan')) {
         this.isPanning = true;
         this.panStart = { x: e.clientX, y: e.clientY };
         this.worldStart = { x: this.worldContainer.x, y: this.worldContainer.y };
@@ -211,6 +267,10 @@ export class IsometricBattleRenderer {
           this.callbacks.onPlaceBuildingClick(gx, gy);
           return;
         }
+        if (this.touchMode === 'order') {
+          this.issueOrderAt(gPos);
+          return;
+        }
         const rect = canvas.getBoundingClientRect();
         this.isBoxSelecting = true;
         this.boxStart = { x: e.clientX - rect.left, y: e.clientY - rect.top };
@@ -218,26 +278,30 @@ export class IsometricBattleRenderer {
       }
 
       if (e.button === 2) {
-        // Check if right-clicked an enemy unit or building
-        const enemyUnit = this.latestState.units.find(
-          (u) => u.team === 'enemy' && Math.hypot(u.x - gPos.x, u.y - gPos.y) < 1.3
-        );
-        if (enemyUnit) {
-          this.callbacks.onRightClickEnemy(enemyUnit.id);
-          return;
-        }
-        const enemyBld = this.latestState.buildings.find(
-          (b) => b.team === 'enemy' && Math.hypot(b.gx + 0.5 - gPos.x, b.gy + 0.5 - gPos.y) < 1.8
-        );
-        if (enemyBld) {
-          this.callbacks.onRightClickEnemy(enemyBld.id);
-          return;
-        }
-        this.callbacks.onRightClickGround(gPos.x, gPos.y);
+        this.issueOrderAt(gPos);
       }
     };
 
     const onPointerMove = (e: PointerEvent) => {
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (this.activePointers.size === 2 && this.pinchStartDist > 0) {
+        const pts = Array.from(this.activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const rect = mountEl.getBoundingClientRect();
+        const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+        const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+        const oldScale = this.worldContainer.scale.x;
+        const newScale = Math.max(0.42, Math.min(1.65, this.pinchStartScale * (dist / this.pinchStartDist)));
+        const ratio = newScale / oldScale;
+        this.worldContainer.scale.set(newScale);
+        this.worldContainer.x = midX - (midX - this.worldContainer.x) * ratio;
+        this.worldContainer.y = midY - (midY - this.worldContainer.y) * ratio;
+        return;
+      }
+
       const gPos = this.screenToGrid(e.clientX, e.clientY);
       this.hoverGrid = { x: Math.floor(gPos.x), y: Math.floor(gPos.y) };
 
@@ -251,6 +315,9 @@ export class IsometricBattleRenderer {
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      this.activePointers.delete(e.pointerId);
+      if (this.activePointers.size < 2) this.pinchStartDist = 0;
+
       if (this.isPanning) {
         this.isPanning = false;
         return;
@@ -262,18 +329,17 @@ export class IsometricBattleRenderer {
       const dx = Math.abs(this.boxCurrent.x - this.boxStart.x);
       const dy = Math.abs(this.boxCurrent.y - this.boxStart.y);
 
-      if (dx < 8 && dy < 8) {
-        // Single click selection
+      if (dx < 10 && dy < 10) {
         const gPos = this.screenToGrid(e.clientX, e.clientY);
         const clickedUnit = this.latestState.units.find(
-          (u) => u.team === 'player' && Math.hypot(u.x - gPos.x, u.y - gPos.y) < 1.2
+          (u) => u.team === 'player' && Math.hypot(u.x - gPos.x, u.y - gPos.y) < 1.5
         );
         if (clickedUnit) {
           this.callbacks.onSelectEntities([clickedUnit.id], null);
           return;
         }
         const clickedBld = this.latestState.buildings.find(
-          (b) => b.team === 'player' && Math.hypot(b.gx + 0.5 - gPos.x, b.gy + 0.5 - gPos.y) < 1.6
+          (b) => b.team === 'player' && Math.hypot(b.gx + 0.5 - gPos.x, b.gy + 0.5 - gPos.y) < 1.8
         );
         if (clickedBld) {
           this.callbacks.onSelectEntities([], clickedBld.id);
@@ -281,7 +347,6 @@ export class IsometricBattleRenderer {
         }
         this.callbacks.onSelectEntities([], null);
       } else {
-        // Box select player units
         const minX = Math.min(this.boxStart.x, this.boxCurrent.x);
         const maxX = Math.max(this.boxStart.x, this.boxCurrent.x);
         const minY = Math.min(this.boxStart.y, this.boxCurrent.y);
@@ -308,7 +373,7 @@ export class IsometricBattleRenderer {
       const my = e.clientY - rect.top;
       const oldScale = this.worldContainer.scale.x;
       const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      const newScale = Math.max(0.45, Math.min(1.6, oldScale * factor));
+      const newScale = Math.max(0.42, Math.min(1.65, oldScale * factor));
       const ratio = newScale / oldScale;
       this.worldContainer.scale.set(newScale);
       this.worldContainer.x = mx - (mx - this.worldContainer.x) * ratio;
@@ -318,6 +383,7 @@ export class IsometricBattleRenderer {
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
     canvas.addEventListener('wheel', onWheel, { passive: false });
   }
 

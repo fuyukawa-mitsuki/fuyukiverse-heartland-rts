@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Swords } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight } from 'lucide-react';
 import { FACTIONS, FactionId, PLAYABLE_FACTIONS } from '../data/factions';
 import { BiomeType } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
@@ -15,124 +15,131 @@ export const SkirmishSetup: React.FC = () => {
   const [biome, setBiome] = useState<BiomeType>('steppe');
 
   return (
-    <div className="h-screen w-screen bg-[#080d17] text-slate-100 flex flex-col items-center justify-center p-6">
-      <div className="w-full max-w-2xl rounded-2xl border border-amber-500/30 bg-[#0e1524] p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-6">
-          <div className="flex items-center gap-3">
-            <Swords className="w-6 h-6 text-amber-400" />
-            <div>
-              <h1 className="font-display text-xl font-bold text-amber-200">
-                {tText(UI_STRINGS.skirmishBattle, lang)}
-              </h1>
-              <p className="text-xs text-slate-400">
-                {lang === 'th'
-                  ? 'เข้าสู่สมรภูมิไอโซเมตริกสร้างฐาน 40×40 ทันที'
-                  : 'Jump directly into a 40×40 2D Isometric Base-Building RTS battle'}
-              </p>
-            </div>
-          </div>
+    <div className="h-screen w-screen bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
+      <header className="h-12 border-b-2 border-[#111111] flex items-stretch justify-between bg-[#FAFAF7]">
+        <div className="flex items-stretch">
           <button
             onClick={() => {
               audioService.playClick();
               goToScreen('title');
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+            className="px-4 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] flex items-center gap-2 text-xs font-bold uppercase tracking-wider cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             {tText(UI_STRINGS.back, lang)}
           </button>
+          <div className="px-5 flex items-center gap-3">
+            <span className="font-mono-num text-xs font-bold px-1.5 py-0.5 bg-[#111111] text-[#FAFAF7]">
+              MODE 02
+            </span>
+            <h1 className="font-display text-sm font-black uppercase tracking-[0.08em]">
+              {tText(UI_STRINGS.skirmishBattle, lang)}
+            </h1>
+          </div>
         </div>
+      </header>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-5">
-          <div>
-            <label className="block text-xs font-bold uppercase text-sky-300 mb-2">
-              {lang === 'th' ? 'ฝ่ายของคุณ' : 'Your Great Power'}
-            </label>
-            <div className="space-y-1.5">
-              {PLAYABLE_FACTIONS.map((fid) => (
+      <main className="flex-1 flex items-center justify-center p-6 overflow-y-auto">
+        <div className="w-full max-w-3xl border-2 border-[#111111] bg-[#FAFAF7]">
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x-2 divide-[#111111]">
+            <div className="p-5">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#1B3B6F] mb-3">
+                01 // {lang === 'th' ? 'ฝ่ายของคุณ' : 'PLAYER FORCE'}
+              </div>
+              <div className="divide-y divide-[#111111] border border-[#111111]">
+                {PLAYABLE_FACTIONS.map((fid) => (
+                  <button
+                    key={fid}
+                    onClick={() => {
+                      audioService.playClick();
+                      setPlayerFac(fid);
+                      if (fid === enemyFac) {
+                        setEnemyFac(PLAYABLE_FACTIONS.find((x) => x !== fid) ?? 'RUS');
+                      }
+                    }}
+                    className={`w-full text-left px-3 py-2 text-xs font-bold uppercase flex items-center gap-2.5 cursor-pointer transition-colors ${
+                      playerFac === fid
+                        ? 'bg-[#111111] text-[#FAFAF7]'
+                        : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 border border-current shrink-0"
+                      style={{ backgroundColor: FACTIONS[fid].color }}
+                    />
+                    <span className="font-mono-num opacity-65">{fid}</span>
+                    <span className="truncate">{tText(FACTIONS[fid].shortName, lang)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-5">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#D92B2B] mb-3">
+                02 // {lang === 'th' ? 'ฝ่ายศัตรู (AI)' : 'HOSTILE FORCE (AI)'}
+              </div>
+              <div className="divide-y divide-[#111111] border border-[#111111]">
+                {PLAYABLE_FACTIONS.map((fid) => (
+                  <button
+                    key={fid}
+                    disabled={fid === playerFac}
+                    onClick={() => {
+                      audioService.playClick();
+                      setEnemyFac(fid);
+                    }}
+                    className={`w-full text-left px-3 py-2 text-xs font-bold uppercase flex items-center gap-2.5 cursor-pointer disabled:opacity-25 transition-colors ${
+                      enemyFac === fid
+                        ? 'bg-[#D92B2B] text-[#FAFAF7]'
+                        : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
+                    }`}
+                  >
+                    <span
+                      className="w-3 h-3 border border-current shrink-0"
+                      style={{ backgroundColor: FACTIONS[fid].color }}
+                    />
+                    <span className="font-mono-num opacity-65">{fid}</span>
+                    <span className="truncate">{tText(FACTIONS[fid].shortName, lang)}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Terrain Selector */}
+          <div className="p-5 border-t-2 border-[#111111] bg-[#F4F2EC]">
+            <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#525252] mb-2.5">
+              03 // {tText(UI_STRINGS.province.biome, lang)}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {BIOMES.map((b) => (
                 <button
-                  key={fid}
+                  key={b}
                   onClick={() => {
                     audioService.playClick();
-                    setPlayerFac(fid);
-                    if (fid === enemyFac) {
-                      setEnemyFac(PLAYABLE_FACTIONS.find((x) => x !== fid) ?? 'RUS');
-                    }
+                    setBiome(b);
                   }}
-                  className={`w-full text-left px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-2 cursor-pointer ${
-                    playerFac === fid
-                      ? 'border-sky-400 bg-sky-950/50 text-sky-100'
-                      : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
+                  className={`px-3 py-1.5 border border-[#111111] text-xs font-bold uppercase cursor-pointer transition-colors ${
+                    biome === b ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'
                   }`}
                 >
-                  <span>{FACTIONS[fid].flagEmoji}</span>
-                  <span>{tText(FACTIONS[fid].name, lang)}</span>
+                  {tText(UI_STRINGS.biomes[b], lang)}
                 </button>
               ))}
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold uppercase text-rose-300 mb-2">
-              {lang === 'th' ? 'ฝ่ายศัตรู (AI)' : 'Enemy Great Power (AI)'}
-            </label>
-            <div className="space-y-1.5">
-              {PLAYABLE_FACTIONS.map((fid) => (
-                <button
-                  key={fid}
-                  disabled={fid === playerFac}
-                  onClick={() => {
-                    audioService.playClick();
-                    setEnemyFac(fid);
-                  }}
-                  className={`w-full text-left px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-2 cursor-pointer disabled:opacity-30 ${
-                    enemyFac === fid
-                      ? 'border-rose-400 bg-rose-950/50 text-rose-100'
-                      : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
-                  }`}
-                >
-                  <span>{FACTIONS[fid].flagEmoji}</span>
-                  <span>{tText(FACTIONS[fid].name, lang)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
+          <button
+            onClick={() => {
+              audioService.playOrder();
+              startSkirmishBattle(playerFac, enemyFac, biome);
+            }}
+            className="w-full py-4 border-t-2 border-[#111111] bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-display text-sm font-black uppercase tracking-[0.12em] flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <span>{tText(UI_STRINGS.battle.enterIsometric, lang)}</span>
+            <ArrowUpRight className="w-4 h-4" />
+          </button>
         </div>
-
-        <div className="mb-6">
-          <label className="block text-xs font-bold uppercase text-amber-300 mb-2">
-            {tText(UI_STRINGS.province.biome, lang)}
-          </label>
-          <div className="flex flex-wrap gap-2">
-            {BIOMES.map((b) => (
-              <button
-                key={b}
-                onClick={() => {
-                  audioService.playClick();
-                  setBiome(b);
-                }}
-                className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
-                  biome === b
-                    ? 'border-amber-400 bg-amber-950/50 text-amber-200'
-                    : 'border-slate-700 bg-slate-900 text-slate-300'
-                }`}
-              >
-                {tText(UI_STRINGS.biomes[b], lang)}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <button
-          onClick={() => {
-            audioService.playOrder();
-            startSkirmishBattle(playerFac, enemyFac, biome);
-          }}
-          className="w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-600 to-amber-500 hover:from-amber-500 hover:to-amber-400 text-slate-950 font-bold text-sm tracking-wide cursor-pointer"
-        >
-          {tText(UI_STRINGS.battle.enterIsometric, lang)}
-        </button>
-      </div>
+      </main>
     </div>
   );
 };
