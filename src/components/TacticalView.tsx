@@ -233,39 +233,36 @@ export const TacticalView: React.FC = () => {
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#090d14] text-[#111111] select-none">
-      {/* PixiJS 2D Isometric Battlefield */}
-      <div ref={mountRef} className="absolute inset-0 touch-none" />
-
+    <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#090d14] text-[#111111] select-none">
       {/* TOP SWISS TACTICAL STATUS BAR */}
-      <header className="absolute top-0 left-0 right-0 z-20 h-12 bg-[#FAFAF7] border-b-2 border-[#111111] flex items-stretch justify-between">
+      <header className="shrink-0 z-20 h-11 bg-[#FAFAF7] border-b-2 border-[#111111] flex items-stretch justify-between">
         <div className="flex items-center gap-2.5 px-3 md:px-4 border-r-2 border-[#111111] bg-[#111111] text-[#FAFAF7]">
-          <span className="w-3 h-3 bg-[#D92B2B] shrink-0" />
+          <span className="w-2.5 h-2.5 bg-[#D92B2B] shrink-0" />
           <div>
             <div className="font-display text-[11px] md:text-xs font-black uppercase tracking-wider leading-none truncate max-w-[120px] sm:max-w-none">
               {lang === 'th' ? activeTacticalConfig.provinceNameTh : activeTacticalConfig.provinceNameEn}
             </div>
-            <div className="font-mono-num text-[9px] md:text-[10px] text-[#CCCCCC] mt-0.5">
+            <div className="font-mono-num text-[9px] text-[#CCCCCC] mt-0.5">
               {playerDef.id} VS {enemyDef.id}
             </div>
           </div>
         </div>
 
         {st && (
-          <div className="flex items-center gap-2 md:gap-5 font-mono-num text-xs px-2 md:px-4">
+          <div className="flex items-center gap-2 md:gap-4 font-mono-num text-xs px-2 md:px-3">
             <div className="hidden sm:flex items-center gap-2">
               <span className="font-black text-[#1B3B6F]">{Math.ceil(st.playerTickets)}</span>
-              <div className="w-16 md:w-24 h-3 border border-[#111111] bg-[#E8E4DA]">
+              <div className="w-16 md:w-24 h-2.5 border border-[#111111] bg-[#E8E4DA]">
                 <div className="h-full bg-[#1B3B6F]" style={{ width: `${(st.playerTickets / 300) * 100}%` }} />
               </div>
               <span className="text-[10px] font-bold">VP</span>
-              <div className="w-16 md:w-24 h-3 border border-[#111111] bg-[#E8E4DA]">
+              <div className="w-16 md:w-24 h-2.5 border border-[#111111] bg-[#E8E4DA]">
                 <div className="h-full bg-[#D92B2B]" style={{ width: `${(st.enemyTickets / 300) * 100}%` }} />
               </div>
               <span className="font-black text-[#D92B2B]">{Math.ceil(st.enemyTickets)}</span>
             </div>
 
-            <div className="px-2.5 py-1 border-2 border-[#111111] bg-[#F4F2EC] font-black text-[11px] md:text-xs">
+            <div className="px-2 py-0.5 border-2 border-[#111111] bg-[#F4F2EC] font-black text-[11px]">
               REQ: {Math.floor(st.playerRequisition)}
             </div>
           </div>
@@ -279,7 +276,7 @@ export const TacticalView: React.FC = () => {
                 audioService.playClick();
                 setTick((t) => t + 1);
               }}
-              className="px-2.5 md:px-3 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
+              className="px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
             >
               {st.paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
             </button>
@@ -292,13 +289,13 @@ export const TacticalView: React.FC = () => {
           </button>
           <button
             onClick={() => setMuted(audioService.toggleMute())}
-            className="hidden sm:flex items-center px-3 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
+            className="hidden sm:flex items-center px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
           >
             {muted ? <VolumeX className="w-4 h-4 text-[#D92B2B]" /> : <Volume2 className="w-4 h-4" />}
           </button>
           <button
             onClick={() => handleFinishBattle(true)}
-            className="px-2.5 md:px-3.5 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] md:text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+            className="px-2.5 md:px-3 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{tText(UI_STRINGS.battle.retreat, lang)}</span>
@@ -306,75 +303,80 @@ export const TacticalView: React.FC = () => {
         </div>
       </header>
 
-      {/* SWISS TOUCH-SCREEN RTS CONTROL STRIP (Works seamlessly on mobile, tablet & desktop) */}
-      <div className="absolute bottom-46 lg:bottom-48 left-3 right-3 z-20 flex items-center justify-between pointer-events-none">
-        <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
-          <button
-            onClick={() => setTouchMode('select')}
-            className={`px-3 py-2.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1.5 cursor-pointer ${
-              touchMode === 'select' ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
-            }`}
-          >
-            <MousePointer2 className="w-3.5 h-3.5" />
-            <span>{lang === 'th' ? 'เลือก' : 'SELECT'}</span>
-          </button>
-          <button
-            onClick={() => setTouchMode('order')}
-            className={`px-3 py-2.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1.5 cursor-pointer ${
-              touchMode === 'order' ? 'bg-[#D92B2B] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
-            }`}
-          >
-            <Crosshair className="w-3.5 h-3.5" />
-            <span>{lang === 'th' ? 'เดิน/ตี' : 'MOVE/ATK'}</span>
-          </button>
-          <button
-            onClick={() => setTouchMode('pan')}
-            className={`px-3 py-2.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1.5 cursor-pointer ${
-              touchMode === 'pan' ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
-            }`}
-          >
-            <Hand className="w-3.5 h-3.5" />
-            <span>{lang === 'th' ? 'เลื่อน' : 'PAN'}</span>
-          </button>
-          <button
-            onClick={handleSelectAllUnits}
-            className="px-3 py-2.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>ALL</span>
-          </button>
-        </div>
+      {/* MIDDLE: PIXIJS 2D ISOMETRIC BATTLEFIELD + FLOATING TOUCH ACTION BAR */}
+      <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+        <div ref={mountRef} className="absolute inset-0 touch-none" />
 
-        <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
-          <button
-            onClick={() => rendererRef.current?.zoomBy(1.2)}
-            className="w-10 h-10 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
-            aria-label="Zoom In"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-          <button
-            onClick={() => rendererRef.current?.zoomBy(0.84)}
-            className="w-10 h-10 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
-            aria-label="Zoom Out"
-          >
-            <Minus className="w-4 h-4" />
-          </button>
+        {/* SWISS TOUCH-SCREEN RTS CONTROL STRIP pinned cleanly inside battlefield */}
+        <div className="absolute bottom-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between pointer-events-none">
+          <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+            <button
+              onClick={() => setTouchMode('select')}
+              className={`px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                touchMode === 'select' ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+              }`}
+            >
+              <MousePointer2 className="w-3.5 h-3.5" />
+              <span>{lang === 'th' ? 'เลือก' : 'SELECT'}</span>
+            </button>
+            <button
+              onClick={() => setTouchMode('order')}
+              className={`px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                touchMode === 'order' ? 'bg-[#D92B2B] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+              }`}
+            >
+              <Crosshair className="w-3.5 h-3.5" />
+              <span>{lang === 'th' ? 'เดิน/ตี' : 'MOVE/ATK'}</span>
+            </button>
+            <button
+              onClick={() => setTouchMode('pan')}
+              className={`px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                touchMode === 'pan' ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+              }`}
+            >
+              <Hand className="w-3.5 h-3.5" />
+              <span>{lang === 'th' ? 'เลื่อน' : 'PAN'}</span>
+            </button>
+            <button
+              onClick={handleSelectAllUnits}
+              className="px-2.5 py-2 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>ALL</span>
+            </button>
+          </div>
+
+          <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+            <button
+              onClick={() => rendererRef.current?.zoomBy(1.2)}
+              className="w-9 h-9 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+              aria-label="Zoom In"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            <button
+              onClick={() => rendererRef.current?.zoomBy(0.84)}
+              className="w-9 h-9 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+              aria-label="Zoom Out"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* DESKTOP BOTTOM SWISS COMMAND DOCK (lg+) */}
+      {/* DESKTOP / LANDSCAPE TABLET BOTTOM SWISS COMMAND DOCK (lg+) */}
       {st && (
-        <footer className="hidden lg:grid absolute bottom-0 left-0 right-0 z-20 h-44 bg-[#FAFAF7] border-t-2 border-[#111111] grid-cols-12 divide-x-2 divide-[#111111]">
-          <div className="col-span-3 p-3 flex items-center gap-3 bg-[#F4F2EC]">
+        <footer className="hidden lg:grid shrink-0 z-20 h-40 pb-[env(safe-area-inset-bottom)] bg-[#FAFAF7] border-t-2 border-[#111111] grid-cols-12 divide-x-2 divide-[#111111]">
+          <div className="col-span-3 p-2.5 flex items-center gap-3 bg-[#F4F2EC]">
             <canvas
               ref={minimapRef}
-              width={136}
-              height={136}
+              width={120}
+              height={120}
               onClick={renderMinimapClick}
-              className="w-34 h-34 border-2 border-[#111111] bg-[#111111] cursor-crosshair shrink-0"
+              className="w-28 h-28 border-2 border-[#111111] bg-[#111111] cursor-crosshair shrink-0"
             />
-            <div className="font-mono-num text-[11px] space-y-1.5">
+            <div className="font-mono-num text-[11px] space-y-1">
               <div className="font-black uppercase text-xs">{lang === 'th' ? 'กำลังพล' : 'FORCES'}</div>
               <div>UNITS: {st.units.filter((u) => u.team === 'player').length}</div>
               <div>BLDGS: {st.buildings.filter((b) => b.team === 'player').length}</div>
@@ -387,10 +389,10 @@ export const TacticalView: React.FC = () => {
             </div>
           </div>
 
-          <div className="col-span-5 p-3.5 flex flex-col justify-between bg-[#FAFAF7]">
+          <div className="col-span-5 p-2.5 flex flex-col justify-between bg-[#FAFAF7] overflow-y-auto">
             {selectedBuilding ? (
               <>
-                <div className="flex items-center justify-between border-b border-[#111111] pb-1.5">
+                <div className="flex items-center justify-between border-b border-[#111111] pb-1">
                   <span className="font-display text-xs font-black uppercase">
                     {tText(BUILDING_BLUEPRINTS[selectedBuilding.kind].name, lang)}
                   </span>
@@ -414,7 +416,7 @@ export const TacticalView: React.FC = () => {
                               setTick((t) => t + 1);
                             }
                           }}
-                          className="px-3 py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] disabled:opacity-30 text-left cursor-pointer"
+                          className="px-2.5 py-1.5 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] disabled:opacity-30 text-left cursor-pointer"
                         >
                           <div className="text-[11px] font-bold uppercase">{tText(ubp.name, lang)}</div>
                           <div className="font-mono-num text-[10px] opacity-80">
@@ -433,10 +435,10 @@ export const TacticalView: React.FC = () => {
               </>
             ) : selectedUnits.length > 0 ? (
               <div>
-                <div className="font-mono-num text-xs font-black uppercase border-b border-[#111111] pb-1 mb-2">
+                <div className="font-mono-num text-xs font-black uppercase border-b border-[#111111] pb-1 mb-1.5">
                   {selectedUnits.length} UNIT(S) SELECTED
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                <div className="flex flex-wrap gap-1 max-h-22 overflow-y-auto">
                   {selectedUnits.slice(0, 12).map((u) => (
                     <div key={u.id} className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] text-[10px]">
                       <div className="font-bold uppercase">{tText(UNIT_BLUEPRINTS[u.kind].name, lang)}</div>
@@ -461,9 +463,9 @@ export const TacticalView: React.FC = () => {
             )}
           </div>
 
-          <div className="col-span-4 p-3 flex flex-col justify-between bg-[#F4F2EC]">
+          <div className="col-span-4 p-2.5 flex flex-col justify-between bg-[#F4F2EC]">
             <div>
-              <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center justify-between mb-1">
                 <span className="font-mono-num text-[10px] font-bold uppercase tracking-[0.14em]">
                   {tText(UI_STRINGS.battle.buildMenu, lang)}
                 </span>
@@ -493,11 +495,11 @@ export const TacticalView: React.FC = () => {
                         audioService.playClick();
                         setTick((t) => t + 1);
                       }}
-                      className={`p-1.5 border border-[#111111] text-left cursor-pointer disabled:opacity-30 transition-colors ${
+                      className={`px-1.5 py-1 border border-[#111111] text-left cursor-pointer disabled:opacity-30 transition-colors ${
                         active ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#111111] hover:text-white'
                       }`}
                     >
-                      <div className="text-[10px] font-bold uppercase truncate">{tText(bp.name, lang)}</div>
+                      <div className="text-[9px] font-bold uppercase truncate">{tText(bp.name, lang)}</div>
                       <div className="font-mono-num text-[9px] opacity-80">{bp.cost} REQ</div>
                     </button>
                   );
@@ -521,7 +523,7 @@ export const TacticalView: React.FC = () => {
                 }
                 setTick((t) => t + 1);
               }}
-              className={`mt-2 w-full py-2 px-3 border-2 border-[#111111] flex items-center justify-between font-mono-num text-[11px] font-bold uppercase cursor-pointer disabled:opacity-40 transition-colors ${
+              className={`mt-1.5 w-full py-1.5 px-2.5 border-2 border-[#111111] flex items-center justify-between font-mono-num text-[10px] font-bold uppercase cursor-pointer disabled:opacity-40 transition-colors ${
                 st.abilityTargeting
                   ? 'bg-[#D92B2B] text-white'
                   : 'bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7]'
@@ -542,7 +544,7 @@ export const TacticalView: React.FC = () => {
 
       {/* MOBILE TABBED SWISS COMMAND DOCK (< lg) */}
       {st && (
-        <footer className="lg:hidden absolute bottom-0 left-0 right-0 z-20 h-44 bg-[#FAFAF7] border-t-2 border-[#111111] flex flex-col">
+        <footer className="lg:hidden shrink-0 z-20 h-40 pb-[env(safe-area-inset-bottom)] bg-[#FAFAF7] border-t-2 border-[#111111] flex flex-col">
           <div className="grid grid-cols-3 border-b border-[#111111] divide-x divide-[#111111] font-mono-num text-[11px] font-bold uppercase">
             {(['cmd', 'build', 'map'] as MobileDockTab[]).map((tab) => (
               <button

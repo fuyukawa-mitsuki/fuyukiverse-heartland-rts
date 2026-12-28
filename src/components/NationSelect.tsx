@@ -39,7 +39,7 @@ export const NationSelect: React.FC = () => {
   );
 
   return (
-    <div className="h-screen w-screen bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
+    <div className="h-[100dvh] w-full bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
       {/* Swiss Header Bar */}
       <header className="h-12 border-b-2 border-[#111111] flex items-stretch justify-between bg-[#FAFAF7]">
         <div className="flex items-stretch">

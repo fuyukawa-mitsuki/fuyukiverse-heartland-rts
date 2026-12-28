@@ -223,7 +223,7 @@ export const StrategicView: React.FC = () => {
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#DCE3EB] text-[#111111] select-none">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#DCE3EB] text-[#111111] select-none">
       {/* PixiJS High-Definition Natural Earth 50m World Map */}
       <div ref={mountRef} className="absolute inset-0 touch-none" />
 

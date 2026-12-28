@@ -37,7 +37,7 @@ export const TitleScreen: React.FC = () => {
   const blocList: BlocId[] = ['ATO', 'IFN', 'EURASIAN_UNION', 'TREATY_OF_ROME', 'AUF'];
 
   return (
-    <div className="h-screen w-screen bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
+    <div className="h-[100dvh] w-full bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">
       {/* Top Swiss Editorial Index Bar */}
       <header className="h-12 border-b-2 border-[#111111] grid grid-cols-12 items-stretch text-[11px] font-bold uppercase tracking-[0.14em]">
         <div className="col-span-5 px-5 flex items-center gap-3 border-r border-[#111111]">

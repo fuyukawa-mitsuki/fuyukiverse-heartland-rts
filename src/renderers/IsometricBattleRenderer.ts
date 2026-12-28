@@ -1,4 +1,4 @@
-import { Application, Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { Application, Assets, Container, Graphics, Sprite, Text, TextStyle, Texture } from 'pixi.js';
 import { FACTIONS } from '../data/factions';
 import { BiomeType } from '../data/worldMap';
 import {
@@ -10,8 +10,10 @@ import {
 } from '../engine/tactical/isoMath';
 import {
   BUILDING_BLUEPRINTS,
+  BuildingKind,
   TacticalState,
   TileKind,
+  UnitKind,
 } from '../engine/tactical/tacticalTypes';
 import { canPlaceBuilding } from '../engine/tactical/tacticalEngine';
 
@@ -27,13 +29,31 @@ const BIOME_PALETTE: Record<
   BiomeType,
   { ground: number; groundAlt: number; road: number; rock: number; forest: number }
 > = {
-  plains: { ground: 0x3f6236, groundAlt: 0x395a31, road: 0x786d5f, rock: 0x57534e, forest: 0x1e4620 },
-  urban: { ground: 0x4b5563, groundAlt: 0x434d5b, road: 0x2d3748, rock: 0x64748b, forest: 0x374151 },
-  desert: { ground: 0xb68d52, groundAlt: 0xa88048, road: 0x8b6c42, rock: 0x7c5e3c, forest: 0x6b7038 },
-  steppe: { ground: 0x737d3e, groundAlt: 0x677036, road: 0x7c6f59, rock: 0x5c574f, forest: 0x455a2b },
-  mountain: { ground: 0x545d66, groundAlt: 0x4a525b, road: 0x6b635b, rock: 0x374151, forest: 0x284330 },
-  jungle: { ground: 0x22543d, groundAlt: 0x1d4935, road: 0x6b5842, rock: 0x4a5568, forest: 0x143826 },
-  snow: { ground: 0xcbd5e1, groundAlt: 0xbfd0e0, road: 0x7a869a, rock: 0x64748b, forest: 0x3b5958 },
+  plains: { ground: 0x4b5d3b, groundAlt: 0x445535, road: 0x6f624d, rock: 0x57534e, forest: 0x263d22 },
+  urban: { ground: 0x555b56, groundAlt: 0x4d534e, road: 0x3b3f42, rock: 0x63666a, forest: 0x354233 },
+  desert: { ground: 0xb69560, groundAlt: 0xa98854, road: 0x8a6d43, rock: 0x7c5e3c, forest: 0x6b7038 },
+  steppe: { ground: 0x6d7042, groundAlt: 0x63663b, road: 0x78684e, rock: 0x5c574f, forest: 0x3e4d28 },
+  mountain: { ground: 0x5a5e5a, groundAlt: 0x505450, road: 0x6b6052, rock: 0x3e4246, forest: 0x2a3f2d },
+  jungle: { ground: 0x2d4e34, groundAlt: 0x27452e, road: 0x6b563c, rock: 0x4a504e, forest: 0x1a3520 },
+  snow: { ground: 0xbac4ce, groundAlt: 0xb0bbc6, road: 0x6f7680, rock: 0x646e78, forest: 0x364d4b },
+};
+
+const BUILDING_SPRITE_URLS: Record<BuildingKind, string> = {
+  hq: './sprites/bld_hq.png',
+  barracks: './sprites/bld_barracks.png',
+  armor_foundry: './sprites/bld_foundry.png',
+  artillery_battery: './sprites/bld_artillery.png',
+  bunker: './sprites/bld_bunker.png',
+  supply_depot: './sprites/bld_depot.png',
+};
+
+const UNIT_SPRITE_URLS: Record<UnitKind, string> = {
+  infantry: './sprites/unit_infantry.png',
+  anti_tank: './sprites/unit_anti_tank.png',
+  mechanized: './sprites/unit_mechanized.png',
+  medium_tank: './sprites/unit_tank.png',
+  artillery: './sprites/unit_artillery.png',
+  air_recon: './sprites/unit_air.png',
 };
 
 export class IsometricBattleRenderer {
@@ -46,6 +66,9 @@ export class IsometricBattleRenderer {
   private fogLayer: Graphics;
   private ghostLayer: Graphics;
   private selectionBoxLayer: Graphics;
+
+  private bldTextures = new Map<BuildingKind, Texture>();
+  private unitTextures = new Map<UnitKind, Texture>();
 
   private callbacks: IsometricRendererCallbacks;
   private latestState: TacticalState | null = null;
@@ -60,6 +83,12 @@ export class IsometricBattleRenderer {
   private worldStart = { x: 0, y: 0 };
   private destroyed = false;
   private terrainBaked = false;
+
+  private touchMode: 'select' | 'order' | 'pan' = 'select';
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private pinchStartDist = 0;
+  private pinchStartScale = 1;
+  private mountEl: HTMLElement | null = null;
 
   constructor(callbacks: IsometricRendererCallbacks) {
     this.callbacks = callbacks;
@@ -77,9 +106,11 @@ export class IsometricBattleRenderer {
 
   async init(mountEl: HTMLElement, initialState: TacticalState): Promise<void> {
     this.latestState = initialState;
+    this.mountEl = mountEl;
+
     await this.app.init({
       resizeTo: mountEl,
-      backgroundColor: 0x090d14,
+      backgroundColor: 0x0b0f14,
       antialias: true,
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       autoDensity: true,
@@ -99,14 +130,57 @@ export class IsometricBattleRenderer {
     );
     this.app.stage.addChild(this.worldContainer, this.selectionBoxLayer);
 
-    // Center camera over the Player HQ (gx=7, gy=31)
+    // Center camera over Player HQ
     const startIso = gridToIso(9, 30);
-    this.worldContainer.scale.set(0.85);
-    this.worldContainer.x = mountEl.clientWidth / 2 - startIso.x * 0.85;
-    this.worldContainer.y = mountEl.clientHeight / 2 - startIso.y * 0.85;
+    this.worldContainer.scale.set(0.92);
+    this.worldContainer.x = mountEl.clientWidth / 2 - startIso.x * 0.92;
+    this.worldContainer.y = mountEl.clientHeight / 2 - startIso.y * 0.92;
 
     this.bakeTerrain(initialState);
     this.attachControls(mountEl);
+
+    // Preload all 12 isometric WWII building & unit PNG sprites asynchronously
+    await this.loadSprites();
+  }
+
+  private async loadSprites(): Promise<void> {
+    const bldEntries = Object.entries(BUILDING_SPRITE_URLS) as [BuildingKind, string][];
+    const unitEntries = Object.entries(UNIT_SPRITE_URLS) as [UnitKind, string][];
+
+    await Promise.all([
+      ...bldEntries.map(async ([kind, url]) => {
+        try {
+          const tex = await Assets.load<Texture>(url);
+          if (!this.destroyed && tex) this.bldTextures.set(kind, tex);
+        } catch {
+          // Graceful fallback handled in render()
+        }
+      }),
+      ...unitEntries.map(async ([kind, url]) => {
+        try {
+          const tex = await Assets.load<Texture>(url);
+          if (!this.destroyed && tex) this.unitTextures.set(kind, tex);
+        } catch {
+          // Graceful fallback handled in render()
+        }
+      }),
+    ]);
+  }
+
+  public setTouchMode(mode: 'select' | 'order' | 'pan'): void {
+    this.touchMode = mode;
+  }
+
+  public zoomBy(factor: number): void {
+    if (this.destroyed || !this.mountEl) return;
+    const cx = this.mountEl.clientWidth / 2;
+    const cy = this.mountEl.clientHeight / 2;
+    const oldScale = this.worldContainer.scale.x;
+    const newScale = Math.max(0.45, Math.min(1.85, oldScale * factor));
+    const ratio = newScale / oldScale;
+    this.worldContainer.scale.set(newScale);
+    this.worldContainer.x = cx - (cx - this.worldContainer.x) * ratio;
+    this.worldContainer.y = cy - (cy - this.worldContainer.y) * ratio;
   }
 
   public centerOnGrid(gx: number, gy: number): void {
@@ -135,12 +209,13 @@ export class IsometricBattleRenderer {
       for (let x = 0; x < state.width; x++) {
         const tile: TileKind = state.tiles[y * state.width + x];
         const iso = gridToIso(x, y);
-        let fill = (x + y) % 2 === 0 ? pal.ground : pal.groundAlt;
+        const checker = (x + y) % 2 === 0;
+        let fill = checker ? pal.ground : pal.groundAlt;
         if (tile === 'road') fill = pal.road;
         else if (tile === 'rock') fill = pal.rock;
         else if (tile === 'forest') fill = pal.forest;
-        else if (tile === 'ruins') fill = 0x334155;
-        else if (tile === 'resource_node') fill = 0xd97706;
+        else if (tile === 'ruins') fill = 0x3b4046;
+        else if (tile === 'resource_node') fill = 0x8b6b32;
 
         g.poly([
           iso.x,
@@ -153,51 +228,45 @@ export class IsometricBattleRenderer {
           iso.y,
         ])
           .fill({ color: fill })
-          .stroke({ color: 0x000000, width: 0.6, alpha: 0.18 });
+          .stroke({ color: 0x000000, width: 0.5, alpha: 0.14 });
 
-        // Draw simple elevated rock/forest/resource props
+        // Mud/grass organic detail patches
+        if (tile === 'ground' && ((x * 17 + y * 31) % 7 === 0)) {
+          g.ellipse(iso.x + ((x % 3) - 1) * 6, iso.y, 10, 4).fill({ color: 0x2b2419, alpha: 0.16 });
+        }
+
+        // Detailed obstacles & resource depots
         if (tile === 'rock' || tile === 'ruins') {
+          g.ellipse(iso.x, iso.y + 4, 16, 7).fill({ color: 0x000000, alpha: 0.25 });
           g.poly([
-            iso.x,
-            iso.y - 18,
-            iso.x + 14,
-            iso.y - 2,
-            iso.x,
-            iso.y + 8,
             iso.x - 14,
-            iso.y - 2,
-          ]).fill({ color: tile === 'ruins' ? 0x64748b : 0x475569 });
+            iso.y + 2,
+            iso.x - 6,
+            iso.y - 16,
+            iso.x + 6,
+            iso.y - 12,
+            iso.x + 15,
+            iso.y + 3,
+            iso.x,
+            iso.y + 9,
+          ])
+            .fill({ color: tile === 'ruins' ? 0x6b6964 : 0x52524e })
+            .stroke({ color: 0x1f201e, width: 1 });
         } else if (tile === 'forest') {
-          g.circle(iso.x, iso.y - 8, 9).fill({ color: 0x166534, alpha: 0.92 });
-          g.circle(iso.x + 6, iso.y - 4, 7).fill({ color: 0x14532d, alpha: 0.92 });
+          g.ellipse(iso.x, iso.y + 3, 15, 7).fill({ color: 0x000000, alpha: 0.28 });
+          g.rect(iso.x - 2, iso.y - 10, 4, 11).fill({ color: 0x3e2d1e });
+          g.circle(iso.x - 5, iso.y - 12, 9).fill({ color: 0x1f3a1c });
+          g.circle(iso.x + 6, iso.y - 10, 8).fill({ color: 0x183016 });
+          g.circle(iso.x, iso.y - 17, 9).fill({ color: 0x2a4d24 });
         } else if (tile === 'resource_node') {
-          g.circle(iso.x, iso.y, 8).fill({ color: 0xfbbf24, alpha: 0.95 }).stroke({ color: 0x78350f, width: 2 });
+          // Stacked fuel drums & supply crates marker
+          g.ellipse(iso.x, iso.y + 2, 16, 8).fill({ color: 0xf59e0b, alpha: 0.28 }).stroke({ color: 0xfbbf24, width: 1.5 });
+          g.rect(iso.x - 8, iso.y - 6, 8, 8).fill({ color: 0x8b6234 }).stroke({ color: 0x111111, width: 1 });
+          g.rect(iso.x + 1, iso.y - 5, 7, 9).fill({ color: 0xb91c1c }).stroke({ color: 0x111111, width: 1 });
         }
       }
     }
     this.terrainBaked = true;
-  }
-
-  private touchMode: 'select' | 'order' | 'pan' = 'select';
-  private activePointers = new Map<number, { x: number; y: number }>();
-  private pinchStartDist = 0;
-  private pinchStartScale = 1;
-  private mountEl: HTMLElement | null = null;
-
-  public setTouchMode(mode: 'select' | 'order' | 'pan'): void {
-    this.touchMode = mode;
-  }
-
-  public zoomBy(factor: number): void {
-    if (this.destroyed || !this.mountEl) return;
-    const cx = this.mountEl.clientWidth / 2;
-    const cy = this.mountEl.clientHeight / 2;
-    const oldScale = this.worldContainer.scale.x;
-    const newScale = Math.max(0.42, Math.min(1.65, oldScale * factor));
-    const ratio = newScale / oldScale;
-    this.worldContainer.scale.set(newScale);
-    this.worldContainer.x = cx - (cx - this.worldContainer.x) * ratio;
-    this.worldContainer.y = cy - (cy - this.worldContainer.y) * ratio;
   }
 
   private issueOrderAt(gPos: { x: number; y: number }): void {
@@ -220,7 +289,6 @@ export class IsometricBattleRenderer {
   }
 
   private attachControls(mountEl: HTMLElement): void {
-    this.mountEl = mountEl;
     const canvas = this.app.canvas;
     canvas.style.touchAction = 'none';
 
@@ -236,7 +304,6 @@ export class IsometricBattleRenderer {
       if (!this.latestState) return;
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-      // 2-finger pinch-to-zoom on touchscreens
       if (this.activePointers.size === 2) {
         this.isBoxSelecting = false;
         this.isPanning = false;
@@ -294,7 +361,7 @@ export class IsometricBattleRenderer {
         const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
         const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
         const oldScale = this.worldContainer.scale.x;
-        const newScale = Math.max(0.42, Math.min(1.65, this.pinchStartScale * (dist / this.pinchStartDist)));
+        const newScale = Math.max(0.45, Math.min(1.85, this.pinchStartScale * (dist / this.pinchStartDist)));
         const ratio = newScale / oldScale;
         this.worldContainer.scale.set(newScale);
         this.worldContainer.x = midX - (midX - this.worldContainer.x) * ratio;
@@ -373,7 +440,7 @@ export class IsometricBattleRenderer {
       const my = e.clientY - rect.top;
       const oldScale = this.worldContainer.scale.x;
       const factor = e.deltaY < 0 ? 1.1 : 0.9;
-      const newScale = Math.max(0.42, Math.min(1.65, oldScale * factor));
+      const newScale = Math.max(0.45, Math.min(1.85, oldScale * factor));
       const ratio = newScale / oldScale;
       this.worldContainer.scale.set(newScale);
       this.worldContainer.x = mx - (mx - this.worldContainer.x) * ratio;
@@ -392,7 +459,6 @@ export class IsometricBattleRenderer {
     this.latestState = state;
     if (!this.terrainBaked) this.bakeTerrain(state);
 
-    // WASD / Arrow camera pan
     const panSpeed = 12;
     if (this.keysDown.has('w') || this.keysDown.has('arrowup')) this.worldContainer.y += panSpeed;
     if (this.keysDown.has('s') || this.keysDown.has('arrowdown')) this.worldContainer.y -= panSpeed;
@@ -401,15 +467,14 @@ export class IsometricBattleRenderer {
 
     // 1. Victory Points
     this.vpLayer.removeChildren();
-    const vpStyle = new TextStyle({ fontSize: 10, fill: 0xffffff, fontWeight: '700' });
+    const vpStyle = new TextStyle({ fontSize: 10, fill: 0xffffff, fontWeight: '800' });
     for (const vp of state.victoryPoints) {
       const iso = gridToIso(vp.gx, vp.gy);
       const g = new Graphics();
-      const color = vp.owner === 'player' ? 0x3b82f6 : vp.owner === 'enemy' ? 0xef4444 : 0xfbbf24;
-      g.ellipse(iso.x, iso.y, 26, 13).fill({ color, alpha: 0.25 }).stroke({ color, width: 2 });
-      // Flagpole
-      g.moveTo(iso.x, iso.y).lineTo(iso.x, iso.y - 28).stroke({ color: 0xf8fafc, width: 2 });
-      g.poly([iso.x, iso.y - 28, iso.x + 14, iso.y - 22, iso.x, iso.y - 16]).fill({ color });
+      const color = vp.owner === 'player' ? 0x1b3b6f : vp.owner === 'enemy' ? 0xd92b2b : 0xf59e0b;
+      g.ellipse(iso.x, iso.y, 28, 14).fill({ color, alpha: 0.28 }).stroke({ color, width: 2.2 });
+      g.moveTo(iso.x, iso.y).lineTo(iso.x, iso.y - 32).stroke({ color: 0xfafaf7, width: 2.2 });
+      g.poly([iso.x, iso.y - 32, iso.x + 16, iso.y - 26, iso.x, iso.y - 20]).fill({ color });
       const txt = new Text({ text: 'VP', style: vpStyle });
       txt.anchor.set(0.5, 0.5);
       txt.x = iso.x;
@@ -417,7 +482,7 @@ export class IsometricBattleRenderer {
       this.vpLayer.addChild(g, txt);
     }
 
-    // 2. Depth-sorted isometric Buildings & Units
+    // 2. Depth-sorted REAL ISOMETRIC SPRITE Buildings & Units
     this.entityLayer.removeChildren();
 
     for (const b of state.buildings) {
@@ -426,46 +491,51 @@ export class IsometricBattleRenderer {
 
       const bp = BUILDING_BLUEPRINTS[b.kind];
       const iso = gridToIso(b.gx + (bp.footprint - 1) * 0.5, b.gy + (bp.footprint - 1) * 0.5);
-      const color = FACTIONS[b.factionId].hexColor;
-      const g = new Graphics();
-      g.zIndex = isoDepthKey(b.gx, b.gy, 10);
+      const facColor = FACTIONS[b.factionId]?.hexColor ?? 0xd92b2b;
 
-      const hw = bp.footprint === 2 ? 42 : 24;
-      const hh = bp.footprint === 2 ? 21 : 12;
-      const tall = b.kind === 'hq' ? 32 : b.kind === 'bunker' ? 14 : 22;
+      const node = new Container();
+      node.x = iso.x;
+      node.y = iso.y;
+      node.zIndex = isoDepthKey(b.gx, b.gy, 10);
 
+      const under = new Graphics();
+      const shadowRx = bp.footprint === 2 ? 54 : 34;
+      const shadowRy = bp.footprint === 2 ? 26 : 16;
+      under.ellipse(0, 4, shadowRx, shadowRy).fill({ color: 0x000000, alpha: 0.34 });
       if (b.selected) {
-        g.ellipse(iso.x, iso.y + 2, hw + 6, hh + 4).stroke({ color: 0xfef08a, width: 2.5 });
+        under.ellipse(0, 4, shadowRx + 6, shadowRy + 4).stroke({ color: 0xfef08a, width: 2.8 });
+      }
+      node.addChild(under);
+
+      const tex = this.bldTextures.get(b.kind);
+      const targetW = bp.footprint === 2 ? 136 : 86;
+      let topY = -64;
+
+      if (tex) {
+        const sp = new Sprite(tex);
+        const scale = targetW / Math.max(1, tex.width);
+        sp.scale.set(scale);
+        sp.anchor.set(0.5, 0.72);
+        sp.y = 14;
+        node.addChild(sp);
+        topY = -Math.round(tex.height * scale * 0.62);
+      } else {
+        const fallback = new Graphics();
+        fallback.rect(-28, -28, 56, 32).fill({ color: facColor }).stroke({ color: 0x111111, width: 2 });
+        node.addChild(fallback);
       }
 
-      // Isometric 3D extruded prism (left face, right face, roof)
-      g.poly([iso.x - hw, iso.y, iso.x, iso.y + hh, iso.x, iso.y + hh - tall, iso.x - hw, iso.y - tall])
-        .fill({ color: 0x1e293b })
-        .stroke({ color: 0x0f172a, width: 1 });
-      g.poly([iso.x, iso.y + hh, iso.x + hw, iso.y, iso.x + hw, iso.y - tall, iso.x, iso.y + hh - tall])
-        .fill({ color: 0x334155 })
-        .stroke({ color: 0x0f172a, width: 1 });
-      g.poly([
-        iso.x,
-        iso.y - hh - tall,
-        iso.x + hw,
-        iso.y - tall,
-        iso.x,
-        iso.y + hh - tall,
-        iso.x - hw,
-        iso.y - tall,
-      ])
-        .fill({ color })
-        .stroke({ color: 0xf8fafc, width: 1.2, alpha: 0.7 });
-
-      // Health bar
+      // Faction pennant & crisp HP bar
+      const hud = new Graphics();
       const hpRatio = Math.max(0, b.hp / b.maxHp);
-      g.rect(iso.x - 22, iso.y - tall - hh - 10, 44, 5).fill({ color: 0x0f172a });
-      g.rect(iso.x - 21, iso.y - tall - hh - 9, 42 * hpRatio, 3).fill({
+      hud.rect(-26, topY - 12, 8, 7).fill({ color: facColor }).stroke({ color: 0x111111, width: 1 });
+      hud.rect(-17, topY - 11, 44, 5).fill({ color: 0x111111 });
+      hud.rect(-16, topY - 10, 42 * hpRatio, 3).fill({
         color: b.team === 'player' ? 0x22c55e : 0xef4444,
       });
+      node.addChild(hud);
 
-      this.entityLayer.addChild(g);
+      this.entityLayer.addChild(node);
     }
 
     for (const u of state.units) {
@@ -474,75 +544,96 @@ export class IsometricBattleRenderer {
       if (u.team === 'enemy' && state.fog[gy * state.width + gx] < 2) continue;
 
       const iso = gridToIso(u.x, u.y);
-      const color = FACTIONS[u.factionId].hexColor;
-      const g = new Graphics();
-      g.zIndex = isoDepthKey(u.x, u.y, u.kind === 'air_recon' ? 60 : 20);
+      const facColor = FACTIONS[u.factionId]?.hexColor ?? 0xd92b2b;
 
-      if (u.selected) {
-        g.ellipse(iso.x, iso.y + 2, 16, 8).stroke({ color: 0xfef08a, width: 2 });
-      }
+      const node = new Container();
+      node.x = iso.x;
+      node.y = iso.y;
+      node.zIndex = isoDepthKey(u.x, u.y, u.kind === 'air_recon' ? 60 : 20);
 
-      // Distinct silhouettes by unit class
-      if (u.kind === 'medium_tank') {
-        g.roundRect(iso.x - 13, iso.y - 10, 26, 13, 3).fill({ color }).stroke({ color: 0x0f172a, width: 1.5 });
-        g.circle(iso.x, iso.y - 8, 6).fill({ color: 0x1e293b }).stroke({ color: 0xf8fafc, width: 1 });
-        g.moveTo(iso.x, iso.y - 8)
-          .lineTo(iso.x + Math.cos(u.facing) * 16, iso.y - 8 + Math.sin(u.facing) * 8)
-          .stroke({ color: 0xe2e8f0, width: 2.5 });
-      } else if (u.kind === 'mechanized') {
-        g.roundRect(iso.x - 11, iso.y - 8, 22, 10, 3).fill({ color }).stroke({ color: 0xfbbf24, width: 1.2 });
-      } else if (u.kind === 'artillery') {
-        g.circle(iso.x, iso.y - 4, 8).fill({ color }).stroke({ color: 0x0f172a, width: 1.5 });
-        g.moveTo(iso.x, iso.y - 6)
-          .lineTo(iso.x + Math.cos(u.facing) * 18, iso.y - 14)
-          .stroke({ color: 0xf97316, width: 3 });
-      } else if (u.kind === 'air_recon') {
-        // Elevated aircraft + ground shadow
-        g.ellipse(iso.x, iso.y + 2, 10, 5).fill({ color: 0x000000, alpha: 0.35 });
-        g.poly([iso.x, iso.y - 34, iso.x + 14, iso.y - 24, iso.x, iso.y - 26, iso.x - 14, iso.y - 24])
-          .fill({ color })
-          .stroke({ color: 0xffffff, width: 1.2 });
+      const under = new Graphics();
+      const ringRx = u.kind === 'medium_tank' || u.kind === 'artillery' ? 24 : 19;
+      const ringRy = u.kind === 'medium_tank' || u.kind === 'artillery' ? 12 : 10;
+
+      // Ground contact shadow + faction tactical ring
+      under.ellipse(0, 4, ringRx, ringRy).fill({ color: 0x000000, alpha: 0.32 });
+      under.ellipse(0, 4, ringRx, ringRy).stroke({
+        color: u.selected ? 0xfef08a : facColor,
+        width: u.selected ? 2.6 : 1.5,
+        alpha: u.selected ? 1 : 0.78,
+      });
+      node.addChild(under);
+
+      const tex = this.unitTextures.get(u.kind);
+      const targetW =
+        u.kind === 'medium_tank'
+          ? 70
+          : u.kind === 'mechanized' || u.kind === 'artillery' || u.kind === 'air_recon'
+            ? 64
+            : 58;
+
+      let barY = -36;
+      if (tex) {
+        const sp = new Sprite(tex);
+        const scale = targetW / Math.max(1, tex.width);
+        // Flip sprite horizontally based on isometric travel/aim direction
+        const isoVx = Math.cos(u.facing) - Math.sin(u.facing);
+        const flipX = isoVx < -0.05 ? -1 : 1;
+        sp.scale.set(scale * flipX, scale);
+        sp.anchor.set(0.5, 0.75);
+        sp.y = u.kind === 'air_recon' ? -34 : 6;
+        node.addChild(sp);
+        barY = u.kind === 'air_recon' ? -72 : -Math.round(tex.height * scale * 0.72);
       } else {
-        // Infantry / Anti-tank squad (3 soldiers)
-        const offsets = [
-          [-5, -2],
-          [5, -2],
-          [0, 3],
-        ];
-        for (const [ox, oy] of offsets) {
-          g.circle(iso.x + ox, iso.y + oy - 6, 4.2)
-            .fill({ color })
-            .stroke({ color: u.kind === 'anti_tank' ? 0xfbbf24 : 0x0f172a, width: 1 });
-        }
+        const fb = new Graphics();
+        fb.circle(0, -6, 8).fill({ color: facColor });
+        node.addChild(fb);
       }
 
-      // Health bar
+      // Crisp HP bar with faction chip
+      const hud = new Graphics();
       const hpRatio = Math.max(0, u.hp / u.maxHp);
-      const barY = u.kind === 'air_recon' ? iso.y - 42 : iso.y - 20;
-      g.rect(iso.x - 12, barY, 24, 4).fill({ color: 0x0f172a });
-      g.rect(iso.x - 11, barY + 1, 22 * hpRatio, 2).fill({
+      hud.rect(-18, barY - 6, 5, 5).fill({ color: facColor }).stroke({ color: 0x111111, width: 1 });
+      hud.rect(-12, barY - 6, 26, 5).fill({ color: 0x111111 });
+      hud.rect(-11, barY - 5, 24 * hpRatio, 3).fill({
         color: u.team === 'player' ? 0x22c55e : 0xef4444,
       });
+      node.addChild(hud);
 
-      this.entityLayer.addChild(g);
+      this.entityLayer.addChild(node);
     }
 
-    // 3. Projectiles & Explosions
+    // 3. Projectiles & Gritty Multi-Layer Fire/Smoke Explosions
     this.fxLayer.clear();
     for (const p of state.projectiles) {
       const iso = gridToIso(p.x, p.y);
-      this.fxLayer.circle(iso.x, iso.y - 10, 3.2).fill({ color: p.color });
+      const fromIso = gridToIso(p.fromX, p.fromY);
+      const dx = iso.x - fromIso.x;
+      const dy = iso.y - fromIso.y;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const tx = iso.x - (dx / len) * 14;
+      const ty = iso.y - (dy / len) * 14;
+      this.fxLayer.moveTo(tx, ty - 14).lineTo(iso.x, iso.y - 14).stroke({ color: 0xfef08a, width: 2.2 });
+      this.fxLayer.circle(iso.x, iso.y - 14, 3).fill({ color: p.color });
     }
     for (const pt of state.particles) {
       const iso = gridToIso(pt.x, pt.y);
       const alpha = Math.max(0, pt.life / pt.maxLife);
+      // Outer dark smoke cloud
       this.fxLayer
-        .ellipse(iso.x, iso.y - 6, pt.radius * 26, pt.radius * 13)
-        .fill({ color: pt.color, alpha: alpha * 0.45 })
-        .stroke({ color: 0xfef08a, width: 1.5, alpha });
+        .ellipse(iso.x, iso.y - 12, pt.radius * 28, pt.radius * 18)
+        .fill({ color: 0x1f1c1a, alpha: alpha * 0.55 });
+      // Fiery orange core
+      this.fxLayer
+        .ellipse(iso.x, iso.y - 10, pt.radius * 18, pt.radius * 12)
+        .fill({ color: 0xf97316, alpha: alpha * 0.8 });
+      // Bright yellow-white flash
+      this.fxLayer
+        .circle(iso.x, iso.y - 10, pt.radius * 8)
+        .fill({ color: 0xfef08a, alpha: alpha * 0.9 });
     }
 
-    // 4. Fog of War overlay (sampled cleanly per tile)
+    // 4. Fog of War overlay
     this.fogLayer.clear();
     for (let y = 0; y < state.height; y++) {
       for (let x = 0; x < state.width; x++) {
@@ -560,7 +651,7 @@ export class IsometricBattleRenderer {
             iso.x - HALF_TILE_W,
             iso.y,
           ])
-          .fill({ color: 0x05080f, alpha: f === 0 ? 0.84 : 0.42 });
+          .fill({ color: 0x070a0f, alpha: f === 0 ? 0.84 : 0.42 });
       }
     }
 
