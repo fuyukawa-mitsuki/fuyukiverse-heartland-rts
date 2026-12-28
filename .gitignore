@@ -2,3 +2,13 @@ node_modules
 dist
 .DS_Store
 *.local
+
+# Android & Keystore Secrets (NEVER commit signing keys!)
+*.jks
+*.keystore
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/captures/
+android/.idea/

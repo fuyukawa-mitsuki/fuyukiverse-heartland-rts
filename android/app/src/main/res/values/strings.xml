@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FuyukiVerse 1935</string>
+    <string name="title_activity_main">FuyukiVerse 1935</string>
+    <string name="package_name">com.fuyukiverse.heartland1935</string>
+    <string name="custom_url_scheme">com.fuyukiverse.heartland1935</string>
+</resources>

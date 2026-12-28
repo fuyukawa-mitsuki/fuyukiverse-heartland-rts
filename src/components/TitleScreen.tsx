@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowUpRight, Volume2, VolumeX, Trash2, Upload, X, Settings } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowUpRight, Volume2, VolumeX, Trash2, Upload, X, Settings, Smartphone } from 'lucide-react';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { FACTIONS, BLOCS, BlocId } from '../data/factions';
 import { WORLD_PROVINCES } from '../data/worldMap';
@@ -7,12 +7,28 @@ import { useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
 import { deleteSaveSlot, listSaveSlots, parseCampaignJson, SaveSlot } from '../services/saveService';
 import { formatCampaignDate } from '../engine/strategic/types';
+import { getAppVersion, isNativeAndroid, openExternalUrl } from '../services/platformService';
+import { checkForAndroidUpdate, LATEST_APK_DOWNLOAD_URL, UpdateCheckResult } from '../services/updateService';
 
 export const TitleScreen: React.FC = () => {
   const { lang, toggleLang, muted, setMuted, setSettingsOpen, goToScreen, loadCampaignState } = useGameStore();
   const [showLoad, setShowLoad] = useState(false);
   const [saves, setSaves] = useState<SaveSlot[]>(() => listSaveSlots());
   const [importErr, setImportErr] = useState<string | null>(null);
+  const [androidUpdate, setAndroidUpdate] = useState<UpdateCheckResult | null>(null);
+  const nativeAndroid = isNativeAndroid();
+  const appVersion = getAppVersion();
+
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    let alive = true;
+    checkForAndroidUpdate().then((res) => {
+      if (alive && res?.hasUpdate) setAndroidUpdate(res);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [nativeAndroid]);
 
   const handleMute = () => {
     const next = audioService.toggleMute();
@@ -45,8 +61,9 @@ export const TitleScreen: React.FC = () => {
           <span className="inline-block w-3 h-3 bg-[#D92B2B] shrink-0" />
           <span className="truncate">FUYUKIVERSE ARCHIVE // A003 SEASON 6</span>
         </div>
-        <div className="hidden sm:flex col-span-4 px-5 items-center border-r border-[#111111] font-mono-num text-[#525252] truncate">
-          CODENAME RRR • 1935.01.01
+        <div className="hidden sm:flex col-span-4 px-5 items-center justify-between border-r border-[#111111] font-mono-num text-[#525252] truncate">
+          <span className="truncate">CODENAME RRR • 1935</span>
+          <span className="text-[10px] font-black text-[#111111]">v{appVersion}</span>
         </div>
         <div className="col-span-6 sm:col-span-3 flex items-stretch justify-end">
           <button
@@ -78,6 +95,21 @@ export const TitleScreen: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Native Android In-App Update Notification Banner (when online & newer APK exists) */}
+      {androidUpdate && (
+        <button
+          onClick={() => openExternalUrl(androidUpdate.downloadUrl)}
+          className="shrink-0 w-full px-4 py-2 bg-[#1B3B6F] hover:bg-[#111111] text-[#FAFAF7] border-b-2 border-[#111111] flex items-center justify-between text-xs font-mono-num font-bold uppercase tracking-wider cursor-pointer"
+        >
+          <span>
+            {lang === 'th'
+              ? `พบเวอร์ชันใหม่ v${androidUpdate.latestVersion} — แตะเพื่อดาวน์โหลด APK อัปเดต`
+              : `NEW ANDROID BUILD v${androidUpdate.latestVersion} AVAILABLE — TAP TO UPDATE APK`}
+          </span>
+          <ArrowUpRight className="w-4 h-4 shrink-0" />
+        </button>
+      )}
 
       {/* Main 12-Column Swiss Poster Grid (Fits cleanly inside 1024x600 tablets & scrolls on narrow mobile) */}
       <main className="flex-1 min-h-0 grid grid-cols-12 overflow-y-auto lg:overflow-hidden">
@@ -180,24 +212,47 @@ export const TitleScreen: React.FC = () => {
               </div>
             </button>
 
-            <button
-              onClick={() => {
-                audioService.playClick();
-                setSaves(listSaveSlots());
-                setShowLoad(true);
-              }}
-              className="px-8 py-6 bg-[#E8E4DA] hover:bg-[#111111] hover:text-[#FAFAF7] text-[#111111] text-left flex items-center justify-between transition-colors cursor-pointer"
-            >
-              <div>
-                <div className="font-mono-num text-[10px] font-bold tracking-[0.16em] uppercase opacity-70">
-                  ARCHIVE // {saves.length} SLOTS
+            <div className={`grid ${nativeAndroid ? 'grid-cols-1' : 'grid-cols-12'} divide-x-2 divide-[#111111] bg-[#E8E4DA]`}>
+              <button
+                onClick={() => {
+                  audioService.playClick();
+                  setSaves(listSaveSlots());
+                  setShowLoad(true);
+                }}
+                className={`${nativeAndroid ? 'col-span-1' : 'col-span-7'} px-5 xl:px-7 py-4 xl:py-5 hover:bg-[#111111] hover:text-[#FAFAF7] text-[#111111] text-left flex items-center justify-between transition-colors cursor-pointer`}
+              >
+                <div className="min-w-0">
+                  <div className="font-mono-num text-[9px] font-bold tracking-[0.14em] uppercase opacity-70">
+                    ARCHIVE // {saves.length} SLOTS
+                  </div>
+                  <div className="font-display text-base xl:text-lg font-black uppercase mt-0.5 truncate">
+                    {tText(UI_STRINGS.loadCampaign, lang)}
+                  </div>
                 </div>
-                <div className="font-display text-lg font-black uppercase mt-0.5">
-                  {tText(UI_STRINGS.loadCampaign, lang)}
-                </div>
-              </div>
-              <ArrowUpRight className="w-5 h-5" />
-            </button>
+                <ArrowUpRight className="w-4 h-4 shrink-0" />
+              </button>
+
+              {!nativeAndroid && (
+                <a
+                  href={LATEST_APK_DOWNLOAD_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => audioService.playClick()}
+                  className="col-span-5 px-4 py-4 xl:py-5 bg-[#1B3B6F] hover:bg-[#111111] text-[#FAFAF7] text-left flex items-center justify-between transition-colors cursor-pointer"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono-num text-[9px] font-bold tracking-[0.14em] uppercase opacity-80 flex items-center gap-1">
+                      <Smartphone className="w-3 h-3" />
+                      <span>OFFLINE APK</span>
+                    </div>
+                    <div className="font-display text-sm xl:text-base font-black uppercase mt-0.5 truncate">
+                      {lang === 'th' ? 'โหลดแอนดรอยด์' : 'ANDROID APK'}
+                    </div>
+                  </div>
+                  <ArrowUpRight className="w-4 h-4 shrink-0" />
+                </a>
+              )}
+            </div>
           </div>
         </section>
       </main>
