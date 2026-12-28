@@ -273,13 +273,13 @@ export const StrategicView: React.FC = () => {
 
           {/* Date, Speed & System Controls */}
           <div className="flex items-stretch border-l-2 border-[#111111]">
-            <div className="px-2.5 md:px-4 flex items-center font-mono-num text-[11px] md:text-xs font-black uppercase tracking-wider bg-[#F4F2EC] border-r border-[#111111] min-w-[92px] md:min-w-[126px] justify-center">
+            <div className="px-1.5 md:px-4 flex items-center font-mono-num text-[10px] md:text-xs font-black uppercase tracking-tight md:tracking-wider bg-[#F4F2EC] border-r border-[#111111] min-w-[74px] md:min-w-[126px] justify-center">
               {formatCampaignDate(strategic.day, lang)}
             </div>
             <div className="flex items-stretch divide-x divide-[#111111] border-r border-[#111111]">
               <button
                 onClick={() => setSpeed(0)}
-                className={`px-2.5 cursor-pointer ${strategic.speed === 0 ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'}`}
+                className={`px-1.5 md:px-2.5 cursor-pointer ${strategic.speed === 0 ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'}`}
                 title="Pause"
               >
                 <Pause className="w-3.5 h-3.5" />
@@ -288,7 +288,7 @@ export const StrategicView: React.FC = () => {
                 <button
                   key={sp}
                   onClick={() => setSpeed(sp)}
-                  className={`px-2 md:px-2.5 font-mono-num text-[11px] font-bold cursor-pointer ${
+                  className={`px-1.5 md:px-2.5 font-mono-num text-[10px] md:text-[11px] font-bold cursor-pointer ${
                     strategic.speed === sp ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'
                   }`}
                 >
@@ -301,7 +301,7 @@ export const StrategicView: React.FC = () => {
                 audioService.playClick();
                 toggleLang();
               }}
-              className="px-2.5 md:px-3 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+              className="px-2 md:px-3 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
             >
               {lang === 'en' ? 'TH' : 'EN'}
             </button>
@@ -313,7 +313,7 @@ export const StrategicView: React.FC = () => {
             </button>
             <button
               onClick={() => goToScreen('title')}
-              className="px-2.5 md:px-3 hover:bg-[#D92B2B] hover:text-white cursor-pointer"
+              className="px-2 md:px-3 hover:bg-[#D92B2B] hover:text-white cursor-pointer"
               title="Title Menu"
             >
               <Home className="w-3.5 h-3.5" />
@@ -779,7 +779,11 @@ export const StrategicView: React.FC = () => {
       )}
 
       {/* BOTTOM-LEFT TOUCH ZOOM + MAP MODE SWITCHER */}
-      <div className="absolute bottom-3 left-3 md:left-4 z-20 flex flex-col gap-2">
+      <div
+        className={`${
+          selectedProv ? 'hidden lg:flex' : 'flex'
+        } absolute bottom-3 left-3 md:left-4 z-20 flex-col gap-2`}
+      >
         <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7] w-fit">
           <button
             onClick={() => rendererRef.current?.zoomBy(1.25)}
