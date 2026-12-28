@@ -91,8 +91,8 @@ export const TitleScreen: React.FC = () => {
 
             <p className="mt-6 text-sm md:text-base text-[#333333] max-w-xl leading-relaxed border-l-4 border-[#111111] pl-4">
               {lang === 'th'
-                ? 'บัญชาการ 8 มหาอำนาจบนแผนที่โลกความละเอียดสูง 54 จังหวัด และซูมเข้าสู่สมรภูมิไอโซเมตริกสร้างฐานแบบเรียลไทม์ ท่ามกลางวิกฤตการณ์ปี 1935 แห่งจักรวาล FuyukiVerse'
-                : 'Command one of 8 Great Powers on a high-definition 54-province world theater and zoom into real-time 2D isometric base-building tactical engagements.'}
+                ? 'บัญชาการประเทศใดก็ได้จากทั้งหมด 54 ชาติบนแผนที่โลกความละเอียดสูง 1,238 จังหวัด และซูมเข้าสู่สมรภูมิไอโซเมตริกสร้างฐานแบบเรียลไทม์ ท่ามกลางวิกฤตการณ์ปี 1935'
+                : 'Command any of all 54 canonical 1935 nations across a high-definition 1,238-province world theater and zoom into real-time 2D isometric base-building tactical engagements.'}
             </p>
           </div>
 

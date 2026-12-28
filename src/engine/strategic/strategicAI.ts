@@ -1,7 +1,7 @@
-import { FactionId } from '../../data/factions';
-import { WORLD_PROVINCES } from '../../data/worldMap';
+import { ALL_FACTION_IDS } from '../../data/factions';
+import { PROVINCE_BY_ID } from '../../data/worldMap';
 import { TECH_TREE } from '../../data/techTree';
-import { StrategicState } from './types';
+import { ProvinceState, StrategicState } from './types';
 import {
   buildInProvince,
   getRelation,
@@ -11,18 +11,25 @@ import {
 } from './strategicEngine';
 
 /**
- * Runs periodic strategic AI decisions for all non-player nations.
+ * Fast O(P + A) strategic AI across all 54 nations and 1,200+ provinces.
  */
 export function runStrategicAI(state: StrategicState): void {
-  const factionIds = Object.keys(state.factions) as FactionId[];
+  const ownedByFaction = new Map<string, ProvinceState[]>();
+  for (const prov of Object.values(state.provinces)) {
+    let list = ownedByFaction.get(prov.owner);
+    if (!list) {
+      list = [];
+      ownedByFaction.set(prov.owner, list);
+    }
+    list.push(prov);
+  }
 
-  for (const fid of factionIds) {
+  for (const fid of ALL_FACTION_IDS) {
     if (fid === state.playerFaction) continue;
     const fac = state.factions[fid];
-    const ownedProvs = Object.values(state.provinces).filter((p) => p.owner === fid);
-    if (ownedProvs.length === 0) continue;
+    const ownedProvs = ownedByFaction.get(fid);
+    if (!fac || !ownedProvs || ownedProvs.length === 0) continue;
 
-    // 1. Research next available tech
     if (!fac.activeResearch) {
       const nextTech = TECH_TREE.find(
         (t) =>
@@ -31,12 +38,9 @@ export function runStrategicAI(state: StrategicState): void {
           fac.resources.industry >= t.costIC &&
           fac.resources.politicalPower >= t.costPP
       );
-      if (nextTech) {
-        startResearch(state, fid, nextTech.id);
-      }
+      if (nextTech) startResearch(state, fid, nextTech.id);
     }
 
-    // 2. Build factory or recruit division if rich
     if (fac.resources.industry > 280) {
       const targetProv = ownedProvs[Math.floor(state.day) % ownedProvs.length];
       if (targetProv.factories < 5) {
@@ -45,22 +49,21 @@ export function runStrategicAI(state: StrategicState): void {
         recruitDivision(state, fid, targetProv.id, fac.resources.oil > 120 ? 'armor' : 'infantry');
       }
     }
+  }
 
-    // 3. Move idle armies toward hostile adjacent provinces if at war
-    const myArmies = state.armies.filter((a) => a.factionId === fid && !a.targetProvinceId);
-    for (const army of myArmies) {
-      const tpl = WORLD_PROVINCES.find((p) => p.id === army.provinceId);
-      if (!tpl) continue;
-      const links = [...tpl.neighbors, ...(tpl.seaLinks ?? [])];
-      const hostileTarget = links.find((nid) => {
-        const np = state.provinces[nid];
-        return np && getRelation(state, fid, np.owner) === 'war';
-      });
-      if (hostileTarget) {
-        const myStrength = army.infantry + army.armor * 2 + army.artillery * 1.5;
-        if (myStrength >= 4) {
-          orderArmyMove(state, army.id, hostileTarget);
-        }
+  for (const army of state.armies) {
+    if (army.factionId === state.playerFaction || army.targetProvinceId) continue;
+    const tpl = PROVINCE_BY_ID.get(army.provinceId);
+    if (!tpl) continue;
+    const links = [...tpl.neighbors, ...tpl.seaLinks];
+    const hostileTarget = links.find((nid) => {
+      const np = state.provinces[nid];
+      return np && getRelation(state, army.factionId, np.owner) === 'war';
+    });
+    if (hostileTarget) {
+      const myStrength = army.infantry + army.armor * 2 + army.artillery * 1.5;
+      if (myStrength >= 4) {
+        orderArmyMove(state, army.id, hostileTarget);
       }
     }
   }

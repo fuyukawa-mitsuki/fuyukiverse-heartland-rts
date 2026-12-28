@@ -30,7 +30,7 @@ export const SkirmishSetup: React.FC = () => {
           </button>
           <div className="px-5 flex items-center gap-3">
             <span className="font-mono-num text-xs font-bold px-1.5 py-0.5 bg-[#111111] text-[#FAFAF7]">
-              MODE 02
+              ALL 54 NATIONS
             </span>
             <h1 className="font-display text-sm font-black uppercase tracking-[0.08em]">
               {tText(UI_STRINGS.skirmishBattle, lang)}
@@ -39,14 +39,14 @@ export const SkirmishSetup: React.FC = () => {
         </div>
       </header>
 
-      <main className="flex-1 flex items-center justify-center p-6 overflow-y-auto">
+      <main className="flex-1 flex items-center justify-center p-4 md:p-6 overflow-y-auto">
         <div className="w-full max-w-3xl border-2 border-[#111111] bg-[#FAFAF7]">
           <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x-2 divide-[#111111]">
-            <div className="p-5">
-              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#1B3B6F] mb-3">
-                01 // {lang === 'th' ? 'ฝ่ายของคุณ' : 'PLAYER FORCE'}
+            <div className="p-4">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#1B3B6F] mb-2">
+                01 // {lang === 'th' ? 'ฝ่ายของคุณ' : 'PLAYER FORCE'} ({PLAYABLE_FACTIONS.length})
               </div>
-              <div className="divide-y divide-[#111111] border border-[#111111]">
+              <div className="divide-y divide-[#111111] border border-[#111111] max-h-64 overflow-y-auto">
                 {PLAYABLE_FACTIONS.map((fid) => (
                   <button
                     key={fid}
@@ -74,11 +74,11 @@ export const SkirmishSetup: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-5">
-              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#D92B2B] mb-3">
+            <div className="p-4">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#D92B2B] mb-2">
                 02 // {lang === 'th' ? 'ฝ่ายศัตรู (AI)' : 'HOSTILE FORCE (AI)'}
               </div>
-              <div className="divide-y divide-[#111111] border border-[#111111]">
+              <div className="divide-y divide-[#111111] border border-[#111111] max-h-64 overflow-y-auto">
                 {PLAYABLE_FACTIONS.map((fid) => (
                   <button
                     key={fid}
@@ -105,9 +105,8 @@ export const SkirmishSetup: React.FC = () => {
             </div>
           </div>
 
-          {/* Terrain Selector */}
-          <div className="p-5 border-t-2 border-[#111111] bg-[#F4F2EC]">
-            <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#525252] mb-2.5">
+          <div className="p-4 border-t-2 border-[#111111] bg-[#F4F2EC]">
+            <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#525252] mb-2">
               03 // {tText(UI_STRINGS.province.biome, lang)}
             </div>
             <div className="flex flex-wrap gap-1.5">

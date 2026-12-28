@@ -1,7 +1,7 @@
-import { FACTIONS, FactionId } from '../../data/factions';
+import { ALL_FACTION_IDS, FACTIONS, FactionId } from '../../data/factions';
 import { SPECIAL_CHARACTERS } from '../../data/characters';
 import { TECH_TREE } from '../../data/techTree';
-import { WORLD_PROVINCES } from '../../data/worldMap';
+import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../../data/worldMap';
 import { LORE_EVENTS, EventChoice } from '../../data/events';
 import {
   ArmyGroup,
@@ -28,9 +28,9 @@ export function setRelation(
 }
 
 export function areProvincesConnected(fromId: string, toId: string): boolean {
-  const from = WORLD_PROVINCES.find((p) => p.id === fromId);
+  const from = PROVINCE_BY_ID.get(fromId);
   if (!from) return false;
-  return from.neighbors.includes(toId) || (from.seaLinks?.includes(toId) ?? false);
+  return from.neighbors.includes(toId) || from.seaLinks.includes(toId);
 }
 
 export function createInitialStrategicState(playerFaction: FactionId): StrategicState {
@@ -50,9 +50,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
     };
   }
 
-  const factions = {} as Record<FactionId, FactionRuntimeState>;
-  const factionIds = Object.keys(FACTIONS) as FactionId[];
-  for (const fid of factionIds) {
+  const factions: Record<FactionId, FactionRuntimeState> = {};
+  for (const fid of ALL_FACTION_IDS) {
     const def = FACTIONS[fid];
     factions[fid] = {
       id: fid,
@@ -65,11 +64,10 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
   }
 
   const relations: Record<string, 'war' | 'ally' | 'neutral'> = {};
-  // Same-bloc nations start allied
-  for (let i = 0; i < factionIds.length; i++) {
-    for (let j = i + 1; j < factionIds.length; j++) {
-      const a = factionIds[i];
-      const b = factionIds[j];
+  for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+    for (let j = i + 1; j < ALL_FACTION_IDS.length; j++) {
+      const a = ALL_FACTION_IDS[i];
+      const b = ALL_FACTION_IDS[j];
       const fa = FACTIONS[a];
       const fb = FACTIONS[b];
       if (fa.blocId !== 'NON_ALIGNED' && fa.blocId === fb.blocId) {
@@ -77,88 +75,39 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       }
     }
   }
-  // Canonical 1935 Active Wars!
-  relations[relationKey('MON_PRO_RUS', 'MON_PRO_JPN')] = 'war';
-  relations[relationKey('SPA_NAT', 'SPA_SOC')] = 'war';
-  relations[relationKey('ITA', 'ETH')] = 'war';
+
+  // Canonical 1935 Active Flashpoint Wars
   relations[relationKey('PAL', 'HEJ')] = 'war';
+  relations[relationKey('RUS', 'MNG')] = 'war';
 
-  // Starting armies across key capitals and flashpoint borders
+  // Spawn an authentic starting army at EVERY SINGLE ONE of the 54 nations' De Jure Capitals,
+  // scaled directly from their 1935 Military Personnel & Power Index!
   let nextId = 1;
-  const makeArmy = (
-    factionId: FactionId,
-    provinceId: string,
-    name: string,
-    infantry: number,
-    armor: number,
-    artillery: number,
-    airSupport: number
-  ): ArmyGroup => ({
-    id: `army_${nextId++}`,
-    name,
-    factionId,
-    provinceId,
-    targetProvinceId: null,
-    moveProgress: 0,
-    infantry,
-    armor,
-    artillery,
-    airSupport,
-    morale: 100,
-  });
+  const armies: ArmyGroup[] = [];
+  for (const fid of ALL_FACTION_IDS) {
+    const def = FACTIONS[fid];
+    if (!provinces[def.capitalId]) continue;
 
-  const armies: ArmyGroup[] = [
-    // Great Powers
-    makeArmy('GBR', 'london', 'Home Defense Army', 5, 2, 2, 2),
-    makeArmy('GBR', 'cairo', 'Suez & Levant Corps', 4, 2, 1, 1),
-    makeArmy('GBR', 'india_west', 'IFN Indian Army', 5, 1, 1, 1),
-    makeArmy('GBR', 'canada_east', 'Atlantic Expeditionary Force', 3, 1, 1, 1),
+    const pwrScale = Math.max(0.25, def.pwrIndx / 600000);
+    const inf = Math.max(2, Math.min(8, Math.round(2 + pwrScale * 2)));
+    const arm = def.tier === 'great_power' ? 3 : def.tier === 'secondary_power' ? 2 : def.tier === 'major_power' ? 1 : 0;
+    const art = def.tier === 'great_power' ? 2 : def.tier === 'secondary_power' ? 1 : 1;
+    const air = def.tier === 'great_power' ? 2 : def.tier === 'secondary_power' ? 1 : 0;
 
-    makeArmy('GER', 'berlin', '1st ATO Panzer Army', 5, 3, 2, 2),
-    makeArmy('GER', 'rhineland', 'Ruhr Guard Corps', 4, 2, 2, 1),
-    makeArmy('GER', 'munich', 'Alpine Corps', 3, 1, 1, 0),
-
-    makeArmy('FRA', 'paris', 'Armée du Nord (Pétain)', 5, 2, 2, 1),
-    makeArmy('FRA', 'marseille', 'Armée des Alpes', 4, 1, 2, 1),
-    makeArmy('FRA', 'morocco', 'Colonial African Corps', 3, 1, 1, 1),
-
-    makeArmy('RUS', 'petrograd', 'Petrograd Guard Army', 6, 3, 2, 1),
-    makeArmy('RUS', 'moscow', 'Heartland Shock Army', 5, 3, 2, 1),
-    makeArmy('RUS', 'ukraine', 'Black Sea Front', 5, 2, 2, 1),
-    makeArmy('RUS', 'siberia', 'Trans-Siberian Front', 4, 2, 1, 1),
-    makeArmy('RUS', 'vladivostok', 'Far Eastern Army', 4, 1, 1, 1),
-
-    makeArmy('ITA', 'rome', '1st Imperium Legion', 5, 2, 2, 1),
-    makeArmy('ITA', 'milan', 'Lombardy Armored Corps', 4, 2, 1, 1),
-    makeArmy('ITA', 'libya', 'Tripoli Desert Corps', 4, 2, 1, 1),
-    makeArmy('ITA', 'balkans', 'Adriatic Occupation Army', 3, 1, 1, 0),
-
-    makeArmy('JPN', 'hiroshima', 'Imperial Home Guard & IJN', 5, 2, 2, 3),
-    makeArmy('JPN', 'manchuria', 'Kwantung Army', 6, 2, 2, 1),
-    makeArmy('JPN', 'formosa', 'Southern Seas Fleet Corps', 3, 1, 1, 2),
-
-    makeArmy('CHI', 'nanjing', 'Rommel’s Steel Cavalry', 6, 3, 2, 1),
-    makeArmy('CHI', 'beijing', 'Northern Defense Army', 5, 1, 1, 0),
-    makeArmy('CHI', 'chongqing', 'Sichuan Reserve Corps', 4, 1, 1, 0),
-
-    makeArmy('USA', 'washington', 'Atlantic Federal Army', 5, 3, 2, 2),
-    makeArmy('USA', 'california', 'Pacific Fleet Marine Corps', 4, 2, 2, 3),
-    makeArmy('USA', 'hawaii', 'Dönitz Pacific Task Force', 3, 1, 1, 2),
-
-    // Flashpoint & Minor States
-    makeArmy('SPA_NAT', 'madrid', 'Franco’s Nationalist Army', 4, 1, 1, 1),
-    makeArmy('SPA_SOC', 'barcelona', 'Popular Front Militia', 4, 1, 1, 0),
-    makeArmy('MON_PRO_RUS', 'north_mongolia', 'Pro-Russian Steppe Front', 4, 1, 1, 0),
-    makeArmy('MON_PRO_JPN', 'ulaanbaatar', 'Ulaanbaatar Khan Guard', 3, 1, 1, 0),
-    makeArmy('PAL', 'palestine', 'Tel Aviv & 1st Specialised Bn', 3, 1, 1, 0),
-    makeArmy('HEJ', 'arabia', 'Hejaz-Nejd Desert Army', 4, 1, 1, 0),
-    makeArmy('POL', 'warsaw', 'Vistula Eurasian Army', 4, 1, 1, 1),
-    makeArmy('TUR', 'anatolia', 'Anatolian Straits Corps', 4, 1, 1, 1),
-    makeArmy('BENELUX', 'benelux', 'IAN Neutral Guard', 3, 1, 1, 0),
-    makeArmy('ETH', 'ethiopia', 'Highland Resistance', 3, 0, 1, 0),
-    makeArmy('BRA', 'brazil', 'Rio Federal Corps', 4, 1, 1, 0),
-    makeArmy('SIA', 'siam', 'Royal Siamese Army', 3, 1, 1, 0),
-  ];
+    armies.push({
+      id: `army_${nextId++}`,
+      name: `${def.shortName.en} 1st Army`,
+      factionId: fid,
+      provinceId: def.capitalId,
+      targetProvinceId: null,
+      moveProgress: 0,
+      infantry: inf,
+      armor: arm,
+      artillery: art,
+      airSupport: air,
+      morale: 100,
+    });
+  }
 
   return {
     day: 0,
@@ -175,8 +124,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       {
         id: `news_${nextId++}`,
         day: 0,
-        textEn: '1 January 1935 — The Promise of Heartland begins. Flashpoints burn in Mongolia, Palestine, Spain, and Ethiopia.',
-        textTh: '1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ไฟสงครามปะทุในมองโกเลีย ปาเลสไตน์ สเปน และเอธิโอเปีย',
+        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces and ${ALL_FACTION_IDS.length} playable nations.`,
+        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และ ${ALL_FACTION_IDS.length} ประเทศที่เล่นได้ทั้งหมด`,
         type: 'info',
       },
     ],
@@ -185,16 +134,16 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
 }
 
 export function getFactionDailyIncome(state: StrategicState, factionId: FactionId) {
-  let industry = 0;
-  let manpower = 0;
-  let oil = 0;
+  let industry = 2;
+  let manpower = 2;
+  let oil = 1.5;
   let pp = 2.0;
 
   for (const prov of Object.values(state.provinces)) {
     if (prov.owner === factionId) {
-      industry += prov.baseIndustry * 0.45 + prov.factories * 3.5;
-      manpower += prov.baseManpower * 0.4;
-      oil += prov.baseOil * 0.45;
+      industry += prov.baseIndustry * 0.09 + prov.factories * 1.4;
+      manpower += prov.baseManpower * 0.08;
+      oil += prov.baseOil * 0.09;
     }
   }
 
@@ -205,29 +154,33 @@ export function getFactionDailyIncome(state: StrategicState, factionId: FactionI
   let researchMult = 1;
 
   const def = FACTIONS[factionId];
-  for (const idea of def.ideas) {
-    indMult += idea.modifiers.industryBonus ?? 0;
-    mpMult += idea.modifiers.manpowerBonus ?? 0;
-    oilMult += idea.modifiers.oilBonus ?? 0;
-    ppMult += idea.modifiers.ppGainBonus ?? 0;
-    researchMult += idea.modifiers.researchSpeedBonus ?? 0;
-  }
-
-  const runtime = state.factions[factionId];
-  for (const charId of runtime.activeCharacterIds) {
-    const ch = SPECIAL_CHARACTERS.find((c) => c.id === charId);
-    if (ch) {
-      indMult += ch.modifiers.industry ?? 0;
-      ppMult += ch.modifiers.ppGain ?? 0;
-      researchMult += ch.modifiers.researchSpeed ?? 0;
+  if (def) {
+    for (const idea of def.ideas) {
+      indMult += idea.modifiers.industryBonus ?? 0;
+      mpMult += idea.modifiers.manpowerBonus ?? 0;
+      oilMult += idea.modifiers.oilBonus ?? 0;
+      ppMult += idea.modifiers.ppGainBonus ?? 0;
+      researchMult += idea.modifiers.researchSpeedBonus ?? 0;
     }
   }
 
-  for (const techId of runtime.unlockedTechs) {
-    const tech = TECH_TREE.find((t) => t.id === techId);
-    if (tech) {
-      indMult += tech.effects.industryBonus ?? 0;
-      oilMult += tech.effects.oilBonus ?? 0;
+  const runtime = state.factions[factionId];
+  if (runtime) {
+    for (const charId of runtime.activeCharacterIds) {
+      const ch = SPECIAL_CHARACTERS.find((c) => c.id === charId);
+      if (ch) {
+        indMult += ch.modifiers.industry ?? 0;
+        ppMult += ch.modifiers.ppGain ?? 0;
+        researchMult += ch.modifiers.researchSpeed ?? 0;
+      }
+    }
+
+    for (const techId of runtime.unlockedTechs) {
+      const tech = TECH_TREE.find((t) => t.id === techId);
+      if (tech) {
+        indMult += tech.effects.industryBonus ?? 0;
+        oilMult += tech.effects.oilBonus ?? 0;
+      }
     }
   }
 
@@ -249,7 +202,6 @@ export function orderArmyMove(state: StrategicState, armyId: string, targetProvi
   const targetProv = state.provinces[targetProvinceId];
   if (!targetProv) return false;
 
-  // Cannot march into a neutral country unless at war or allied/own
   const rel = getRelation(state, army.factionId, targetProv.owner);
   if (targetProv.owner !== army.factionId && rel === 'neutral') {
     return false;
@@ -319,7 +271,6 @@ export function recruitDivision(
   fac.resources.manpower -= costs.mp;
   fac.resources.oil -= costs.oil;
 
-  // Merge into existing stationed army if present, otherwise create a new ArmyGroup
   const existing = state.armies.find(
     (a) => a.factionId === factionId && a.provinceId === provinceId && !a.targetProvinceId
   );
@@ -330,7 +281,7 @@ export function recruitDivision(
   } else {
     state.armies.push({
       id: `army_${state.nextId++}`,
-      name: `${FACTIONS[factionId].shortName.en} Corps #${state.nextId}`,
+      name: `${FACTIONS[factionId]?.shortName.en ?? factionId} Corps #${state.nextId}`,
       factionId,
       provinceId,
       targetProvinceId: null,
@@ -457,6 +408,7 @@ export function applyBattleOutcomeToStrategic(
   defenderRemaining: { infantry: number; armor: number; artillery: number; airSupport: number }
 ): void {
   const prov = state.provinces[provinceId];
+  const provTpl = PROVINCE_BY_ID.get(provinceId);
   const atk = state.armies.find((a) => a.id === attackerArmyId);
   const def = defenderArmyId ? state.armies.find((a) => a.id === defenderArmyId) : null;
 
@@ -477,8 +429,8 @@ export function applyBattleOutcomeToStrategic(
       state.newsLog.unshift({
         id: `news_${state.nextId++}`,
         day: Math.floor(state.day),
-        textEn: `${FACTIONS[atk.factionId].shortName.en} captured ${WORLD_PROVINCES.find((p) => p.id === provinceId)?.name.en ?? provinceId} from ${FACTIONS[oldOwner].shortName.en}!`,
-        textTh: `${FACTIONS[atk.factionId].shortName.th} ยึด ${WORLD_PROVINCES.find((p) => p.id === provinceId)?.name.th ?? provinceId} จาก ${FACTIONS[oldOwner].shortName.th} สำเร็จ!`,
+        textEn: `${FACTIONS[atk.factionId].shortName.en} captured ${provTpl?.name.en ?? provinceId} from ${FACTIONS[oldOwner].shortName.en}!`,
+        textTh: `${FACTIONS[atk.factionId].shortName.th} ยึด ${provTpl?.name.th ?? provinceId} จาก ${FACTIONS[oldOwner].shortName.th} สำเร็จ!`,
         type: 'battle',
       });
     } else if (atkTotal <= 0) {
@@ -495,7 +447,6 @@ export function applyBattleOutcomeToStrategic(
     def.airSupport = defenderRemaining.airSupport;
     const defTotal = def.infantry + def.armor + def.artillery + def.airSupport;
     if (winner === 'attacker' || defTotal <= 0) {
-      // Displaced or destroyed
       state.armies = state.armies.filter((a) => a.id !== def.id);
     } else {
       def.morale = Math.min(100, def.morale + 8);
@@ -512,19 +463,32 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
   state.day += dtDays;
   const currWholeDay = Math.floor(state.day);
 
-  // Daily resource & research ticks
+  // Fast single-pass O(P) daily income aggregation across all 1,200+ provinces & 54 nations
   if (currWholeDay > prevWholeDay) {
     const daysPassed = currWholeDay - prevWholeDay;
-    for (const fid of Object.keys(state.factions) as FactionId[]) {
+    const baseInc: Record<string, { ic: number; mp: number; oil: number }> = {};
+    for (const fid of ALL_FACTION_IDS) {
+      baseInc[fid] = { ic: 2, mp: 2, oil: 1.5 };
+    }
+    for (const prov of Object.values(state.provinces)) {
+      const b = baseInc[prov.owner];
+      if (!b) continue;
+      b.ic += prov.baseIndustry * 0.09 + prov.factories * 1.4;
+      b.mp += prov.baseManpower * 0.08;
+      b.oil += prov.baseOil * 0.09;
+    }
+
+    for (const fid of ALL_FACTION_IDS) {
       const fac = state.factions[fid];
-      const inc = getFactionDailyIncome(state, fid);
-      fac.resources.industry = Math.min(9999, fac.resources.industry + inc.industry * daysPassed);
-      fac.resources.manpower = Math.min(9999, fac.resources.manpower + inc.manpower * daysPassed);
-      fac.resources.oil = Math.min(9999, fac.resources.oil + inc.oil * daysPassed);
-      fac.resources.politicalPower = Math.min(999, fac.resources.politicalPower + inc.politicalPower * daysPassed);
+      if (!fac) continue;
+      const b = baseInc[fid];
+      fac.resources.industry = Math.min(9999, fac.resources.industry + b.ic * daysPassed);
+      fac.resources.manpower = Math.min(9999, fac.resources.manpower + b.mp * daysPassed);
+      fac.resources.oil = Math.min(9999, fac.resources.oil + b.oil * daysPassed);
+      fac.resources.politicalPower = Math.min(999, fac.resources.politicalPower + 2.0 * daysPassed);
 
       if (fac.activeResearch) {
-        fac.activeResearch.progressDays += daysPassed * inc.researchSpeed;
+        fac.activeResearch.progressDays += daysPassed;
         if (fac.activeResearch.progressDays >= fac.activeResearch.totalDays) {
           const completedId = fac.activeResearch.techId;
           if (!fac.unlockedTechs.includes(completedId)) {
@@ -545,7 +509,6 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
       }
     }
 
-    // Trigger scripted 1935 Lore Events
     for (const ev of LORE_EVENTS) {
       if (currWholeDay >= ev.triggerDay && !state.triggeredEventIds.includes(ev.id)) {
         if (!ev.targetFactions || ev.targetFactions.includes(state.playerFaction)) {
@@ -557,10 +520,9 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     }
   }
 
-  // Army movement & clash detection
   for (const army of [...state.armies]) {
     if (!army.targetProvinceId) continue;
-    army.moveProgress += dtDays * 0.22; // ~4.5 days per province transit
+    army.moveProgress += dtDays * 0.35; // Crisp pace across dense 1,200+ province grid
     if (army.moveProgress >= 1) {
       const destId = army.targetProvinceId;
       const destProv = state.provinces[destId];
@@ -575,12 +537,10 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         state.armies.find((a) => a.provinceId === destId && a.factionId === destProv.owner) ?? null;
 
       if (!hostile) {
-        // Friendly transit
         army.provinceId = destId;
         army.targetProvinceId = null;
         army.moveProgress = 0;
       } else if (army.factionId === state.playerFaction || destProv.owner === state.playerFaction) {
-        // Pause & prompt player for Isometric Battle or Auto-Resolve
         state.pendingBattle = {
           id: `battle_${state.nextId++}`,
           provinceId: destId,
@@ -593,7 +553,6 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         };
         break;
       } else {
-        // AI vs AI clash -> instant Auto-Resolve
         const res = calculateAutoResolve(
           state,
           army,
@@ -616,7 +575,6 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     }
   }
 
-  // Trim news log
   if (state.newsLog.length > 40) {
     state.newsLog.length = 40;
   }

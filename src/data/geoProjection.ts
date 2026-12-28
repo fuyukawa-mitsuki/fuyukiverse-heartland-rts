@@ -1,9 +1,9 @@
-import { geoGraticule10, geoNaturalEarth1, geoPath, geoCentroid } from 'd3-geo';
+import { geoGraticule10, geoNaturalEarth1, geoPath } from 'd3-geo';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import countries50m from 'world-atlas/countries-50m.json';
 import { BLOCS, FACTIONS } from './factions';
-import { WORLD_PROVINCES } from './worldMap';
+import { PROVINCE_BY_ID, WORLD_PROVINCES } from './worldMap';
 import { StrategicState } from '../engine/strategic/types';
 
 export const MAP_WIDTH = 3200;
@@ -11,8 +11,6 @@ export const MAP_HEIGHT = 1640;
 
 const topology = countries50m as unknown as Topology<{ countries: GeometryCollection }>;
 const rawCollection = feature(topology, topology.objects.countries);
-
-// Filter out Antarctica (ISO 010) so the playable 1935 globe maximizes detail
 const PLAYABLE_FEATURES = rawCollection.features.filter((f) => String(f.id) !== '010');
 
 const playableCollection = {
@@ -28,138 +26,16 @@ export const WORLD_PROJECTION = geoNaturalEarth1().fitExtent(
   playableCollection
 );
 
-export function projectLonLat(lon: number, lat: number): { x: number; y: number } {
-  const pt = WORLD_PROJECTION([lon, lat]);
-  return pt ? { x: pt[0], y: pt[1] } : { x: MAP_WIDTH / 2, y: MAP_HEIGHT / 2 };
-}
-
-/**
- * Maps ISO 3166-1 numeric codes from Natural Earth 50m to the primary FuyukiVerse 1935 province.
- * Any unlisted country cleanly resolves to its geographically nearest FuyukiVerse province.
- */
-const ISO_TO_PROVINCE: Record<string, string> = {
-  '826': 'london', // UK
-  '372': 'london', // Ireland
-  '250': 'paris', // France
-  '276': 'berlin', // Germany
-  '040': 'munich', // Austria
-  '756': 'munich', // Switzerland
-  '056': 'benelux', // Belgium
-  '528': 'benelux', // Netherlands
-  '442': 'benelux', // Luxembourg
-  '724': 'madrid', // Spain
-  '620': 'madrid', // Portugal
-  '380': 'rome', // Italy
-  '616': 'warsaw', // Poland
-  '203': 'munich', // Czechia
-  '703': 'warsaw', // Slovakia
-  '348': 'balkans', // Hungary
-  '642': 'balkans', // Romania
-  '100': 'balkans', // Bulgaria
-  '688': 'balkans', // Serbia
-  '191': 'balkans', // Croatia
-  '070': 'balkans', // Bosnia
-  '705': 'milan', // Slovenia
-  '300': 'greece', // Greece
-  '578': 'norway', // Norway
-  '752': 'norway', // Sweden
-  '208': 'norway', // Denmark
-  '246': 'finland', // Finland
-  '643': 'moscow', // Russia
-  '804': 'ukraine', // Ukraine
-  '112': 'warsaw', // Belarus
-  '398': 'kazakh_steppe', // Kazakhstan
-  '860': 'kazakh_steppe', // Uzbekistan
-  '795': 'kazakh_steppe', // Turkmenistan
-  '792': 'anatolia', // Turkey
-  '376': 'palestine', // Israel / Palestine
-  '275': 'palestine', // Palestine
-  '400': 'palestine', // Jordan
-  '760': 'palestine', // Syria
-  '422': 'palestine', // Lebanon
-  '368': 'mesopotamia', // Iraq
-  '364': 'persia', // Iran
-  '004': 'afghanistan', // Afghanistan
-  '682': 'arabia', // Saudi Arabia (Hejaz & Nejd)
-  '887': 'arabia', // Yemen
-  '512': 'arabia', // Oman
-  '504': 'morocco', // Morocco
-  '012': 'algiers', // Algeria
-  '788': 'algiers', // Tunisia
-  '434': 'libya', // Libya
-  '818': 'cairo', // Egypt
-  '729': 'cairo', // Sudan
-  '231': 'ethiopia', // Ethiopia
-  '706': 'ethiopia', // Somalia
-  '232': 'ethiopia', // Eritrea
-  '710': 'south_africa', // South Africa
-  '516': 'south_africa', // Namibia
-  '072': 'south_africa', // Botswana
-  '356': 'india_west', // India
-  '586': 'india_west', // Pakistan
-  '050': 'burma', // Bangladesh
-  '104': 'burma', // Myanmar
-  '764': 'siam', // Thailand / Siam
-  '458': 'siam', // Malaysia
-  '116': 'siam', // Cambodia
-  '418': 'siam', // Laos
-  '704': 'canton', // Vietnam
-  '496': 'ulaanbaatar', // Mongolia
-  '156': 'nanjing', // China
-  '158': 'formosa', // Taiwan / Formosa
-  '408': 'manchuria', // North Korea
-  '410': 'manchuria', // South Korea
-  '392': 'hiroshima', // Japan
-  '036': 'australia', // Australia
-  '554': 'australia', // New Zealand
-  '840': 'washington', // United States
-  '124': 'canada_east', // Canada
-  '484': 'texas', // Mexico
-  '076': 'brazil', // Brazil
-};
-
-interface CachedGeoCountry {
-  isoId: string;
-  provinceId: string;
-  feature: (typeof PLAYABLE_FEATURES)[number];
-}
-
-// Precompute nearest province for every Natural Earth 50m country once
-const CACHED_COUNTRIES: CachedGeoCountry[] = PLAYABLE_FEATURES.map((f) => {
-  const isoId = String(f.id ?? '');
-  if (ISO_TO_PROVINCE[isoId]) {
-    return { isoId, provinceId: ISO_TO_PROVINCE[isoId], feature: f };
-  }
-  const [clon, clat] = geoCentroid(f);
-  let nearestId = WORLD_PROVINCES[0].id;
-  let bestDist = Infinity;
-  for (const p of WORLD_PROVINCES) {
-    const d = Math.hypot(p.lon - clon, p.lat - clat);
-    if (d < bestDist) {
-      bestDist = d;
-      nearestId = p.id;
-    }
-  }
-  return { isoId, provinceId: nearestId, feature: f };
-});
-
-export function getProjectedProvincePositions(): Map<string, { x: number; y: number }> {
-  const map = new Map<string, { x: number; y: number }>();
-  for (const p of WORLD_PROVINCES) {
-    map.set(p.id, projectLonLat(p.lon, p.lat));
-  }
-  return map;
-}
-
 /**
  * Renders the High-Definition 3200x1640 Natural Earth 50m cartographic world map
- * onto a Canvas2D in Swiss Editorial Cartographic style.
+ * with all 1,100+ provinces tessellated cleanly inside exact 50m coastlines.
  */
 export function renderHDWorldMapToCanvas(
   canvas: HTMLCanvasElement,
   state: StrategicState,
   mapMode: 'political' | 'bloc' | 'resource',
-  selectedProvinceId: string | null
+  selectedProvinceId: string | null,
+  reachableIds: Set<string>
 ): void {
   if (canvas.width !== MAP_WIDTH || canvas.height !== MAP_HEIGHT) {
     canvas.width = MAP_WIDTH;
@@ -170,49 +46,114 @@ export function renderHDWorldMapToCanvas(
 
   const path = geoPath(WORLD_PROJECTION, ctx);
 
-  // 1. Swiss Cartographic Archival Ocean Background
+  // 1. Archival Swiss Ocean
   ctx.fillStyle = '#DCE3EB';
   ctx.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
 
-  // 2. Crisp 10° Lat/Lon Graticule Hairlines
+  // 2. 10° Lat/Lon Graticule Hairlines
   ctx.beginPath();
   path(geoGraticule10());
   ctx.strokeStyle = 'rgba(17, 24, 39, 0.10)';
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // 3. Natural Earth 50m Country Polygons filled by FuyukiVerse 1935 control
-  for (const item of CACHED_COUNTRIES) {
-    const prov = state.provinces[item.provinceId];
-    let fill = '#E5E1D8';
+  // 3. Clip to exact Natural Earth 50m landmasses and paint all 1,100+ province hex cells
+  ctx.save();
+  ctx.beginPath();
+  path(playableCollection);
+  ctx.clip();
 
-    if (prov) {
-      if (mapMode === 'political') {
-        fill = FACTIONS[prov.owner].color;
-      } else if (mapMode === 'bloc') {
-        const blocId = state.factions[prov.owner].blocId;
-        fill = BLOCS[blocId].color;
-      } else {
-        const score = prov.baseIndustry + prov.baseOil * 1.4;
-        fill = score >= 32 ? '#D92B2B' : score >= 22 ? '#1B3B6F' : '#8A867C';
-      }
+  // Neutral land base under any tiny coastal slivers
+  ctx.fillStyle = '#E5E1D8';
+  ctx.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+
+  const hexR = 21;
+  const cos6 = [0, 1, 2, 3, 4, 5].map((i) => Math.cos((Math.PI / 3) * i - Math.PI / 6) * hexR);
+  const sin6 = [0, 1, 2, 3, 4, 5].map((i) => Math.sin((Math.PI / 3) * i - Math.PI / 6) * hexR);
+
+  for (const tpl of WORLD_PROVINCES) {
+    const prov = state.provinces[tpl.id];
+    if (!prov) continue;
+
+    let fill = '#E5E1D8';
+    if (mapMode === 'political') {
+      fill = FACTIONS[prov.owner]?.color ?? '#94A3B8';
+    } else if (mapMode === 'bloc') {
+      const blocId = state.factions[prov.owner]?.blocId ?? 'NON_ALIGNED';
+      fill = BLOCS[blocId].color;
+    } else {
+      const score = prov.baseIndustry + prov.baseOil * 1.4;
+      fill = score >= 14 ? '#D92B2B' : score >= 9 ? '#1B3B6F' : '#8A867C';
     }
 
     ctx.beginPath();
-    path(item.feature);
-    ctx.save();
-    ctx.globalAlpha = item.provinceId === selectedProvinceId ? 0.92 : 0.72;
+    ctx.moveTo(tpl.x + cos6[0], tpl.y + sin6[0]);
+    for (let i = 1; i < 6; i++) {
+      ctx.lineTo(tpl.x + cos6[i], tpl.y + sin6[i]);
+    }
+    ctx.closePath();
+
+    const isSel = tpl.id === selectedProvinceId;
+    const isReach = reachableIds.has(tpl.id);
+    ctx.globalAlpha = isSel ? 0.98 : isReach ? 0.92 : 0.74;
     ctx.fillStyle = fill;
     ctx.fill();
-    ctx.restore();
 
-    // Crisp hairline borders & coastlines
-    ctx.strokeStyle = item.provinceId === selectedProvinceId ? '#111111' : 'rgba(17, 17, 17, 0.52)';
-    ctx.lineWidth = item.provinceId === selectedProvinceId ? 2.4 : 0.95;
+    // Crisp internal province border hairline
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = isSel ? '#D92B2B' : isReach ? '#1B3B6F' : 'rgba(17, 17, 17, 0.24)';
+    ctx.lineWidth = isSel ? 3.5 : isReach ? 2.6 : 0.65;
     ctx.stroke();
   }
 
-  // 4. Outer cartographic neatline border
+  ctx.restore();
+
+  // 4. Crisp Natural Earth 50m coastlines & national country outlines on top
+  ctx.beginPath();
+  path(playableCollection);
+  ctx.strokeStyle = 'rgba(17, 17, 17, 0.62)';
+  ctx.lineWidth = 1.05;
+  ctx.stroke();
+
+  // 5. Highlight selected province & capital squares
+  for (const tpl of WORLD_PROVINCES) {
+    if (!tpl.isCapital && tpl.id !== selectedProvinceId) continue;
+    const isSel = tpl.id === selectedProvinceId;
+    const s = tpl.isCapital ? 7 : 5;
+    ctx.fillStyle = tpl.isCapital ? '#111111' : '#FAFAF7';
+    ctx.fillRect(tpl.x - s, tpl.y - s, s * 2, s * 2);
+    if (tpl.isCapital) {
+      ctx.fillStyle = '#D92B2B';
+      ctx.fillRect(tpl.x - 3, tpl.y - 3, 6, 6);
+    }
+    if (isSel) {
+      ctx.strokeStyle = '#D92B2B';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(tpl.x - s - 5, tpl.y - s - 5, (s + 5) * 2, (s + 5) * 2);
+    }
+  }
+
+  // 6. Sea lane lines for selected province only (keeps 1,100+ map crystal clear)
+  if (selectedProvinceId) {
+    const selTpl = PROVINCE_BY_ID.get(selectedProvinceId);
+    if (selTpl) {
+      ctx.save();
+      ctx.setLineDash([6, 6]);
+      ctx.strokeStyle = '#1B3B6F';
+      ctx.lineWidth = 2;
+      for (const sid of selTpl.seaLinks) {
+        const to = PROVINCE_BY_ID.get(sid);
+        if (!to || Math.abs(selTpl.x - to.x) > 1900) continue;
+        ctx.beginPath();
+        ctx.moveTo(selTpl.x, selTpl.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  // 7. Outer Swiss cartographic neatline
   ctx.strokeStyle = '#111111';
   ctx.lineWidth = 3;
   ctx.strokeRect(20, 16, MAP_WIDTH - 40, MAP_HEIGHT - 32);

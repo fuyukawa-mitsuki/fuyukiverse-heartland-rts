@@ -77,7 +77,7 @@ export const SPECIAL_CHARACTERS: SpecialCharacter[] = [
   {
     id: 'werner_heisenberg',
     name: { en: 'Werner Heisenberg', th: 'แวร์เนอร์ ไฮเซินแบร์ค' },
-    factionId: 'GER',
+    factionId: 'DEU',
     tag: 'Hard Technology',
     title: { en: 'Director of German Atomic Physics', th: 'ผู้อำนวยการโครงการฟิสิกส์ปรมาณูเยอรมนี' },
     bio: {
@@ -90,7 +90,7 @@ export const SPECIAL_CHARACTERS: SpecialCharacter[] = [
   {
     id: 'eva_braun',
     name: { en: 'Eva Braun', th: 'อีวา บราวน์' },
-    factionId: 'GER',
+    factionId: 'DEU',
     tag: 'Hard Technology',
     title: { en: '"The Witch from Germany"', th: '“แม่มดจากเยอรมนี”' },
     bio: {
@@ -103,7 +103,7 @@ export const SPECIAL_CHARACTERS: SpecialCharacter[] = [
   {
     id: 'hermann_sorgel',
     name: { en: 'Hermann Sörgel', th: 'เฮอร์มานน์ โซเกิล' },
-    factionId: 'GER',
+    factionId: 'DEU',
     tag: 'Megastructure',
     title: { en: 'Architect of Atlantropa', th: 'สถาปนิกแห่งโครงการแอตแลนโทรปา' },
     bio: {
