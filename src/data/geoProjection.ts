@@ -1,15 +1,18 @@
 import { geoGraticule10, geoNaturalEarth1, geoPath } from 'd3-geo';
-import { feature } from 'topojson-client';
+import { feature, merge } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import countries50m from 'world-atlas/countries-50m.json';
-import { BLOCS, FACTIONS } from './factions';
-import { PROVINCE_BY_ID, WORLD_PROVINCES } from './worldMap';
+import { WORLD_PROVINCES } from './worldMap';
 import { StrategicState } from '../engine/strategic/types';
 
 export const MAP_WIDTH = 3200;
 export const MAP_HEIGHT = 1640;
 
 const topology = countries50m as unknown as Topology<{ countries: GeometryCollection }>;
+const playableGeometries = topology.objects.countries.geometries.filter(
+  (g) => String(g.id) !== '010'
+);
+
 const rawCollection = feature(topology, topology.objects.countries);
 const PLAYABLE_FEATURES = rawCollection.features.filter((f) => String(f.id) !== '010');
 
@@ -26,135 +29,95 @@ export const WORLD_PROJECTION = geoNaturalEarth1().fitExtent(
   playableCollection
 );
 
+const svgPathGenerator = geoPath(WORLD_PROJECTION);
+
 /**
- * Renders the High-Definition 3200x1640 Natural Earth 50m cartographic world map
- * with all 1,100+ provinces tessellated cleanly inside exact 50m coastlines.
+ * Pure merged Natural Earth 50m landmasses (exterior coastlines + islands ONLY).
+ * Merging all modern country geometries eliminates 100% of modern internal borderlines.
  */
-export function renderHDWorldMapToCanvas(
-  canvas: HTMLCanvasElement,
-  state: StrategicState,
-  mapMode: 'political' | 'bloc' | 'resource',
-  selectedProvinceId: string | null,
-  reachableIds: Set<string>
-): void {
-  if (canvas.width !== MAP_WIDTH || canvas.height !== MAP_HEIGHT) {
-    canvas.width = MAP_WIDTH;
-    canvas.height = MAP_HEIGHT;
+const mergedLandmass = merge(topology, playableGeometries as never);
+
+export const LANDMASS_SVG_PATH: string = svgPathGenerator(mergedLandmass) ?? '';
+export const GRATICULE_SVG_PATH: string = svgPathGenerator(geoGraticule10()) ?? '';
+
+/**
+ * Precomputed crisp vector hex polygons for all 1,200+ provinces.
+ */
+const HEX_R = 20.6;
+const COS6 = [0, 1, 2, 3, 4, 5].map((i) => Math.cos((Math.PI / 3) * i - Math.PI / 6) * HEX_R);
+const SIN6 = [0, 1, 2, 3, 4, 5].map((i) => Math.sin((Math.PI / 3) * i - Math.PI / 6) * HEX_R);
+
+export const PROVINCE_HEX_POINTS = new Map<string, string>();
+for (const tpl of WORLD_PROVINCES) {
+  const pts: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    pts.push(`${(tpl.x + COS6[i]).toFixed(1)},${(tpl.y + SIN6[i]).toFixed(1)}`);
   }
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  PROVINCE_HEX_POINTS.set(tpl.id, pts.join(' '));
+}
 
-  const path = geoPath(WORLD_PROJECTION, ctx);
+/**
+ * Precomputed shared-edge border segments between adjacent provinces.
+ * Used to draw dynamic 1935 national borders ONLY where two adjacent provinces
+ * have different owners (zero modern borderlines).
+ */
+interface BorderEdge {
+  aId: string;
+  bId: string;
+  segment: string;
+}
 
-  // 1. Archival Swiss Ocean
-  ctx.fillStyle = '#DCE3EB';
-  ctx.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+const PRECOMPUTED_EDGES: BorderEdge[] = [];
+const seenPairs = new Set<string>();
+const provById = new Map(WORLD_PROVINCES.map((p) => [p.id, p]));
 
-  // 2. 10° Lat/Lon Graticule Hairlines
-  ctx.beginPath();
-  path(geoGraticule10());
-  ctx.strokeStyle = 'rgba(17, 24, 39, 0.10)';
-  ctx.lineWidth = 1;
-  ctx.stroke();
+for (const a of WORLD_PROVINCES) {
+  for (const bId of a.neighbors) {
+    const key = a.id < bId ? `${a.id}|${bId}` : `${bId}|${a.id}`;
+    if (seenPairs.has(key)) continue;
+    seenPairs.add(key);
 
-  // 3. Clip to exact Natural Earth 50m landmasses and paint all 1,100+ province hex cells
-  ctx.save();
-  ctx.beginPath();
-  path(playableCollection);
-  ctx.clip();
+    const b = provById.get(bId);
+    if (!b) continue;
 
-  // Neutral land base under any tiny coastal slivers
-  ctx.fillStyle = '#E5E1D8';
-  ctx.fillRect(0, 0, MAP_WIDTH, MAP_HEIGHT);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1 || dist > 52) continue;
 
-  const hexR = 21;
-  const cos6 = [0, 1, 2, 3, 4, 5].map((i) => Math.cos((Math.PI / 3) * i - Math.PI / 6) * hexR);
-  const sin6 = [0, 1, 2, 3, 4, 5].map((i) => Math.sin((Math.PI / 3) * i - Math.PI / 6) * hexR);
+    // Midpoint and perpendicular bisector of length ~22px (hex edge length)
+    const mx = (a.x + b.x) * 0.5;
+    const my = (a.y + b.y) * 0.5;
+    const halfLen = 11.4;
+    const nx = (-dy / dist) * halfLen;
+    const ny = (dx / dist) * halfLen;
 
-  for (const tpl of WORLD_PROVINCES) {
-    const prov = state.provinces[tpl.id];
-    if (!prov) continue;
+    const x1 = (mx - nx).toFixed(1);
+    const y1 = (my - ny).toFixed(1);
+    const x2 = (mx + nx).toFixed(1);
+    const y2 = (my + ny).toFixed(1);
 
-    let fill = '#E5E1D8';
-    if (mapMode === 'political') {
-      fill = FACTIONS[prov.owner]?.color ?? '#94A3B8';
-    } else if (mapMode === 'bloc') {
-      const blocId = state.factions[prov.owner]?.blocId ?? 'NON_ALIGNED';
-      fill = BLOCS[blocId].color;
-    } else {
-      const score = prov.baseIndustry + prov.baseOil * 1.4;
-      fill = score >= 14 ? '#D92B2B' : score >= 9 ? '#1B3B6F' : '#8A867C';
-    }
-
-    ctx.beginPath();
-    ctx.moveTo(tpl.x + cos6[0], tpl.y + sin6[0]);
-    for (let i = 1; i < 6; i++) {
-      ctx.lineTo(tpl.x + cos6[i], tpl.y + sin6[i]);
-    }
-    ctx.closePath();
-
-    const isSel = tpl.id === selectedProvinceId;
-    const isReach = reachableIds.has(tpl.id);
-    ctx.globalAlpha = isSel ? 0.98 : isReach ? 0.92 : 0.74;
-    ctx.fillStyle = fill;
-    ctx.fill();
-
-    // Crisp internal province border hairline
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = isSel ? '#D92B2B' : isReach ? '#1B3B6F' : 'rgba(17, 17, 17, 0.24)';
-    ctx.lineWidth = isSel ? 3.5 : isReach ? 2.6 : 0.65;
-    ctx.stroke();
+    PRECOMPUTED_EDGES.push({
+      aId: a.id,
+      bId,
+      segment: `M${x1} ${y1}L${x2} ${y2}`,
+    });
   }
+}
 
-  ctx.restore();
-
-  // 4. Crisp Natural Earth 50m coastlines & national country outlines on top
-  ctx.beginPath();
-  path(playableCollection);
-  ctx.strokeStyle = 'rgba(17, 17, 17, 0.62)';
-  ctx.lineWidth = 1.05;
-  ctx.stroke();
-
-  // 5. Highlight selected province & capital squares
-  for (const tpl of WORLD_PROVINCES) {
-    if (!tpl.isCapital && tpl.id !== selectedProvinceId) continue;
-    const isSel = tpl.id === selectedProvinceId;
-    const s = tpl.isCapital ? 7 : 5;
-    ctx.fillStyle = tpl.isCapital ? '#111111' : '#FAFAF7';
-    ctx.fillRect(tpl.x - s, tpl.y - s, s * 2, s * 2);
-    if (tpl.isCapital) {
-      ctx.fillStyle = '#D92B2B';
-      ctx.fillRect(tpl.x - 3, tpl.y - 3, 6, 6);
-    }
-    if (isSel) {
-      ctx.strokeStyle = '#D92B2B';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(tpl.x - s - 5, tpl.y - s - 5, (s + 5) * 2, (s + 5) * 2);
+/**
+ * Generates a single SVG path `d` string containing ONLY the active 1935 national borders
+ * (shared edges between adjacent provinces owned by different nations).
+ */
+export function buildDynamic1935BordersPath(state: StrategicState): string {
+  const parts: string[] = [];
+  for (let i = 0; i < PRECOMPUTED_EDGES.length; i++) {
+    const edge = PRECOMPUTED_EDGES[i];
+    const ownerA = state.provinces[edge.aId]?.owner;
+    const ownerB = state.provinces[edge.bId]?.owner;
+    if (ownerA && ownerB && ownerA !== ownerB) {
+      parts.push(edge.segment);
     }
   }
-
-  // 6. Sea lane lines for selected province only (keeps 1,100+ map crystal clear)
-  if (selectedProvinceId) {
-    const selTpl = PROVINCE_BY_ID.get(selectedProvinceId);
-    if (selTpl) {
-      ctx.save();
-      ctx.setLineDash([6, 6]);
-      ctx.strokeStyle = '#1B3B6F';
-      ctx.lineWidth = 2;
-      for (const sid of selTpl.seaLinks) {
-        const to = PROVINCE_BY_ID.get(sid);
-        if (!to || Math.abs(selTpl.x - to.x) > 1900) continue;
-        ctx.beginPath();
-        ctx.moveTo(selTpl.x, selTpl.y);
-        ctx.lineTo(to.x, to.y);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
-  }
-
-  // 7. Outer Swiss cartographic neatline
-  ctx.strokeStyle = '#111111';
-  ctx.lineWidth = 3;
-  ctx.strokeRect(20, 16, MAP_WIDTH - 40, MAP_HEIGHT - 32);
+  return parts.join('');
 }

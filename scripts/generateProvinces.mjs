@@ -80,27 +80,27 @@ const CAPITALS = [
   { id: 'wellington', en: 'Wellington', owner: 'NZL', lon: 174.78, lat: -41.29, vp: 10 },
 ];
 
-// Natural Earth ISO numeric -> canonical 54-nation owner
+// Natural Earth ISO numeric -> canonical 54-nation 1935 owner (aligned with 1935 (2024).png)
 const ISO_OWNER = {
   '826': 'GBR', '372': 'GBR', '250': 'FRA', '276': 'DEU', '040': 'DEU', '203': 'DEU',
   '756': 'CHE', '056': 'BNL', '528': 'BNL', '442': 'BNL',
   '724': 'ESP', '620': 'PRT', '380': 'ITA',
-  '616': 'POL', '703': 'HUN', '348': 'HUN', '191': 'HUN', '705': 'ITA',
+  '616': 'POL', '703': 'HUN', '348': 'HUN', '191': 'ITA', '705': 'ITA',
   '070': 'BIH', '688': 'SRB', '499': 'SRB', '807': 'SRB', '008': 'ITA',
   '300': 'GRC', '100': 'BGR', '642': 'ROU', '498': 'ROU',
   '578': 'NOR', '208': 'NOR', '352': 'NOR', '304': 'NOR', '752': 'SWE', '246': 'FIN',
   '643': 'RUS', '804': 'RUS', '112': 'POL', '233': 'RUS', '428': 'RUS', '440': 'POL',
-  '398': 'RUS', '860': 'RUS', '795': 'RUS', '417': 'RUS', '762': 'RUS', '268': 'RUS', '051': 'RUS', '031': 'RUS',
-  '792': 'TUR', '376': 'PAL', '275': 'PAL', '400': 'PAL', '760': 'FRA', '422': 'FRA',
+  '398': 'RUS', '860': 'RUS', '795': 'RUS', '417': 'RUS', '762': 'RUS', '268': 'RUS', '051': 'RUS', '031': 'IRN',
+  '792': 'TUR', '376': 'PAL', '275': 'PAL', '422': 'PAL', '400': 'IRQ', '760': 'IRQ',
   '368': 'IRQ', '364': 'IRN', '004': 'AFG',
-  '682': 'HEJ', '887': 'HEJ', '512': 'HEJ', '784': 'HEJ', '634': 'HEJ', '414': 'GBR',
+  '682': 'HEJ', '887': 'GBR', '512': 'GBR', '784': 'GBR', '634': 'GBR', '414': 'GBR',
   '504': 'FRA', '012': 'FRA', '788': 'FRA', '434': 'ITA', '818': 'GBR', '729': 'GBR', '728': 'GBR',
   '231': 'ITA', '706': 'ITA', '232': 'ITA', '262': 'FRA',
   '710': 'ZAF', '516': 'ZAF', '072': 'ZAF', '716': 'GBR', '894': 'GBR', '404': 'GBR', '834': 'GBR', '800': 'GBR', '566': 'GBR', '288': 'GBR',
-  '466': 'FRA', '562': 'FRA', '148': 'FRA', '686': 'FRA', '384': 'FRA', '120': 'FRA', '450': 'FRA', '178': 'FRA', '266': 'FRA', '140': 'FRA', '478': 'FRA', '854': 'FRA', '324': 'FRA',
-  '180': 'BNL', '024': 'PRT', '508': 'PRT',
+  '466': 'FRA', '562': 'FRA', '148': 'FRA', '686': 'FRA', '384': 'FRA', '120': 'DEU', '450': 'DEU', '178': 'DEU', '266': 'DEU', '140': 'DEU', '478': 'FRA', '854': 'FRA', '324': 'FRA',
+  '180': 'DEU', '024': 'PRT', '508': 'PRT',
   '356': 'IND', '586': 'IND', '050': 'IND', '144': 'IND', '104': 'MMR', '524': 'NPL', '064': 'BTN',
-  '764': 'THA', '458': 'MYS', '096': 'MYS', '702': 'MYS', '116': 'INC', '418': 'INC', '704': 'INC', '360': 'BNL', '608': 'USA', '598': 'AUS',
+  '764': 'THA', '458': 'MYS', '096': 'MYS', '702': 'MYS', '116': 'INC', '418': 'INC', '704': 'INC', '360': 'BNL', '608': 'USA', '598': 'GBR',
   '496': 'MNG', '156': 'CHI', '158': 'JPN', '408': 'JPN', '410': 'JPN', '392': 'JPN',
   '036': 'AUS', '554': 'NZL',
   '840': 'USA', '124': 'CAN',
@@ -131,6 +131,16 @@ function inferBiome(lon, lat) {
 function resolveOwner(iso, lon, lat) {
   // Manchuria under Empire of Japan (1920 Treaty of Takayama)
   if (iso === '156' && lon > 120.5 && lat > 40.5) return 'JPN';
+  // East Prussia & Pomerania/Silesia under Germany (1935)
+  if (iso === '616' && ((lon > 19.2 && lat > 53.3) || lon < 16.3)) return 'DEU';
+  // Transylvania under Greater Hungary (1935)
+  if (iso === '642' && lon < 25.0 && lat > 45.3) return 'HUN';
+  // Eastern Libya (Cyrenaica/Kufra) under Britain (1935 reference map)
+  if (iso === '434' && lon > 19.5 && lat < 29.8) return 'GBR';
+  // Sumatra under Germany (1935 reference map)
+  if (iso === '360' && lon < 106.0 && lat > -6.0) return 'DEU';
+  // Sakhalin under Japan (1935)
+  if (iso === '643' && lon > 141.0 && lon < 145.5 && lat > 45.5 && lat < 54.5) return 'JPN';
   return ISO_OWNER[iso] || 'GBR';
 }
 

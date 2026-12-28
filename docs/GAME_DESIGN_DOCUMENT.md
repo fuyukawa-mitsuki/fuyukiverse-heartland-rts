@@ -125,10 +125,10 @@ fuyukiverse-heartland-rts/
 
 ## 4. Layer 1 — Grand Strategy World Simulation
 
-### 4.1 High-Definition World Map & Province Generation
-- **Projection**: `d3-geo` `geoNaturalEarth1` fitted to `3200×1640` pixels, excluding Antarctica (`ISO numeric 010`).
-- **Tessellation**: `scripts/generateProvinces.mjs` places a staggered hex-like grid (`DX = 34`, `DY = 29`, `MAX_NEIGHBOR_DIST = 48`) strictly inside Natural Earth 50m land polygons, producing **1,238 land provinces** mapped to their sovereign 1935 nation and biome (`plains`, `urban`, `desert`, `mountain`, `jungle`, `tundra`).
-- **Performance**: `StrategicMapRenderer.ts` bakes the high-definition map into cached textures per map mode (`political`, `bloc`, `resource`) and uses an **O(1) spatial hash grid** in `worldMap.ts` for instant hover/tap province picking at 60 FPS on mobile and desktop.
+### 4.1 High-Definition Vector SVG World Map & 1935 Province Generation
+- **Projection & Zero Modern Borders**: `d3-geo` `geoNaturalEarth1` fitted to `3200×1640`, excluding Antarctica (`ISO numeric 010`). `topojson-client`'s `merge()` fuses all modern country polygons into pure continental/island coastlines (`LANDMASS_SVG_PATH`), eliminating **100% of modern country borderlines**.
+- **Dynamic 1935 National Borders**: Starting ownership of all **1,238 land provinces** is aligned with the canonical `1935 (2024).png` FuyukiVerse State Map (including German Mittelafrika/East Prussia/Sumatra, Greater Hungary, British Cyrenaica/Aden/PNG, unified Iraq/Syria/Jordan, Japanese Manchuria/Korea/Sakhalin/Taiwan, and Dutch East Indies). National borders are drawn dynamically in SVG strictly along shared edges between differently-owned provinces.
+- **Zero-Aliasing Vector Zoom**: `StrategicMapRenderer.ts` renders directly to a native `<svg>` with `shape-rendering="geometricPrecision"`, `vector-effect="non-scaling-stroke"`, and live `viewBox` camera panning/zooming up to **12x zoom** — guaranteeing zero raster pixelation or aliasing on any screen, paired with O(1) spatial hash picking in `worldMap.ts`.
 
 ### 4.2 All 54 Playable Nations & 5 Power Blocs
 Every nation from the Entity Stats sheet is playable and grouped into 5 canonical blocs plus `NON_ALIGNED`:
