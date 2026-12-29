@@ -12,6 +12,10 @@ android/build/
 android/app/build/
 android/captures/
 android/.idea/
-.agents/
+.agents/*
+!.agents/plugins/
+!.agents/plugins.json
 PROJECT.md
 TEST_INFRA.md
+__pycache__/
+*.pyc
