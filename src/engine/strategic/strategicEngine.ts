@@ -147,36 +147,144 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
   relations[relationKey('PAL', 'HEJ')] = 'war';
   relations[relationKey('RUS', 'MNG')] = 'war';
 
-  // Spawn an authentic starting army at EVERY SINGLE ONE of the 54 nations' De Jure Capitals,
-  // scaled directly from their 1935 Military Personnel & Power Index!
+  // Pre-index owned provinces per faction for fast deterministic multi-corps frontier placement
+  const ownedByFaction: Record<string, typeof WORLD_PROVINCES> = {};
+  for (const tpl of WORLD_PROVINCES) {
+    if (!ownedByFaction[tpl.owner]) ownedByFaction[tpl.owner] = [];
+    ownedByFaction[tpl.owner].push(tpl);
+  }
+
+  // Spawn canonical 1935 frontier Army Corps (1..12 corps per nation) scaled directly from
+  // the Military Equipment sheet (1 INF = 1 Div / 12k, 1 ARM = 40 Tanks, 1 AIR = 50 Aircraft, 1-militia floor)
   let nextId = 1;
   const armies: ArmyGroup[] = [];
+
+  const ordinalSuffix = (n: number): string => {
+    if (n % 100 >= 11 && n % 100 <= 13) return `${n}th`;
+    const r = n % 10;
+    return r === 1 ? `${n}st` : r === 2 ? `${n}nd` : r === 3 ? `${n}rd` : `${n}th`;
+  };
+
   for (const fid of ALL_FACTION_IDS) {
     const def = FACTIONS[fid];
     if (!provinces[def.capitalId]) continue;
+    const mil = def.military;
+    const owned = ownedByFaction[fid] ?? [];
+    const targetCorps = Math.max(
+      1,
+      Math.min(mil.corpsCount, mil.totalInfantryDivs, Math.max(1, owned.length))
+    );
 
-    const pwrScale = Math.max(0.25, def.pwrIndx / 600000);
-    const inf = Math.max(2, Math.min(8, Math.round(2 + pwrScale * 2)));
-    const arm = def.tier === 'great_power' ? 3 : def.tier === 'secondary_power' ? 2 : def.tier === 'major_power' ? 1 : 0;
-    const art = def.tier === 'great_power' ? 2 : def.tier === 'secondary_power' ? 1 : 1;
-    const air = def.tier === 'great_power' ? 2 : def.tier === 'secondary_power' ? 1 : 0;
+    const capTpl = PROVINCE_BY_ID.get(def.capitalId);
+    const chosen: Array<{ id: string; x: number; y: number; isWarBorder: boolean }> = [
+      { id: def.capitalId, x: capTpl?.x ?? 0, y: capTpl?.y ?? 0, isWarBorder: false },
+    ];
+    const chosenIds = new Set<string>([def.capitalId]);
 
-    armies.push({
-      id: `army_${nextId++}`,
-      name: `${def.shortName.en} 1st Army`,
-      factionId: fid,
-      provinceId: def.capitalId,
-      targetProvinceId: null,
-      path: [],
-      moveProgress: 0,
-      infantry: inf,
-      armor: arm,
-      artillery: art,
-      airSupport: air,
-      morale: 100,
-      unsupplied: false,
-      veterancy: 0,
-    });
+    if (targetCorps > 1 && owned.length > 1) {
+      const warBorder: typeof WORLD_PROVINCES = [];
+      const foreignBorder: typeof WORLD_PROVINCES = [];
+      const interiorHubs: typeof WORLD_PROVINCES = [];
+
+      for (const tpl of owned) {
+        if (chosenIds.has(tpl.id)) continue;
+        let touchesWar = false;
+        let touchesForeign = false;
+        for (const nbId of tpl.neighbors) {
+          const nbProv = provinces[nbId];
+          if (!nbProv || nbProv.owner === fid) continue;
+          const rel = relations[relationKey(fid, nbProv.owner)];
+          if (rel === 'war') {
+            touchesWar = true;
+            break;
+          }
+          if (rel !== 'ally') {
+            touchesForeign = true;
+          }
+        }
+        if (touchesWar) warBorder.push(tpl);
+        else if (touchesForeign) foreignBorder.push(tpl);
+        else interiorHubs.push(tpl);
+      }
+
+      const pickFarthestFromPool = (pool: typeof WORLD_PROVINCES, isWarPool: boolean) => {
+        while (chosen.length < targetCorps && pool.length > 0) {
+          let bestIdx = 0;
+          let bestScore = -Infinity;
+          for (let i = 0; i < pool.length; i++) {
+            const cand = pool[i];
+            let minDist = Infinity;
+            for (const c of chosen) {
+              const d = Math.hypot(cand.x - c.x, cand.y - c.y);
+              if (d < minDist) minDist = d;
+            }
+            const hubBonus =
+              cand.vp * 1.4 +
+              cand.baseIndustry * 0.6 +
+              (cand.startingAirbase ? 3 : 0) +
+              (cand.seaLinks.length > 0 ? 2 : 0);
+            const score = minDist + hubBonus;
+            if (score > bestScore) {
+              bestScore = score;
+              bestIdx = i;
+            }
+          }
+          const picked = pool.splice(bestIdx, 1)[0];
+          chosenIds.add(picked.id);
+          chosen.push({ id: picked.id, x: picked.x, y: picked.y, isWarBorder: isWarPool });
+        }
+      };
+
+      pickFarthestFromPool(warBorder, true);
+      pickFarthestFromPool(foreignBorder, false);
+      pickFarthestFromPool(interiorHubs, false);
+    }
+
+    const nCorps = chosen.length;
+    const splitEvenly = (total: number, index: number): number => {
+      if (total <= 0) return 0;
+      const base = Math.floor(total / nCorps);
+      const rem = total % nCorps;
+      return base + (index < rem ? 1 : 0);
+    };
+
+    const isMilitiaFloor = mil.armyDivisions === 0 && mil.specializedForce === 0;
+    const isSpecializedOnly = mil.armyDivisions === 0 && mil.specializedForce > 0;
+
+    for (let idx = 0; idx < nCorps; idx++) {
+      const slot = chosen[idx];
+      const inf = Math.max(1, splitEvenly(mil.totalInfantryDivs, idx));
+      const arm = splitEvenly(mil.totalArmorBattalions, idx);
+      const art = splitEvenly(mil.totalArtilleryRegiments, idx);
+      const air = splitEvenly(mil.totalAirWings, idx);
+
+      const armyName = isMilitiaFloor
+        ? `${def.shortName.en} Home Militia`
+        : isSpecializedOnly
+          ? `${def.shortName.en} Elite Specialized Corps`
+          : idx === 0
+            ? `${def.shortName.en} 1st Army`
+            : slot.isWarBorder
+              ? `${def.shortName.en} ${ordinalSuffix(idx + 1)} Front Army`
+              : `${def.shortName.en} ${ordinalSuffix(idx + 1)} Frontier Corps`;
+
+      armies.push({
+        id: `army_${nextId++}`,
+        name: armyName,
+        factionId: fid,
+        provinceId: slot.id,
+        targetProvinceId: null,
+        path: [],
+        moveProgress: 0,
+        infantry: inf,
+        armor: arm,
+        artillery: art,
+        airSupport: air,
+        morale: 100,
+        unsupplied: false,
+        veterancy: isSpecializedOnly ? 1 : 0,
+      });
+    }
   }
 
   const state: StrategicState = {
@@ -194,8 +302,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       {
         id: `news_${nextId++}`,
         day: 0,
-        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces and ${ALL_FACTION_IDS.length} playable nations.`,
-        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และ ${ALL_FACTION_IDS.length} ประเทศที่เล่นได้ทั้งหมด`,
+        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces and ${ALL_FACTION_IDS.length} playable nations (${armies.length} active corps).`,
+        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และ ${ALL_FACTION_IDS.length} ประเทศที่เล่นได้ทั้งหมด (${armies.length} กองทัพประจำการ)`,
         type: 'info',
       },
     ],
@@ -210,9 +318,14 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
   return state;
 }
 
+export function getFactionReserveDailyManpowerBonus(factionId: FactionId): number {
+  const maxReserves = FACTIONS[factionId]?.military.maxReserves ?? 500000;
+  return maxReserves > 0 ? Math.max(0.2, Math.log10(maxReserves / 20000 + 1) * 4.5) : 0.2;
+}
+
 export function getFactionDailyIncome(state: StrategicState, factionId: FactionId) {
   let industry = 2;
-  let manpower = 2;
+  let manpower = 2 + getFactionReserveDailyManpowerBonus(factionId);
   let oil = 1.5;
   const pp = 2.0;
 
@@ -1064,7 +1177,7 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     const daysPassed = currWholeDay - prevWholeDay;
     const baseInc: Record<string, { ic: number; mp: number; oil: number }> = {};
     for (const fid of ALL_FACTION_IDS) {
-      baseInc[fid] = { ic: 2, mp: 2, oil: 1.5 };
+      baseInc[fid] = { ic: 2, mp: 2 + getFactionReserveDailyManpowerBonus(fid), oil: 1.5 };
     }
     for (const prov of Object.values(state.provinces)) {
       const b = baseInc[prov.owner];
@@ -1107,11 +1220,13 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
       }
     }
 
-    // Recompute supply lines & apply morale attrition to encircled armies
+    // Recompute supply lines & apply morale attrition to encircled armies (high motorization softens logistics attrition)
     computeSupplyStatus(state);
     for (const army of state.armies) {
+      const motor = FACTIONS[army.factionId]?.military.motorizedSupply ?? 0.3;
       if (army.unsupplied) {
-        army.morale = Math.max(25, Math.round((army.morale - 2.5 * daysPassed) * 10) / 10);
+        const drain = 2.5 * (1 - motor * 0.25);
+        army.morale = Math.max(25, Math.round((army.morale - drain * daysPassed) * 10) / 10);
       } else if (army.morale < 100 && !army.targetProvinceId) {
         army.morale = Math.min(100, Math.round((army.morale + 1.5 * daysPassed) * 10) / 10);
       }
@@ -1135,8 +1250,10 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     // Skip if army was removed in an earlier battle this tick
     if (!state.armies.includes(army)) continue;
 
-    // Unsupplied armies march 25% slower
-    const speedMult = army.unsupplied ? 0.75 : 1.0;
+    // Unsupplied armies march 25% slower; Motorized Supply (0.0..0.9) scales strategic march speed (0.85x..1.255x)
+    const motor = FACTIONS[army.factionId]?.military.motorizedSupply ?? 0.3;
+    const motorMult = 0.85 + motor * 0.45;
+    const speedMult = (army.unsupplied ? 0.75 : 1.0) * motorMult;
     army.moveProgress += dtDays * 0.35 * speedMult;
     if (army.moveProgress >= 1) {
       const destId = army.targetProvinceId;
@@ -1222,7 +1339,8 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
           destProv.biome,
           destProv.forts,
           (state.day * 13.37) % 1,
-          defenders
+          defenders,
+          destId
         );
         applyBattleOutcomeToStrategic(
           state,

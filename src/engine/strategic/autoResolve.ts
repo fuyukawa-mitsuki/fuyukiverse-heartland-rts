@@ -1,7 +1,7 @@
 import { FACTIONS, FactionId } from '../../data/factions';
 import { SPECIAL_CHARACTERS } from '../../data/characters';
 import { TECH_TREE } from '../../data/techTree';
-import { BiomeType } from '../../data/worldMap';
+import { BiomeType, PROVINCE_BY_ID } from '../../data/worldMap';
 import { ArmyGroup, StrategicState } from './types';
 
 export interface AutoResolveResult {
@@ -21,6 +21,9 @@ export interface BattleOddsPreview {
   fortMult: number;
   attackerUnsupplied: boolean;
   defenderUnsupplied: boolean;
+  isCoastal: boolean;
+  attackerNavalBonus: number; // 0..0.15
+  defenderNavalBonus: number; // 0..0.15
 }
 
 export const UNSUPPLIED_COMBAT_MULT = 0.65; // -35% combat effectiveness when cut off from supply
@@ -34,6 +37,50 @@ export const BIOME_DEFENSE_MOD: Record<BiomeType, number> = {
   jungle: 1.25,
   snow: 1.2,
 };
+
+export function isCoastalProvince(provinceId?: string): boolean {
+  if (!provinceId) return false;
+  const tpl = PROVINCE_BY_ID.get(provinceId);
+  return Boolean(tpl && tpl.seaLinks && tpl.seaLinks.length > 0);
+}
+
+/**
+ * Coastal / Sea-Lane Naval Gunfire Support bonus (0..+15%) derived from each
+ * nation's canonical 1935 Navy Vessels count (0..198) in the Military Equipment sheet.
+ */
+export function computeCoastalNavalSupport(
+  attackerFaction: FactionId,
+  defenderFaction: FactionId,
+  provinceId?: string
+): { isCoastal: boolean; attackerNavalBonus: number; defenderNavalBonus: number } {
+  const coastal = isCoastalProvince(provinceId);
+  if (!coastal) {
+    return { isCoastal: false, attackerNavalBonus: 0, defenderNavalBonus: 0 };
+  }
+  const atkShips = FACTIONS[attackerFaction]?.military.navyVessels ?? 0;
+  const defShips = FACTIONS[defenderFaction]?.military.navyVessels ?? 0;
+
+  const atkRaw =
+    atkShips > 0
+      ? Math.min(
+          0.15,
+          (atkShips / 200) * 0.1 + (atkShips > defShips ? ((atkShips - defShips) / 200) * 0.05 : 0)
+        )
+      : 0;
+  const defRaw =
+    defShips > 0
+      ? Math.min(
+          0.15,
+          (defShips / 200) * 0.1 + (defShips > atkShips ? ((defShips - atkShips) / 200) * 0.05 : 0)
+        )
+      : 0;
+
+  return {
+    isCoastal: true,
+    attackerNavalBonus: Math.round(atkRaw * 1000) / 1000,
+    defenderNavalBonus: Math.round(defRaw * 1000) / 1000,
+  };
+}
 
 export function getFactionCombatModifiers(
   state: StrategicState,
@@ -90,7 +137,8 @@ export function estimateBattleOdds(
   defenderFaction: FactionId,
   biome: BiomeType,
   fortLevel: number,
-  extraDefenderArmies: ArmyGroup[] = []
+  extraDefenderArmies: ArmyGroup[] = [],
+  provinceId?: string
 ): BattleOddsPreview {
   const atkMods = getFactionCombatModifiers(state, attackerArmy.factionId);
   const defMods = getFactionCombatModifiers(state, defenderFaction);
@@ -100,6 +148,8 @@ export function estimateBattleOdds(
 
   const atkSupplyMult = atkUnsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
   const defSupplyMult = defUnsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
+
+  const naval = computeCoastalNavalSupport(attackerArmy.factionId, defenderFaction, provinceId);
 
   const atkBase = computeArmyBasePower(attackerArmy);
   let defBase = defenderArmy ? computeArmyBasePower(defenderArmy) : 22;
@@ -113,8 +163,14 @@ export function estimateBattleOdds(
   const fortMult = 1 + fortLevel * 0.16;
   const biomeMult = BIOME_DEFENSE_MOD[biome] ?? 1.0;
 
-  const attackerPower = Math.max(1, Math.round(atkBase * atkMods.attackMult * atkSupplyMult));
-  const defenderPower = Math.max(1, Math.round(defBase * defMods.defenseMult * defSupplyMult * fortMult * biomeMult));
+  const attackerPower = Math.max(
+    1,
+    Math.round(atkBase * atkMods.attackMult * atkSupplyMult * (1 + naval.attackerNavalBonus))
+  );
+  const defenderPower = Math.max(
+    1,
+    Math.round(defBase * defMods.defenseMult * defSupplyMult * fortMult * biomeMult * (1 + naval.defenderNavalBonus))
+  );
 
   const total = attackerPower + defenderPower;
   const rawPct = Math.round((attackerPower / Math.max(1, total)) * 100);
@@ -128,6 +184,9 @@ export function estimateBattleOdds(
     fortMult,
     attackerUnsupplied: atkUnsupplied,
     defenderUnsupplied: defUnsupplied,
+    isCoastal: naval.isCoastal,
+    attackerNavalBonus: naval.attackerNavalBonus,
+    defenderNavalBonus: naval.defenderNavalBonus,
   };
 }
 
@@ -139,7 +198,8 @@ export function calculateAutoResolve(
   biome: BiomeType,
   fortLevel: number,
   rngSeed = 0.5,
-  extraDefenderArmies: ArmyGroup[] = []
+  extraDefenderArmies: ArmyGroup[] = [],
+  provinceId?: string
 ): AutoResolveResult {
   const preview = estimateBattleOdds(
     state,
@@ -148,7 +208,8 @@ export function calculateAutoResolve(
     defenderFaction,
     biome,
     fortLevel,
-    extraDefenderArmies
+    extraDefenderArmies,
+    provinceId
   );
 
   const variance = 0.92 + (Math.abs(rngSeed) % 1) * 0.16;

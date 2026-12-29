@@ -303,7 +303,8 @@ export const StrategicView: React.FC = () => {
       pb.biome,
       pb.fortLevel,
       Math.random(),
-      extraDefenders
+      extraDefenders,
+      pb.provinceId
     );
     applyBattleOutcomeToStrategic(
       strategic,
@@ -367,6 +368,9 @@ export const StrategicView: React.FC = () => {
     { id: 'supply', label: sText('mapModeSupply', lang) },
   ];
 
+  const playerArmies = strategic.armies.filter((a) => a.factionId === strategic.playerFaction);
+  const playerTotalDivs = playerArmies.reduce((sum, a) => sum + a.infantry, 0);
+
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-[#DCE3EB] text-[#111111] select-none">
       {/* High-Definition Natural Earth 50m Vector SVG World Map */}
@@ -394,13 +398,13 @@ export const StrategicView: React.FC = () => {
                   {playerDef.id} <span className="hidden sm:inline">// {tText(playerDef.shortName, lang)}</span>
                 </div>
                 <div className="hidden sm:block font-mono-num text-[9px] uppercase tracking-widest text-[#CCCCCC] mt-0.5">
-                  {playerFac.blocId.replace(/_/g, ' ')}
+                  #{playerDef.military.rank} • {playerArmies.length} CORPS • {playerTotalDivs} DIV
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Desktop 4-Resource Tabular Strip */}
+          {/* Desktop 4-Resource + Order of Battle Tabular Strip */}
           <div className="hidden lg:flex items-stretch divide-x divide-[#111111] font-mono-num text-xs">
             {[
               { code: 'IC', val: Math.floor(playerFac.resources.industry), inc: income.industry },
@@ -408,12 +412,20 @@ export const StrategicView: React.FC = () => {
               { code: 'OIL', val: Math.floor(playerFac.resources.oil), inc: income.oil },
               { code: 'PP', val: Math.floor(playerFac.resources.politicalPower), inc: income.politicalPower },
             ].map((r) => (
-              <div key={r.code} className="px-3.5 flex items-center gap-2">
+              <div key={r.code} className="px-3 flex items-center gap-1.5">
                 <span className="text-[10px] font-bold text-[#525252]">{r.code}</span>
                 <span className="font-black text-[#111111]">{r.val}</span>
                 <span className="text-[10px] font-bold text-[#1B3B6F]">+{r.inc}</span>
               </div>
             ))}
+            <div
+              className="hidden xl:flex px-3 items-center gap-2 bg-[#F4F2EC] text-[10px]"
+              title="Motorized Supply & Navy Fleet"
+            >
+              <span className="font-bold text-[#525252]">MOT</span>
+              <span className="font-black">{Math.round(playerDef.military.motorizedSupply * 100)}%</span>
+              <span className="font-bold text-[#0369A1]">NAVY {playerDef.military.navyVessels}</span>
+            </div>
           </div>
 
           {/* Date, Speed & System Controls */}

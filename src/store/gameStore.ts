@@ -387,12 +387,41 @@ export const useGameStore = create<GameStore>((set, get) => {
       const pTech = computeFactionTacticalTechBonuses(st, st.playerFaction);
       const eTech = computeFactionTacticalTechBonuses(st, enemyFaction);
 
-      const atkForce = atkArmy
+      const atkStrategic = atkArmy
         ? { infantry: atkArmy.infantry, armor: atkArmy.armor, artillery: atkArmy.artillery, airSupport: atkArmy.airSupport }
-        : { infantry: 3, armor: 1, artillery: 1, airSupport: 0 };
-      const defForce = defArmy
+        : { infantry: 2, armor: 0, artillery: 0, airSupport: 0 };
+      const defStrategic = defArmy
         ? { infantry: defArmy.infantry, armor: defArmy.armor, artillery: defArmy.artillery, airSupport: defArmy.airSupport }
-        : { infantry: 3, armor: 0, artillery: 1, airSupport: 0 };
+        : { infantry: 1, armor: 0, artillery: 0, airSupport: 0 };
+
+      const pStrategic = playerIsAttacker ? atkStrategic : defStrategic;
+      const eStrategic = playerIsAttacker ? defStrategic : atkStrategic;
+
+      const pMotor = FACTIONS[st.playerFaction]?.military.motorizedSupply ?? 0.3;
+      const eMotor = FACTIONS[enemyFaction]?.military.motorizedSupply ?? 0.3;
+
+      const toTacticalDeployment = (
+        strat: { infantry: number; armor: number; artillery: number; airSupport: number },
+        motor: number
+      ) => {
+        const wave = {
+          infantry: strat.infantry > 0 ? Math.min(14, Math.max(1, strat.infantry)) : 0,
+          armor: Math.max(0, Math.min(8, strat.armor)),
+          artillery: Math.max(0, Math.min(4, strat.artillery)),
+          airSupport: Math.max(0, Math.min(3, strat.airSupport)),
+        };
+        const excessInf = Math.max(0, strat.infantry - wave.infantry);
+        const excessArm = Math.max(0, strat.armor - wave.armor);
+        const excessArt = Math.max(0, strat.artillery - wave.artillery);
+        const excessAir = Math.max(0, strat.airSupport - wave.airSupport);
+        const excessReq = Math.min(750, excessInf * 35 + excessArm * 65 + excessArt * 45 + excessAir * 45);
+        const startingReq = Math.round(240 + motor * 200 + excessReq);
+        const reqIncomeMult = Math.round((0.8 + motor * 0.5) * 100) / 100;
+        return { wave, startingReq, reqIncomeMult };
+      };
+
+      const pDeploy = toTacticalDeployment(pStrategic, pMotor);
+      const eDeploy = toTacticalDeployment(eStrategic, eMotor);
 
       const seed = Math.floor(st.day * 97 + pb.provinceId.length * 31) || 1935;
       const cfg: TacticalBattleConfig = {
@@ -405,8 +434,14 @@ export const useGameStore = create<GameStore>((set, get) => {
         playerFaction: st.playerFaction,
         enemyFaction,
         playerIsAttacker,
-        playerStartingForce: playerIsAttacker ? atkForce : defForce,
-        enemyStartingForce: playerIsAttacker ? defForce : atkForce,
+        playerStartingForce: pDeploy.wave,
+        enemyStartingForce: eDeploy.wave,
+        strategicInitialPlayerForce: pStrategic,
+        strategicInitialEnemyForce: eStrategic,
+        playerStartingReq: pDeploy.startingReq,
+        enemyStartingReq: eDeploy.startingReq,
+        playerReqIncomeMult: pDeploy.reqIncomeMult,
+        enemyReqIncomeMult: eDeploy.reqIncomeMult,
         fortLevel: pb.fortLevel,
         playerAttackMult: pMods.attackMult,
         playerDefenseMult: pMods.defenseMult,
@@ -567,8 +602,49 @@ export const useGameStore = create<GameStore>((set, get) => {
             : 'defender';
 
         const zeroForce = { infantry: 0, armor: 0, artillery: 0, airSupport: 0 };
-        const pForce = result.survivingPlayerForce ?? result.playerRemaining ?? zeroForce;
-        const eForce = result.survivingEnemyForce ?? result.enemyRemaining ?? zeroForce;
+        const rawPForce = result.survivingPlayerForce ?? result.playerRemaining ?? zeroForce;
+        const rawEForce = result.survivingEnemyForce ?? result.enemyRemaining ?? zeroForce;
+
+        const projectSurvival = (
+          surv: { infantry: number; armor: number; artillery: number; airSupport: number },
+          deployed: { infantry: number; armor: number; artillery: number; airSupport: number },
+          stratInit: { infantry: number; armor: number; artillery: number; airSupport: number } | undefined,
+          sideWon: boolean
+        ) => {
+          if (!stratInit) return surv;
+          const scaleField = (
+            s: number,
+            d: number,
+            init: number,
+            isInf: boolean
+          ): number => {
+            if (init <= 0) return 0;
+            if (d <= 0) return init;
+            if (init <= d) return Math.max(0, Math.min(init, Math.round(s)));
+            const ratio = Math.max(0, Math.min(1, s / d));
+            const projected = Math.round(init * ratio);
+            return Math.max(isInf && sideWon ? 1 : 0, projected);
+          };
+          return {
+            infantry: scaleField(surv.infantry, deployed.infantry, stratInit.infantry, true),
+            armor: scaleField(surv.armor, deployed.armor, stratInit.armor, false),
+            artillery: scaleField(surv.artillery, deployed.artillery, stratInit.artillery, false),
+            airSupport: scaleField(surv.airSupport, deployed.airSupport, stratInit.airSupport, false),
+          };
+        };
+
+        const pForce = projectSurvival(
+          rawPForce,
+          activeTacticalConfig.playerStartingForce,
+          activeTacticalConfig.strategicInitialPlayerForce,
+          playerWon
+        );
+        const eForce = projectSurvival(
+          rawEForce,
+          activeTacticalConfig.enemyStartingForce,
+          activeTacticalConfig.strategicInitialEnemyForce,
+          !playerWon
+        );
 
         const atkRemaining = activeTacticalConfig.playerIsAttacker ? pForce : eForce;
         const defRemaining = activeTacticalConfig.playerIsAttacker ? eForce : pForce;

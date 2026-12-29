@@ -369,10 +369,10 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
       idx++;
     };
 
-    const infCount = Math.max(2, Math.min(8, force.infantry));
-    const armCount = Math.min(4, force.armor);
-    const artCount = Math.min(3, force.artillery);
-    const airCount = Math.min(2, force.airSupport);
+    const infCount = force.infantry > 0 ? Math.min(14, Math.max(1, force.infantry)) : 0;
+    const armCount = Math.max(0, Math.min(8, force.armor));
+    const artCount = Math.max(0, Math.min(4, force.artillery));
+    const airCount = Math.max(0, Math.min(3, force.airSupport));
 
     for (let i = 0; i < infCount; i++) place(i >= 4 && i % 4 === 0 ? 'anti_tank' : 'infantry');
     for (let i = 0; i < armCount; i++) place(i % 2 === 0 ? 'medium_tank' : 'mechanized');
@@ -412,8 +412,8 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     fogVersion: 0,
     elapsedSec: 0,
     paused: false,
-    playerRequisition: 360 + reqBonus,
-    enemyRequisition: 340 + reqBonus,
+    playerRequisition: config.playerStartingReq ?? 360 + reqBonus,
+    enemyRequisition: config.enemyStartingReq ?? 340 + reqBonus,
     playerTickets: startTickets,
     enemyTickets: startTickets,
     maxPlayerTickets: startTickets,
@@ -999,7 +999,11 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       // MED-05: Supply Depot built on a resource_node gets +100% requisition yield
       const nodeBonus =
         b.kind === 'supply_depot' && isSupplyDepotOnResourceNode(state, b) ? 2.2 : 1.0;
-      const income = bp.requisitionPerSec * nodeBonus * step;
+      const motorMult =
+        b.team === 'player'
+          ? (state.config.playerReqIncomeMult ?? 1.0)
+          : (state.config.enemyReqIncomeMult ?? 1.0);
+      const income = bp.requisitionPerSec * nodeBonus * motorMult * step;
       if (b.team === 'player') state.playerRequisition += income;
       else state.enemyRequisition += income;
     }

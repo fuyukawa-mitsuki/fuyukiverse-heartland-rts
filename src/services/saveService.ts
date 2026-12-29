@@ -76,6 +76,23 @@ type CompactFactionTuple = [
   string[]?, // activeCharacterIds (omitted when empty)
 ];
 
+type CompactArmyTuple = [
+  string, // 0: id
+  string, // 1: name
+  FactionId, // 2: factionId
+  string, // 3: provinceId
+  number, // 4: infantry
+  number, // 5: armor
+  number, // 6: artillery
+  number, // 7: airSupport
+  number?, // 8: morale (default 100)
+  (string | null)?, // 9: targetProvinceId (default null)
+  number?, // 10: moveProgress (default 0)
+  string[]?, // 11: path (default [])
+  number?, // 12: unsupplied (0|1, default 0)
+  number?, // 13: veterancy (default 0)
+];
+
 interface CompactStrategicStateV2 {
   v: 2;
   day: number;
@@ -83,7 +100,7 @@ interface CompactStrategicStateV2 {
   speed: 0 | 1 | 2 | 4;
   provinces: CompactProvincesV2;
   factions: Record<FactionId, CompactFactionTuple>;
-  armies: ArmyGroup[];
+  armies: Array<CompactArmyTuple | ArmyGroup>;
   relations: Record<string, 'war' | 'ally' | 'neutral'>;
   triggeredEventIds: string[];
   activeEvent: StrategicState['activeEvent'];
@@ -318,6 +335,35 @@ function unpackFactionsV2(raw: unknown): Record<FactionId, FactionRuntimeState> 
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function packArmiesV2(armies: ArmyGroup[]): CompactArmyTuple[] {
+  return armies.map((a) => {
+    const t: CompactArmyTuple = [
+      a.id,
+      a.name,
+      a.factionId,
+      a.provinceId,
+      a.infantry,
+      a.armor,
+      a.artillery,
+      a.airSupport,
+    ];
+    const hasVet = typeof a.veterancy === 'number' && a.veterancy !== 0;
+    const hasUnsup = Boolean(a.unsupplied);
+    const hasPath = Array.isArray(a.path) && a.path.length > 0;
+    const hasProg = a.moveProgress !== 0;
+    const hasTarget = a.targetProvinceId !== null && a.targetProvinceId !== undefined;
+    const hasMorale = a.morale !== 100;
+
+    if (hasMorale || hasTarget || hasProg || hasPath || hasUnsup || hasVet) t.push(a.morale);
+    if (hasTarget || hasProg || hasPath || hasUnsup || hasVet) t.push(a.targetProvinceId ?? null);
+    if (hasProg || hasPath || hasUnsup || hasVet) t.push(a.moveProgress);
+    if (hasPath || hasUnsup || hasVet) t.push(hasPath && a.path ? [...a.path] : []);
+    if (hasUnsup || hasVet) t.push(hasUnsup ? 1 : 0);
+    if (hasVet) t.push(a.veterancy ?? 0);
+    return t;
+  });
+}
+
 function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
   return {
     v: 2,
@@ -326,10 +372,7 @@ function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
     speed: state.speed,
     provinces: packProvincesV2(state.provinces),
     factions: packFactionsV2(state.factions),
-    armies: state.armies.map((a) => ({
-      ...a,
-      ...(Array.isArray(a.path) ? { path: [...a.path] } : {}),
-    })),
+    armies: packArmiesV2(state.armies),
     relations: { ...state.relations },
     triggeredEventIds: [...state.triggeredEventIds],
     activeEvent: state.activeEvent ? JSON.parse(JSON.stringify(state.activeEvent)) : null,
@@ -445,6 +488,52 @@ function validateArmies(raw: unknown): ArmyGroup[] | null {
   const out: ArmyGroup[] = [];
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i];
+    if (Array.isArray(a)) {
+      if (a.length < 8) return null;
+      const [
+        id,
+        name,
+        factionId,
+        provinceId,
+        infantry,
+        armor,
+        artillery,
+        airSupport,
+        morale,
+        targetProvinceId,
+        moveProgress,
+        path,
+        unsupplied,
+        veterancy,
+      ] = a;
+      if (
+        typeof id !== 'string' ||
+        id.length === 0 ||
+        typeof factionId !== 'string' ||
+        factionId.length === 0 ||
+        typeof provinceId !== 'string' ||
+        provinceId.length === 0
+      ) {
+        return null;
+      }
+      out.push({
+        id,
+        name: typeof name === 'string' && name.length > 0 ? name : `${factionId} Corps`,
+        factionId,
+        provinceId,
+        targetProvinceId: typeof targetProvinceId === 'string' ? targetProvinceId : null,
+        moveProgress: isFiniteNum(moveProgress) ? Math.max(0, Math.min(1, moveProgress)) : 0,
+        infantry: isFiniteNum(infantry) ? Math.max(0, infantry) : 0,
+        armor: isFiniteNum(armor) ? Math.max(0, armor) : 0,
+        artillery: isFiniteNum(artillery) ? Math.max(0, artillery) : 0,
+        airSupport: isFiniteNum(airSupport) ? Math.max(0, airSupport) : 0,
+        morale: isFiniteNum(morale) ? Math.max(0, Math.min(100, morale)) : 100,
+        path: Array.isArray(path) ? path.filter((p): p is string => typeof p === 'string') : [],
+        unsupplied: Boolean(unsupplied),
+        veterancy: isFiniteNum(veterancy) ? Math.max(0, Math.min(3, veterancy)) : 0,
+      });
+      continue;
+    }
     if (!isPlainObject(a)) return null;
     if (
       typeof a.id !== 'string' ||

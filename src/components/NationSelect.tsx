@@ -187,7 +187,7 @@ export const NationSelect: React.FC = () => {
                         {tText(f.name, lang)}
                       </div>
                       <div className={`text-[10px] font-mono-num mt-0.5 truncate ${active ? 'text-[#CCCCCC]' : 'text-[#525252]'}`}>
-                        {fid} // {tText(f.capitalName, lang)} • {f.personnel.toLocaleString()} PERS
+                        #{f.military.rank} {fid} • {f.military.totalInfantryDivs} DIV • {f.military.tanks.toLocaleString()} TNK • {f.military.aircraft.toLocaleString()} AIR
                       </div>
                     </div>
                   </div>
@@ -211,7 +211,7 @@ export const NationSelect: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2.5 mb-2">
                 <span className="w-4 h-4 sm:w-5 sm:h-5 border-2 border-[#111111]" style={{ backgroundColor: fac.color }} />
                 <span className="font-mono-num text-[10px] sm:text-xs font-bold uppercase tracking-[0.12em] text-[#525252]">
-                  {fac.id} // {fac.tier.replace(/_/g, ' ').toUpperCase()} // {tText(bloc.name, lang)}
+                  RANK #{fac.military.rank} // {fac.id} // {fac.tier.replace(/_/g, ' ').toUpperCase()} // {tText(bloc.name, lang)}
                 </span>
               </div>
               <h2 className="font-display text-xl sm:text-2xl md:text-4xl font-black uppercase tracking-tight leading-none">
@@ -240,6 +240,63 @@ export const NationSelect: React.FC = () => {
                   <div className="font-mono-num text-base sm:text-xl font-black mt-0.5">{r.val}</div>
                 </div>
               ))}
+            </div>
+
+            {/* 1935 Canonical Military Order of Battle (Military Equipment Sheet) */}
+            <div className="border-2 border-[#111111] bg-[#FAFAF7]" data-testid="nation-oob-panel">
+              <div className="px-3 py-1.5 bg-[#111111] text-[#FAFAF7] flex items-center justify-between font-mono-num text-[10px] font-bold uppercase tracking-[0.14em]">
+                <span>{lang === 'th' ? 'กำลังรบประจำการปี 1935 (ตามตารางยุทโธปกรณ์)' : '1935 ORDER OF BATTLE // CANONICAL FORCES'}</span>
+                <span className="text-[#F59E0B]">
+                  {fac.military.corpsCount} {lang === 'th' ? 'กองทัพหน้า' : 'FRONTIER CORPS'}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 sm:grid-cols-6 divide-x divide-y sm:divide-y-0 divide-[#111111] bg-[#F4F2EC] font-mono-num">
+                {[
+                  {
+                    lbl: lang === 'th' ? 'กองพล' : 'DIVISIONS',
+                    val: `${fac.military.totalInfantryDivs}`,
+                    sub: `${fac.military.armyDivisions} REG`,
+                  },
+                  {
+                    lbl: lang === 'th' ? 'รถถัง' : 'TANKS',
+                    val: fac.military.tanks.toLocaleString(),
+                    sub: `${fac.military.totalArmorBattalions} ARM BN`,
+                  },
+                  {
+                    lbl: lang === 'th' ? 'เครื่องบิน' : 'AIRCRAFT',
+                    val: fac.military.aircraft.toLocaleString(),
+                    sub: `${fac.military.totalAirWings} WINGS`,
+                  },
+                  {
+                    lbl: lang === 'th' ? 'เรือรบ' : 'NAVY',
+                    val: String(fac.military.navyVessels),
+                    sub: lang === 'th' ? 'ลำ' : 'VESSELS',
+                  },
+                  {
+                    lbl: lang === 'th' ? 'ยานยนต์' : 'MOTORIZED',
+                    val: `${Math.round(fac.military.motorizedSupply * 100)}%`,
+                    sub: lang === 'th' ? 'ส่งกำลัง' : 'SUPPLY',
+                  },
+                  {
+                    lbl: lang === 'th' ? 'กำลังสำรอง' : 'RESERVES',
+                    val:
+                      fac.military.maxReserves >= 1_000_000
+                        ? `${(fac.military.maxReserves / 1_000_000).toFixed(1)}M`
+                        : `${Math.round(fac.military.maxReserves / 1_000)}K`,
+                    sub: lang === 'th' ? 'สูงสุด' : 'MAX POOL',
+                  },
+                ].map((cell) => (
+                  <div key={cell.lbl} className="p-2">
+                    <div className="text-[8px] font-bold uppercase tracking-wider text-[#525252]">
+                      {cell.lbl}
+                    </div>
+                    <div className="text-sm font-black text-[#111111] leading-tight mt-0.5">
+                      {cell.val}
+                    </div>
+                    <div className="text-[8px] font-bold text-[#1B3B6F]">{cell.sub}</div>
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* 1935 Faction Arsenal & Architecture Preview Strip */}

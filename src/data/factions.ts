@@ -30,6 +30,36 @@ export interface NationalIdea {
   };
 }
 
+export interface FactionMilitaryProfile {
+  /** Global 1935 military rank (#1..#54) from Military Equipment sheet */
+  rank: number;
+  armyPersonnel: number;
+  /** Regular active divisions (12,000 troops/div) */
+  armyDivisions: number;
+  /** Army specialized force personnel (e.g. Gurkhas, Marines, Airborne) */
+  specializedForce: number;
+  /** Maximum recruitable reserve manpower */
+  maxReserves: number;
+  /** Supply-line motorization ratio (0.0..0.9) */
+  motorizedSupply: number;
+  /** Exact tanks in service (0..2,080) */
+  tanks: number;
+  /** Exact naval vessels in service (0..198) */
+  navyVessels: number;
+  /** Exact aircraft in service (0..1,920) */
+  aircraft: number;
+  armyPwr: number;
+  navyPwr: number;
+  airPwr: number;
+  /** Canonical Day-1 Grand Strategy total units (1935 Battalion/Wing scale with 1-militia floor) */
+  totalInfantryDivs: number;
+  totalArmorBattalions: number;
+  totalArtilleryRegiments: number;
+  totalAirWings: number;
+  /** Target Day-1 frontier corps count (1..12) */
+  corpsCount: number;
+}
+
 export interface FactionDefinition {
   id: FactionId;
   playable: boolean;
@@ -37,6 +67,7 @@ export interface FactionDefinition {
   regime: string;
   personnel: number;
   pwrIndx: number;
+  military: FactionMilitaryProfile;
   name: BilingualText;
   shortName: BilingualText;
   capitalId: string;
@@ -188,6 +219,21 @@ const CUSTOM_GREAT_POWER_IDEAS: Record<string, NationalIdea[]> = {
   ],
 };
 
+function computeTargetCorpsCount(totalInfantryDivs: number): number {
+  if (totalInfantryDivs <= 4) return 1;
+  if (totalInfantryDivs <= 10) return 2;
+  if (totalInfantryDivs <= 14) return 3;
+  if (totalInfantryDivs <= 18) return 4;
+  if (totalInfantryDivs <= 26) return 5;
+  if (totalInfantryDivs <= 34) return 6;
+  if (totalInfantryDivs <= 42) return 7;
+  if (totalInfantryDivs <= 50) return 8;
+  if (totalInfantryDivs <= 58) return 9;
+  if (totalInfantryDivs <= 72) return 10;
+  if (totalInfantryDivs <= 95) return 11;
+  return 12;
+}
+
 function buildFaction(seed: SheetNationSeed): FactionDefinition {
   const hexColor = parseInt(seed.color.replace('#', ''), 16);
   const scale = Math.max(0.25, Math.min(2.2, seed.pwrIndx / 1000000));
@@ -195,6 +241,41 @@ function buildFaction(seed: SheetNationSeed): FactionDefinition {
   const nameTh = thEntry?.name ?? seed.nameEn;
   const shortTh = thEntry?.shortName ?? seed.shortEn;
   const capitalTh = thEntry?.capital ?? seed.capitalName;
+
+  // Canonical 1935 Battalion/Wing scale with 1-militia minimum floor for 0-army nations (PRY, ECU)
+  const rawTotalDivs = seed.armyDivisions + seed.specializedForce / 12000;
+  const totalInfantryDivs = Math.max(1, Math.round(rawTotalDivs));
+  const totalArmorBattalions = seed.tanks > 0 ? Math.max(1, Math.round(seed.tanks / 40)) : 0;
+  const totalArtilleryRegiments =
+    rawTotalDivs >= 1
+      ? Math.max(1, Math.round(rawTotalDivs * (0.22 + seed.motorizedSupply * 0.14)))
+      : 0;
+  const totalAirWings = seed.aircraft > 0 ? Math.max(1, Math.round(seed.aircraft / 50)) : 0;
+  const corpsCount = computeTargetCorpsCount(totalInfantryDivs);
+
+  const military: FactionMilitaryProfile = {
+    rank: seed.militaryRank,
+    armyPersonnel: seed.armyPersonnel,
+    armyDivisions: seed.armyDivisions,
+    specializedForce: seed.specializedForce,
+    maxReserves: seed.maxReserves,
+    motorizedSupply: seed.motorizedSupply,
+    tanks: seed.tanks,
+    navyVessels: seed.navyVessels,
+    aircraft: seed.aircraft,
+    armyPwr: seed.armyPwr,
+    navyPwr: seed.navyPwr,
+    airPwr: seed.airPwr,
+    totalInfantryDivs,
+    totalArmorBattalions,
+    totalArtilleryRegiments,
+    totalAirWings,
+    corpsCount,
+  };
+
+  // Reserve-scaled starting manpower (CHI 67.9M, IND 55.7M, RUS 20.5M >> BTN 20k, PRY 150k)
+  const reserveFactor = seed.maxReserves > 0 ? Math.log10(seed.maxReserves / 20000 + 1) : 0;
+  const startingManpower = Math.max(90, Math.round(95 + reserveFactor * 165 + (seed.personnel / 1800000) * 280));
 
   const abilityType =
     seed.navyPwr > seed.armyPwr * 0.75
@@ -228,6 +309,7 @@ function buildFaction(seed: SheetNationSeed): FactionDefinition {
     regime: seed.regime,
     personnel: seed.personnel,
     pwrIndx: seed.pwrIndx,
+    military,
     name: { en: seed.nameEn, th: nameTh },
     shortName: { en: seed.shortEn, th: shortTh },
     capitalId: seed.capitalId,
@@ -239,12 +321,12 @@ function buildFaction(seed: SheetNationSeed): FactionDefinition {
     flagEmoji: seed.id,
     leader: { en: `${seed.capitalName} • ${seed.regime}`, th: `${capitalTh} • ${seed.regime}` },
     summary: {
-      en: `${seed.regime} headquartered in ${seed.capitalName}. 1935 Active Military: ${seed.personnel.toLocaleString()} personnel | Power Index: ${seed.pwrIndx.toLocaleString()}.`,
-      th: `ระบอบ ${seed.regime} เมืองหลวง${capitalTh} • กำลังพลประจำการปี 1935: ${seed.personnel.toLocaleString()} นาย | ดัชนีแสนยานุภาพ: ${seed.pwrIndx.toLocaleString()}`,
+      en: `${seed.regime} headquartered in ${seed.capitalName}. Rank #${seed.militaryRank} Military: ${seed.armyDivisions} divs · ${seed.tanks.toLocaleString()} tanks · ${seed.aircraft.toLocaleString()} aircraft · ${seed.navyVessels} ships.`,
+      th: `ระบอบ ${seed.regime} เมืองหลวง${capitalTh} • อันดับกำลังรบ #${seed.militaryRank}: ${seed.armyDivisions} กองพล · รถถัง ${seed.tanks.toLocaleString()} · เครื่องบิน ${seed.aircraft.toLocaleString()} · เรือรบ ${seed.navyVessels} ลำ`,
     },
     startingResources: {
       industry: Math.round(240 + scale * 220),
-      manpower: Math.round(160 + (seed.personnel / 1800000) * 520),
+      manpower: startingManpower,
       oil: Math.round(120 + scale * 180),
       politicalPower: seed.tier === 'great_power' ? 135 : seed.tier === 'secondary_power' ? 105 : 85,
     },

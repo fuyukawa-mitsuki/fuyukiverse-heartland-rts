@@ -36,7 +36,16 @@ export const BattlePromptModal: React.FC<BattlePromptModalProps> = ({
     .filter((a): a is NonNullable<typeof a> => Boolean(a));
 
   const odds = atkArmy
-    ? estimateBattleOdds(state, atkArmy, defArmy, pb.defenderFaction, pb.biome, pb.fortLevel, extraDefenders)
+    ? estimateBattleOdds(
+        state,
+        atkArmy,
+        defArmy,
+        pb.defenderFaction,
+        pb.biome,
+        pb.fortLevel,
+        extraDefenders,
+        pb.provinceId
+      )
     : null;
 
   // Player tech & doctrine readiness preview for Tactical RTS handoff
@@ -58,6 +67,8 @@ export const BattlePromptModal: React.FC<BattlePromptModalProps> = ({
 
   const terrainPct = odds ? Math.round((odds.biomeMult - 1) * 100) : 0;
   const fortPct = odds ? Math.round((odds.fortMult - 1) * 100) : 0;
+  const atkNavalPct = odds ? Math.round(odds.attackerNavalBonus * 100) : 0;
+  const defNavalPct = odds ? Math.round(odds.defenderNavalBonus * 100) : 0;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#111111]/75 flex items-center justify-center p-4">
@@ -89,6 +100,11 @@ export const BattlePromptModal: React.FC<BattlePromptModalProps> = ({
                     (+{fortPct}% FORT)
                   </span>
                 )}
+                {odds?.isCoastal && (
+                  <span className="ml-2 font-bold text-[#0369A1]">
+                    (COASTAL SECTOR)
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -118,6 +134,11 @@ export const BattlePromptModal: React.FC<BattlePromptModalProps> = ({
                     {sText('morale', lang)}: {Math.round(atkArmy.morale)}%
                     {(atkArmy.veterancy ?? 0) > 0 && ` • ★${atkArmy.veterancy}`}
                   </div>
+                </div>
+              )}
+              {atkNavalPct > 0 && (
+                <div className="mt-1.5 px-1.5 py-0.5 bg-[#0369A1] text-[#FAFAF7] font-mono-num text-[9px] font-bold uppercase">
+                  NAVAL GUNFIRE +{atkNavalPct}% ({atkFac.military.navyVessels} SHIPS)
                 </div>
               )}
               {odds?.attackerUnsupplied && (
@@ -162,6 +183,11 @@ export const BattlePromptModal: React.FC<BattlePromptModalProps> = ({
                   </div>
                 )}
               </div>
+              {defNavalPct > 0 && (
+                <div className="mt-1.5 px-1.5 py-0.5 bg-[#0369A1] text-[#FAFAF7] font-mono-num text-[9px] font-bold uppercase">
+                  NAVAL GUNFIRE +{defNavalPct}% ({defFac.military.navyVessels} SHIPS)
+                </div>
+              )}
               {odds?.defenderUnsupplied && (
                 <div className="mt-2 px-1.5 py-1 bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[9px] font-bold uppercase flex items-center gap-1">
                   <AlertTriangle className="w-3 h-3 shrink-0" />

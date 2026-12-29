@@ -441,6 +441,15 @@ export interface TacticalBattleConfig {
   startingReqBonus?: number;
   startingTickets?: number;
   mapSeed?: number;
+  /** Mode 01 asymmetric tactical starting Requisition per side */
+  playerStartingReq?: number;
+  enemyStartingReq?: number;
+  /** Mode 01 Motorized Supply Requisition income multiplier (0.80..1.25) */
+  playerReqIncomeMult?: number;
+  enemyReqIncomeMult?: number;
+  /** Parent Strategic Corps initial counts for proportional survival carryback */
+  strategicInitialPlayerForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  strategicInitialEnemyForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
 }
 
 export interface TacticalState {
