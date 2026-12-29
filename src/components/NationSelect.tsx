@@ -11,7 +11,7 @@ import {
   resolveFactionArtSet,
 } from '../data/factionSprites';
 import { SPECIAL_CHARACTERS } from '../data/characters';
-import { WORLD_PROVINCES } from '../data/worldMap';
+import { FACTION_PROVINCE_COUNTS } from '../data/worldStats';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { sText } from '../data/strategicI18n';
 import { useGameStore } from '../store/gameStore';
@@ -60,10 +60,7 @@ export const NationSelect: React.FC = () => {
   const fac = FACTIONS[selected] ?? FACTIONS.GBR;
   const bloc = BLOCS[fac.blocId];
   const chars = SPECIAL_CHARACTERS.filter((c) => c.factionId === selected);
-  const ownedProvinceCount = useMemo(
-    () => WORLD_PROVINCES.filter((p) => p.owner === selected).length,
-    [selected]
-  );
+  const ownedProvinceCount = FACTION_PROVINCE_COUNTS[selected] ?? 0;
 
   return (
     <div className="h-[100dvh] w-full bg-[#F4F2EC] text-[#111111] flex flex-col overflow-hidden">

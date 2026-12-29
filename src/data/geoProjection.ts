@@ -94,6 +94,47 @@ export const PRECOMPUTED_EDGES: readonly BorderEdge[] = new Proxy([] as BorderEd
 });
 
 /**
+ * Converts an SVG polygon points string ("x0,y0 x1,y1 ...") into a closed SVG path subpath ("Mx0,y0Lx1,y1...Z")
+ * so hundreds of provinces sharing a fill color can be batched into a single GPU-cached <path> element.
+ */
+export function polygonPointsToPathD(points: string): string {
+  const firstSpace = points.indexOf(' ');
+  if (firstSpace === -1) return '';
+  return `M${points.slice(0, firstSpace)}L${points.slice(firstSpace + 1).replace(/ /g, 'L')}Z`;
+}
+
+let cachedProvincePathD: Map<string, string> | null = null;
+
+export function getProvincePathDMap(): Map<string, string> {
+  if (cachedProvincePathD !== null) return cachedProvincePathD;
+  const m = new Map<string, string>();
+  for (const tpl of WORLD_PROVINCES) {
+    if (!tpl.polygonPoints) continue;
+    const d = polygonPointsToPathD(tpl.polygonPoints);
+    if (d) m.set(tpl.id, d);
+  }
+  cachedProvincePathD = m;
+  return m;
+}
+
+let cachedAllProvinceHairlinesPath: string | null = null;
+
+/**
+ * Single merged SVG path for all internal shared Voronoi province hairlines.
+ * Drawn once instead of stroking 1,787 individual polygon DOM nodes.
+ */
+export function getAllProvinceHairlinesPath(): string {
+  if (cachedAllProvinceHairlinesPath !== null) return cachedAllProvinceHairlinesPath;
+  const edges = getPrecomputedEdges();
+  const parts = new Array<string>(edges.length);
+  for (let i = 0; i < edges.length; i++) {
+    parts[i] = edges[i].segment;
+  }
+  cachedAllProvinceHairlinesPath = parts.join('');
+  return cachedAllProvinceHairlinesPath;
+}
+
+/**
  * Generates a single SVG path `d` string containing ONLY active 1935 national borders
  * (exact shared Voronoi edges between adjacent provinces owned by different nations).
  */

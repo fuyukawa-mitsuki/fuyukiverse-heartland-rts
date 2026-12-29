@@ -110,9 +110,26 @@ describe('Tier 1.6 — Graphics Memory Safety, Cartographic Overhaul & Web Audio
       /syncState\([^)]*_lang\s*:\s*Language/,
     );
 
-    // Q5: 4th map mode ('supply' or 'frontlines') & pulsing Signal Red active war frontlines
+    // Q5: 4th map mode ('supply' or 'frontlines') & Signal Red active war frontlines
     expect(src, 'StrategicMapRenderer must support 4th Supply/Frontlines map mode').toMatch(/'supply'|'frontlines'/);
     expect(src, 'StrategicMapRenderer must highlight active war frontlines in Signal Red #D92B2B').toMatch(/#D92B2B/i);
+  });
+
+  it('prevents mobile/tablet SVG GPU freezes (zero <clipPath> over 1,787 polygons, batched color <path>s, RDP-simplified landmass)', () => {
+    const src = readRepoFile('src/renderers/StrategicMapRenderer.ts');
+    expect(src, 'StrategicMapRenderer must NOT use heavy SVG <clipPath> over province polygons on mobile GPUs').not.toContain(
+      "svgEl('clipPath'"
+    );
+    expect(src, 'StrategicMapRenderer must use flat Even-Odd Inverse Ocean Mask').toContain("'fill-rule': 'evenodd'");
+    expect(src, 'StrategicMapRenderer must batch province fills into grouped color <path>s').toContain('getProvincePathDMap');
+    expect(src, 'StrategicMapRenderer must avoid geometricPrecision Skia slowdown').not.toMatch(
+      /shape-rendering['"]?\s*[:=]\s*['"]geometricPrecision/
+    );
+
+    const baked = JSON.parse(readRepoFile('src/data/bakedGeoPaths.json')) as { landmassSvgPath: string };
+    const cmds = (baked.landmassSvgPath.match(/[MLZ]/g) ?? []).length;
+    expect(cmds, `Simplified landmassSvgPath must stay <= 20,000 commands for tablet GPU safety (got ${cmds})`).toBeLessThanOrEqual(20000);
+    expect(cmds, 'Simplified landmassSvgPath must retain crisp Natural Earth detail (>= 3,000 commands)').toBeGreaterThanOrEqual(3000);
   });
 
   it('implements the full Web Audio 2.0 contract in audioService.ts (PROJECT.md §4)', async () => {

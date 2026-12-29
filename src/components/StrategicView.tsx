@@ -192,7 +192,7 @@ export const StrategicView: React.FC = () => {
         }
 
         hudAccum += dt;
-        if (hudAccum >= 0.15) {
+        if (hudAccum >= 0.45) {
           hudAccum = 0;
           store.bumpRev();
         }
@@ -206,7 +206,7 @@ export const StrategicView: React.FC = () => {
   }, []);
 
   const filteredDiplomacyIds = useMemo(() => {
-    if (!strategic) return [] as FactionId[];
+    if (!strategic || leftPanel !== 'diplomacy') return [] as FactionId[];
     const q = dipQuery.trim().toLowerCase();
     return (Object.keys(FACTIONS) as FactionId[]).filter((fid) => {
       if (fid === strategic.playerFaction) return false;
@@ -226,13 +226,17 @@ export const StrategicView: React.FC = () => {
         f.capitalName.th.toLowerCase().includes(q)
       );
     });
-  }, [strategic, dipQuery, dipFilter, rev]);
+  }, [strategic, leftPanel, dipQuery, dipFilter, rev]);
+
+  const income = useMemo(
+    () => (strategic ? getFactionDailyIncome(strategic, strategic.playerFaction) : { industry: 0, manpower: 0, oil: 0, politicalPower: 0, researchSpeed: 1 }),
+    [strategic, rev]
+  );
 
   if (!strategic) return null;
 
   const playerFac = strategic.factions[strategic.playerFaction];
   const playerDef = FACTIONS[strategic.playerFaction];
-  const income = getFactionDailyIncome(strategic, strategic.playerFaction);
   const selectedProv = selectedProvinceId ? strategic.provinces[selectedProvinceId] : null;
   const selectedProvTpl = selectedProvinceId ? PROVINCE_BY_ID.get(selectedProvinceId) ?? null : null;
   const provArmies = selectedProvinceId
