@@ -444,12 +444,33 @@ describe('2D Isometric Tactical Base-Building Engine', () => {
     // Cannot trap unit inside building
     expect(canPlaceBuilding(st, 'player', 'bunker', 12, 31)).toBe(false);
 
-    // Move unit away and verify supply_depot on resource_node (9,34) gives 2x yield
-    // (Player starts with HQ=8/s + Supply Depot on resource_node (9,34) = 24/s -> 32/s total)
+    // Minimal base HQ trickle (3.0 MP/s) without a captured sector or resource_node cache
     const reqBefore = st.playerRequisition;
     tickTactical(st, 0.1);
-    const gained = st.playerRequisition - reqBefore;
-    expect(gained).toBeCloseTo(3.44, 1);
+    const baseGain = st.playerRequisition - reqBefore;
+    expect(baseGain).toBeCloseTo(0.3, 1);
+
+    // Building a completed Supply Depot on/adjacent to a resource_node boosts MP yield by +7/s
+    const nodeSec = st.resourceSectors[0];
+    st.buildings.push({
+      id: 'test_node_depot',
+      team: 'player',
+      factionId: 'CHI',
+      kind: 'supply_depot',
+      gx: nodeSec.gx,
+      gy: nodeSec.gy,
+      hp: 440,
+      maxHp: 440,
+      cooldown: 0,
+      queue: [],
+      rallyPoint: { x: 20, y: 20 },
+      selected: false,
+      buildProgress: 1,
+    });
+    const reqBeforeBoost = st.playerRequisition;
+    tickTactical(st, 0.1);
+    const boostedGain = st.playerRequisition - reqBeforeBoost;
+    expect(boostedGain).toBeGreaterThan(baseGain + 0.5);
   });
 
   it('generates river_crossing preset with water, bridge, and river_ford tiles + cover in all 7 biomes', () => {

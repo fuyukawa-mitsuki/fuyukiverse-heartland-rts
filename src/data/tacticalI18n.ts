@@ -56,6 +56,11 @@ export const TACTICAL_I18N: { en: Record<string, string>; th: Record<string, str
     'annihilation.campaign.replayMission': 'REPLAY MISSION',
     'annihilation.campaign.returnHub': 'RETURN TO ANNIHILATION HUB',
     'annihilation.campaign.unlockedNext': 'NEXT MISSION UNLOCKED',
+    'tactical.res.manpower': 'MP',
+    'tactical.res.munitions': 'AMMO',
+    'tactical.res.fuel': 'FUEL',
+    'tactical.res.sectors': 'SECTORS',
+    'tactical.res.captureHint': 'CAPTURE FUEL, AMMO & MP TERRITORY SECTORS TO FUND ARMOR & ARTILLERY',
   },
   th: {
     'tactical.stance.hold': 'ตรึงตำแหน่ง [G]',
@@ -114,5 +119,10 @@ export const TACTICAL_I18N: { en: Record<string, string>; th: Record<string, str
     'annihilation.campaign.replayMission': 'เล่นภารกิจซ้ำ',
     'annihilation.campaign.returnHub': 'กลับหน้าโหมดทำลายล้าง',
     'annihilation.campaign.unlockedNext': 'ปลดล็อกภารกิจถัดไปแล้ว',
+    'tactical.res.manpower': 'กำลังพล',
+    'tactical.res.munitions': 'กระสุน',
+    'tactical.res.fuel': 'เชื้อเพลิง',
+    'tactical.res.sectors': 'เขตพื้นที่',
+    'tactical.res.captureHint': 'ส่งหน่วยรบไปยึดเขตเชื้อเพลิง กระสุน และกำลังพล เพื่อสร้างรถถังและปืนใหญ่',
   },
 };

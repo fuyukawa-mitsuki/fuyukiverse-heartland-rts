@@ -148,6 +148,52 @@ export function isEntityVisibleToTeam(
   return false;
 }
 
+export function getGeneralAbilityMunitionsCost(factionId: string): number {
+  const abType = FACTIONS[factionId]?.specialAbility.type;
+  if (abType === 'artillery_barrage' || abType === 'air_strike') return 50;
+  if (abType === 'cipher_reveal') return 25;
+  return 35; // blitz_charge, fortify_line
+}
+
+export function canAffordCost(
+  state: TacticalState,
+  team: TacticalTeam,
+  manpower: number,
+  munitions = 0,
+  fuel = 0
+): boolean {
+  if (team === 'player') {
+    return (
+      state.playerRequisition >= manpower &&
+      state.playerMunitions >= munitions &&
+      state.playerFuel >= fuel
+    );
+  }
+  return (
+    state.enemyRequisition >= manpower &&
+    state.enemyMunitions >= munitions &&
+    state.enemyFuel >= fuel
+  );
+}
+
+function deductCost(
+  state: TacticalState,
+  team: TacticalTeam,
+  manpower: number,
+  munitions = 0,
+  fuel = 0
+): void {
+  if (team === 'player') {
+    state.playerRequisition = Math.max(0, state.playerRequisition - manpower);
+    state.playerMunitions = Math.max(0, state.playerMunitions - munitions);
+    state.playerFuel = Math.max(0, state.playerFuel - fuel);
+  } else {
+    state.enemyRequisition = Math.max(0, state.enemyRequisition - manpower);
+    state.enemyMunitions = Math.max(0, state.enemyMunitions - munitions);
+    state.enemyFuel = Math.max(0, state.enemyFuel - fuel);
+  }
+}
+
 export function canPlaceBuilding(
   state: TacticalState,
   team: TacticalTeam,
@@ -156,8 +202,7 @@ export function canPlaceBuilding(
   gy: number
 ): boolean {
   const bp = BUILDING_BLUEPRINTS[kind];
-  const req = team === 'player' ? state.playerRequisition : state.enemyRequisition;
-  if (req < bp.cost) return false;
+  if (!canAffordCost(state, team, bp.cost, bp.munitionsCost, bp.fuelCost)) return false;
 
   for (let dy = 0; dy < bp.footprint; dy++) {
     for (let dx = 0; dx < bp.footprint; dx++) {
@@ -186,13 +231,24 @@ export function canPlaceBuilding(
     }
   }
 
+  const cx = gx + bp.footprint * 0.5;
+  const cy = gy + bp.footprint * 0.5;
+
   // MED-05: Must be within 14 tiles of an existing COMPLETED friendly building (no scaffold chaining)
   const hasNearbyFriendly = state.buildings.some((b) => {
     if (b.team !== team || b.hp <= 0 || b.buildProgress < 1) return false;
     const c = getBuildingCenter(b);
-    return Math.hypot(c.x - (gx + bp.footprint * 0.5), c.y - (gy + bp.footprint * 0.5)) <= 14;
+    return Math.hypot(c.x - cx, c.y - cy) <= 14;
   });
-  return hasNearbyFriendly;
+  if (hasNearbyFriendly) return true;
+
+  // CoH Observation Post / Forward Defense: allow Supply Depots & Bunkers near any owned Territory Sector
+  if (kind === 'supply_depot' || kind === 'bunker') {
+    return state.resourceSectors.some(
+      (sec) => sec.owner === team && Math.hypot(sec.gx + 0.5 - cx, sec.gy + 0.5 - cy) <= 4.5
+    );
+  }
+  return false;
 }
 
 function awardUnitXp(state: TacticalState, unit: TacticalUnit, amount: number): boolean {
@@ -306,14 +362,12 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
   };
 
   const buildings: TacticalBuilding[] = [
-    // Player base (bottom-left)
+    // Player base (bottom-left) — HQ + Barracks only; build Supply Caches on captured Territory Sectors!
     makeBuilding('player', 'hq', 4, 33),
     makeBuilding('player', 'barracks', 9, 31),
-    makeBuilding('player', 'supply_depot', 9, 34),
     // Enemy base (top-right)
     makeBuilding('enemy', 'hq', 33, 5),
     makeBuilding('enemy', 'barracks', 29, 7),
-    makeBuilding('enemy', 'supply_depot', 30, 5),
   ];
 
   // Defender gets defensive pillbox bunkers based on province fortLevel
@@ -398,6 +452,10 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
       ? buildings.filter((b) => b.team === 'enemy' && targetKinds.includes(b.kind)).length
       : 0;
 
+  const hqBp = BUILDING_BLUEPRINTS.hq;
+  const playerMotorMult = config.playerReqIncomeMult ?? 1.0;
+  const enemyMotorMult = config.enemyReqIncomeMult ?? 1.0;
+
   const state: TacticalState = {
     config,
     victoryMode,
@@ -412,8 +470,22 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     fogVersion: 0,
     elapsedSec: 0,
     paused: false,
-    playerRequisition: config.playerStartingReq ?? 360 + reqBonus,
-    enemyRequisition: config.enemyStartingReq ?? 340 + reqBonus,
+    playerRequisition: config.playerStartingReq ?? 320 + reqBonus,
+    enemyRequisition: config.enemyStartingReq ?? 300 + reqBonus,
+    playerMunitions: 80 + Math.round(reqBonus * 0.25),
+    enemyMunitions: 80 + Math.round(reqBonus * 0.25),
+    playerFuel: 35 + Math.round(reqBonus * 0.15),
+    enemyFuel: 35 + Math.round(reqBonus * 0.15),
+    playerIncome: {
+      manpower: (hqBp.requisitionPerSec ?? 3) * playerMotorMult,
+      munitions: (hqBp.munitionsPerSec ?? 0.35) * playerMotorMult,
+      fuel: (hqBp.fuelPerSec ?? 0.2) * playerMotorMult,
+    },
+    enemyIncome: {
+      manpower: (hqBp.requisitionPerSec ?? 3) * enemyMotorMult,
+      munitions: (hqBp.munitionsPerSec ?? 0.35) * enemyMotorMult,
+      fuel: (hqBp.fuelPerSec ?? 0.2) * enemyMotorMult,
+    },
     playerTickets: startTickets,
     enemyTickets: startTickets,
     maxPlayerTickets: startTickets,
@@ -427,6 +499,7 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     units,
     buildings,
     victoryPoints: usesVictoryTowers ? map.victoryPoints : [],
+    resourceSectors: map.resourceSectors,
     projectiles: [],
     particles: [],
     muzzleFlashes: [],
@@ -465,8 +538,7 @@ export function placeBuilding(
 ): boolean {
   if (!canPlaceBuilding(state, team, kind, gx, gy)) return false;
   const bp = BUILDING_BLUEPRINTS[kind];
-  if (team === 'player') state.playerRequisition -= bp.cost;
-  else state.enemyRequisition -= bp.cost;
+  deductCost(state, team, bp.cost, bp.munitionsCost, bp.fuelCost);
 
   const factionId = team === 'player' ? state.config.playerFaction : state.config.enemyFaction;
   state.buildings.push({
@@ -505,11 +577,9 @@ export function queueUnitProduction(state: TacticalState, buildingId: string, un
   if (!isUnitUnlocked(state, bld.team, unitKind)) return false;
 
   const ubp = UNIT_BLUEPRINTS[unitKind];
-  const req = bld.team === 'player' ? state.playerRequisition : state.enemyRequisition;
-  if (req < ubp.cost) return false;
+  if (!canAffordCost(state, bld.team, ubp.cost, ubp.munitionsCost, ubp.fuelCost)) return false;
 
-  if (bld.team === 'player') state.playerRequisition -= ubp.cost;
-  else state.enemyRequisition -= ubp.cost;
+  deductCost(state, bld.team, ubp.cost, ubp.munitionsCost, ubp.fuelCost);
 
   bld.queue.push({
     unitKind,
@@ -679,8 +749,11 @@ export function orderUnitsAttackTarget(state: TacticalState, unitIds: string[], 
 
 export function triggerPlayerGeneralAbility(state: TacticalState, targetX: number, targetY: number): boolean {
   if (state.playerAbilityCooldown > 0) return false;
+  const munitionsCost = getGeneralAbilityMunitionsCost(state.config.playerFaction);
+  if (state.playerMunitions < munitionsCost) return false;
   const fac = FACTIONS[state.config.playerFaction];
   const ab = fac.specialAbility;
+  state.playerMunitions = Math.max(0, state.playerMunitions - munitionsCost);
   state.playerAbilityCooldown = ab.cooldownSec;
   state.abilityTargeting = false;
 
@@ -866,13 +939,18 @@ export function updateFogOfWar(state: TacticalState): void {
       reveal(c.x, c.y, BUILDING_BLUEPRINTS[b.kind].vision);
     }
   }
+  for (const sec of state.resourceSectors) {
+    if (sec.owner === 'player') {
+      reveal(sec.gx + 0.5, sec.gy + 0.5, 4.2);
+    }
+  }
   state.fogVersion++;
 }
 
 function isSupplyDepotOnResourceNode(state: TacticalState, b: TacticalBuilding): boolean {
   const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
-  for (let dy = 0; dy < fp; dy++) {
-    for (let dx = 0; dx < fp; dx++) {
+  for (let dy = -1; dy <= fp; dy++) {
+    for (let dx = -1; dx <= fp; dx++) {
       const tx = b.gx + dx;
       const ty = b.gy + dy;
       if (tx >= 0 && tx < state.width && ty >= 0 && ty < state.height) {
@@ -895,6 +973,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     vetUp: false,
     flankHit: false,
     vpCaptured: [],
+    sectorCaptured: [],
     atomicDetonated: false,
     combatIntensity: 0,
   };
@@ -978,7 +1057,12 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     }
   }
 
-  // 1. Building construction scaffolding, requisition income, production queues & turrets
+  const pMotorMult = state.config.playerReqIncomeMult ?? 1.0;
+  const eMotorMult = state.config.enemyReqIncomeMult ?? 1.0;
+  const pRate = { manpower: 0, munitions: 0, fuel: 0 };
+  const eRate = { manpower: 0, munitions: 0, fuel: 0 };
+
+  // 1. Building construction scaffolding, minimal base trickle, production queues & turrets
   for (const b of state.buildings) {
     if (b.hp <= 0) continue;
     const bp = BUILDING_BLUEPRINTS[b.kind];
@@ -995,17 +1079,19 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       continue;
     }
 
+    const motorMult = b.team === 'player' ? pMotorMult : eMotorMult;
+    const targetRate = b.team === 'player' ? pRate : eRate;
     if (bp.requisitionPerSec) {
-      // MED-05: Supply Depot built on a resource_node gets +100% requisition yield
-      const nodeBonus =
-        b.kind === 'supply_depot' && isSupplyDepotOnResourceNode(state, b) ? 2.2 : 1.0;
-      const motorMult =
-        b.team === 'player'
-          ? (state.config.playerReqIncomeMult ?? 1.0)
-          : (state.config.enemyReqIncomeMult ?? 1.0);
-      const income = bp.requisitionPerSec * nodeBonus * motorMult * step;
-      if (b.team === 'player') state.playerRequisition += income;
-      else state.enemyRequisition += income;
+      // Supply Depot on/adjacent to a resource_node acts as a Resource Extraction Cache (+7x depot MP vs off-node staging!)
+      const nodeMult =
+        b.kind === 'supply_depot' && isSupplyDepotOnResourceNode(state, b) ? 7.0 : 1.0;
+      targetRate.manpower += bp.requisitionPerSec * nodeMult * motorMult;
+    }
+    if (bp.munitionsPerSec) {
+      targetRate.munitions += bp.munitionsPerSec * motorMult;
+    }
+    if (bp.fuelPerSec) {
+      targetRate.fuel += bp.fuelPerSec * motorMult;
     }
 
     if (b.queue.length > 0) {
@@ -1104,6 +1190,73 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     }
   }
 
+  // 1b. Company of Heroes-style Territory Resource Sector Capture & Gathering (MP / AMMO / FUEL)
+  let anySectorOwnershipChanged = false;
+  for (const sec of state.resourceSectors) {
+    let pNear = 0;
+    let eNear = 0;
+    for (const u of state.units) {
+      if (u.hp <= 0 || u.dead || u.stance === 'retreat' || u.kind === 'air_recon') continue;
+      if (Math.hypot(u.x - (sec.gx + 0.5), u.y - (sec.gy + 0.5)) <= 3.3) {
+        if (u.team === 'player') pNear++;
+        else eNear++;
+      }
+    }
+    if (pNear > eNear) {
+      sec.captureProgress = Math.min(100, sec.captureProgress + (24 + Math.min(2, pNear - 1) * 6) * step);
+    } else if (eNear > pNear) {
+      sec.captureProgress = Math.max(-100, sec.captureProgress - (24 + Math.min(2, eNear - 1) * 6) * step);
+    }
+
+    if (sec.owner === 'player' && sec.captureProgress <= 0) {
+      sec.owner = null;
+      anySectorOwnershipChanged = true;
+    } else if (sec.owner === 'enemy' && sec.captureProgress >= 0) {
+      sec.owner = null;
+      anySectorOwnershipChanged = true;
+    }
+
+    if (sec.captureProgress >= 100 && sec.owner !== 'player') {
+      sec.owner = 'player';
+      anySectorOwnershipChanged = true;
+      events.sectorCaptured.push({ team: 'player', kind: sec.kind });
+      state.floatingCallouts.push({
+        id: `fc_${state.nextId++}`,
+        x: sec.gx + 0.5,
+        y: sec.gy + 0.5,
+        text: sec.kind === 'fuel' ? '+FUEL SECTOR!' : sec.kind === 'munitions' ? '+AMMO SECTOR!' : '+MP SECTOR!',
+        color: sec.kind === 'fuel' ? 0x14b8a6 : sec.kind === 'munitions' ? 0xf59e0b : 0x38bdf8,
+        life: 1.8,
+        maxLife: 1.8,
+      });
+    } else if (sec.captureProgress <= -100 && sec.owner !== 'enemy') {
+      sec.owner = 'enemy';
+      anySectorOwnershipChanged = true;
+      events.sectorCaptured.push({ team: 'enemy', kind: sec.kind });
+    }
+
+    // Check if a completed friendly Supply Depot fortifies this captured sector into a Resource Cache (+65% yield)
+    sec.cachedByTeam = null;
+    if (sec.owner) {
+      const hasCache = state.buildings.some((b) => {
+        if (b.team !== sec.owner || b.kind !== 'supply_depot' || b.hp <= 0 || b.buildProgress < 1) return false;
+        const bc = getBuildingCenter(b);
+        return Math.hypot(bc.x - (sec.gx + 0.5), bc.y - (sec.gy + 0.5)) <= 3.6;
+      });
+      if (hasCache) sec.cachedByTeam = sec.owner;
+
+      const cacheMult = hasCache ? 1.65 : 1.0;
+      const motorMult = sec.owner === 'player' ? pMotorMult : eMotorMult;
+      const targetRate = sec.owner === 'player' ? pRate : eRate;
+      targetRate.manpower += sec.manpowerPerSec * cacheMult * motorMult;
+      targetRate.munitions += sec.munitionsPerSec * cacheMult * motorMult;
+      targetRate.fuel += sec.fuelPerSec * cacheMult * motorMult;
+    }
+  }
+  if (anySectorOwnershipChanged) {
+    updateFogOfWar(state);
+  }
+
   // 2. Victory Point capture & ticket bleed (MED-03: neutralize cleanly at 0 before flipping)
   let playerVPs = 0;
   let enemyVPs = 0;
@@ -1137,12 +1290,24 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
 
     if (vp.owner === 'player') {
       playerVPs++;
-      state.playerRequisition += 3.5 * step;
+      pRate.manpower += 1.2 * pMotorMult;
+      pRate.munitions += 0.5 * pMotorMult;
     } else if (vp.owner === 'enemy') {
       enemyVPs++;
-      state.enemyRequisition += 3.5 * step;
+      eRate.manpower += 1.2 * eMotorMult;
+      eRate.munitions += 0.5 * eMotorMult;
     }
   }
+
+  // Apply live territory + base resource flow for this tick
+  state.playerIncome = pRate;
+  state.enemyIncome = eRate;
+  state.playerRequisition += pRate.manpower * step;
+  state.playerMunitions += pRate.munitions * step;
+  state.playerFuel += pRate.fuel * step;
+  state.enemyRequisition += eRate.manpower * step;
+  state.enemyMunitions += eRate.munitions * step;
+  state.enemyFuel += eRate.fuel * step;
   state.vpBleedRatePlayer = 0;
   state.vpBleedRateEnemy = 0;
   if (state.victoryMode === 'victory_tower') {

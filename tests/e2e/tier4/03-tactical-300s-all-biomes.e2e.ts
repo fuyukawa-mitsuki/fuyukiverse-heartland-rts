@@ -180,6 +180,8 @@ describe('Tier 4.3 — Scenarios 4 & 5: 300s Tactical RTS Sim (All 7 Biomes + Ri
 
     for (const st of [camp, skir]) {
       st.playerRequisition = 2000;
+      st.playerMunitions = 500;
+      st.playerFuel = 500;
       st.buildings.push(
         makeBuilding({
           id: 'foundry_s5',

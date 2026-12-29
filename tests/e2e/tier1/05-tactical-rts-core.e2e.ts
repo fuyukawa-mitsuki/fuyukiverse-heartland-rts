@@ -386,8 +386,8 @@ describe('Tier 1.5 — Tactical RTS Core, CoH Mechanics, Tech Gating, Abilities 
     const boostedGain = measureReqGain(true);
     expect(
       boostedGain,
-      `Supply Depot on resource_node (${boostedGain.toFixed(1)}) must yield significantly more REQ than off-node (${normalGain.toFixed(1)})`,
-    ).toBeGreaterThan(normalGain + 25);
+      `Supply Depot on resource_node (${boostedGain.toFixed(1)}) must yield >2x REQ vs off-node (${normalGain.toFixed(1)})`,
+    ).toBeGreaterThan(normalGain * 2.0);
   });
 
   it('enforces Campaign tech-gating (land_2/land_3/air_1) while keeping all 6 units unlocked in Quick Skirmish', () => {
@@ -398,6 +398,8 @@ describe('Tier 1.5 — Tactical RTS Core, CoH Mechanics, Tech Gating, Abilities 
       }),
     );
     campState.playerRequisition = 2000;
+    campState.playerMunitions = 500;
+    campState.playerFuel = 500;
     const foundry = makeBuilding({ id: 'test_armor_foundry', kind: 'armor_foundry', gx: 10, gy: 30 });
     const artyPark = makeBuilding({ id: 'test_artillery_battery', kind: 'artillery_battery', gx: 13, gy: 30 });
     campState.buildings.push(foundry, artyPark);
@@ -421,6 +423,8 @@ describe('Tier 1.5 — Tactical RTS Core, CoH Mechanics, Tech Gating, Abilities 
     // Quick Skirmish keeps all 6 unlocked
     const skirmishState = createInitialTacticalState(makeBattleConfig({ mode: 'skirmish' }));
     skirmishState.playerRequisition = 2000;
+    skirmishState.playerMunitions = 500;
+    skirmishState.playerFuel = 500;
     const skFoundry = makeBuilding({ id: 'sk_armor_foundry', kind: 'armor_foundry', gx: 10, gy: 30 });
     const skArty = makeBuilding({ id: 'sk_artillery_battery', kind: 'artillery_battery', gx: 13, gy: 30 });
     skirmishState.buildings.push(skFoundry, skArty);

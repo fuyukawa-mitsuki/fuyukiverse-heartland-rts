@@ -43,10 +43,39 @@ export type TacticalMapPresetKind =
   | 'open_steppe'
   | 'mountain_pass';
 
+export type ResourceSectorKind = 'manpower' | 'munitions' | 'fuel';
+
+export interface ResourceLedger {
+  manpower: number;
+  munitions: number;
+  fuel: number;
+}
+
+export interface TerritorySector {
+  id: string;
+  name: BilingualText;
+  kind: ResourceSectorKind;
+  tier: 'standard' | 'high';
+  gx: number;
+  gy: number;
+  owner: TacticalTeam | null;
+  captureProgress: number; // -100 (enemy) .. +100 (player)
+  manpowerPerSec: number;
+  munitionsPerSec: number;
+  fuelPerSec: number;
+  /** Team whose completed Supply Depot currently fortifies this sector (+65% yield) */
+  cachedByTeam: TacticalTeam | null;
+}
+
 export interface UnitBlueprint {
   kind: UnitKind;
   name: BilingualText;
+  /** Manpower cost (also aliased as requisition for backward compatibility) */
   cost: number;
+  /** Munitions (ammo/ordnance) cost */
+  munitionsCost: number;
+  /** Fuel (petrol/mechanized) cost */
+  fuelCost: number;
   buildTime: number; // seconds
   maxHp: number;
   speed: number; // tiles per second
@@ -63,11 +92,18 @@ export interface UnitBlueprint {
 export interface BuildingBlueprint {
   kind: BuildingKind;
   name: BilingualText;
+  /** Manpower cost */
   cost: number;
+  /** Munitions cost */
+  munitionsCost: number;
+  /** Fuel cost */
+  fuelCost: number;
   maxHp: number;
   footprint: 1 | 2; // tiles (1x1 or 2x2)
   vision: number;
   requisitionPerSec?: number;
+  munitionsPerSec?: number;
+  fuelPerSec?: number;
   attackDamage?: number;
   attackRange?: number;
   attackCooldown?: number;
@@ -79,6 +115,8 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     kind: 'infantry',
     name: { en: 'Rifle Squad', th: 'หมู่ทหารราบ' },
     cost: 60,
+    munitionsCost: 0,
+    fuelCost: 0,
     buildTime: 4,
     maxHp: 100,
     speed: 2.3,
@@ -92,7 +130,9 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
   anti_tank: {
     kind: 'anti_tank',
     name: { en: 'Anti-Tank Gun', th: 'หน่วยปืนต่อสู้รถถัง' },
-    cost: 95,
+    cost: 90,
+    munitionsCost: 25,
+    fuelCost: 0,
     buildTime: 5.5,
     maxHp: 90,
     speed: 1.9,
@@ -107,7 +147,9 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
   mechanized: {
     kind: 'mechanized',
     name: { en: 'Steel Cavalry Halftrack', th: 'ยานเกราะทหารม้าเหล็ก' },
-    cost: 120,
+    cost: 110,
+    munitionsCost: 10,
+    fuelCost: 25,
     buildTime: 6,
     maxHp: 170,
     speed: 3.4,
@@ -122,7 +164,9 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
   medium_tank: {
     kind: 'medium_tank',
     name: { en: 'Medium Battle Tank', th: 'รถถังประจัญบานกลาง' },
-    cost: 185,
+    cost: 170,
+    munitionsCost: 15,
+    fuelCost: 55,
     buildTime: 8,
     maxHp: 310,
     speed: 2.4,
@@ -137,7 +181,9 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
   artillery: {
     kind: 'artillery',
     name: { en: 'Field Howitzer', th: 'ปืนใหญ่สนาม' },
-    cost: 210,
+    cost: 185,
+    munitionsCost: 55,
+    fuelCost: 30,
     buildTime: 9,
     maxHp: 140,
     speed: 1.5,
@@ -153,7 +199,9 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
   air_recon: {
     kind: 'air_recon',
     name: { en: 'Tactical Fighter-Bomber', th: 'เครื่องบินขับไล่ทิ้งระเบิด' },
-    cost: 230,
+    cost: 190,
+    munitionsCost: 45,
+    fuelCost: 45,
     buildTime: 8,
     maxHp: 190,
     speed: 4.5,
@@ -172,10 +220,14 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     kind: 'hq',
     name: { en: 'Field Command HQ', th: 'กองบัญชาการสนาม (HQ)' },
     cost: 400,
+    munitionsCost: 0,
+    fuelCost: 0,
     maxHp: 1200,
     footprint: 2,
     vision: 9,
-    requisitionPerSec: 8,
+    requisitionPerSec: 3.0,
+    munitionsPerSec: 0.35,
+    fuelPerSec: 0.2,
     attackDamage: 18,
     attackRange: 6,
     attackCooldown: 1.2,
@@ -183,18 +235,22 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
   },
   supply_depot: {
     kind: 'supply_depot',
-    name: { en: 'Supply & Requisition Depot', th: 'คลังเสบียงยุทธวิธี' },
-    cost: 130,
-    maxHp: 420,
+    name: { en: 'Supply Outpost / Cache', th: 'คลังเสบียงและจุดสกัดทรัพยากร' },
+    cost: 120,
+    munitionsCost: 0,
+    fuelCost: 0,
+    maxHp: 440,
     footprint: 1,
-    vision: 5,
-    requisitionPerSec: 12,
+    vision: 6,
+    requisitionPerSec: 1.0,
     trainableUnits: [],
   },
   barracks: {
     kind: 'barracks',
     name: { en: 'Field Barracks', th: 'ค่ายฝึกทหารราบ' },
-    cost: 160,
+    cost: 150,
+    munitionsCost: 0,
+    fuelCost: 0,
     maxHp: 520,
     footprint: 2,
     vision: 6,
@@ -203,7 +259,9 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
   armor_foundry: {
     kind: 'armor_foundry',
     name: { en: 'Armor Motor Pool', th: 'โรงงานยานเกราะสนาม' },
-    cost: 240,
+    cost: 210,
+    munitionsCost: 0,
+    fuelCost: 35,
     maxHp: 680,
     footprint: 2,
     vision: 6,
@@ -212,7 +270,9 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
   artillery_battery: {
     kind: 'artillery_battery',
     name: { en: 'Artillery Park', th: 'ฐานปืนใหญ่สนาม' },
-    cost: 260,
+    cost: 220,
+    munitionsCost: 35,
+    fuelCost: 25,
     maxHp: 560,
     footprint: 2,
     vision: 6,
@@ -221,7 +281,9 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
   bunker: {
     kind: 'bunker',
     name: { en: 'Concrete Pillbox Bunker', th: 'บังเกอร์คอนกรีตปืนกล' },
-    cost: 140,
+    cost: 125,
+    munitionsCost: 25,
+    fuelCost: 0,
     maxHp: 600,
     footprint: 1,
     vision: 7,
@@ -390,6 +452,7 @@ export interface TacticalTickEvents {
   vetUp: boolean;
   flankHit: boolean;
   vpCaptured: TacticalTeam[];
+  sectorCaptured: Array<{ team: TacticalTeam; kind: ResourceSectorKind }>;
   atomicDetonated: boolean;
   combatIntensity: number;
 }
@@ -441,10 +504,10 @@ export interface TacticalBattleConfig {
   startingReqBonus?: number;
   startingTickets?: number;
   mapSeed?: number;
-  /** Mode 01 asymmetric tactical starting Requisition per side */
+  /** Mode 01 asymmetric tactical starting Requisition/Manpower per side */
   playerStartingReq?: number;
   enemyStartingReq?: number;
-  /** Mode 01 Motorized Supply Requisition income multiplier (0.80..1.25) */
+  /** Mode 01 Motorized Supply resource income multiplier (0.80..1.25) */
   playerReqIncomeMult?: number;
   enemyReqIncomeMult?: number;
   /** Parent Strategic Corps initial counts for proportional survival carryback */
@@ -467,8 +530,21 @@ export interface TacticalState {
   fogVersion: number;
   elapsedSec: number;
   paused: boolean;
+  /** Player Manpower (MP) — kept under playerRequisition for backward compatibility */
   playerRequisition: number;
+  /** Enemy Manpower (MP) */
   enemyRequisition: number;
+  /** Player Munitions (AMMO) — gathered from Munitions territory sectors */
+  playerMunitions: number;
+  /** Enemy Munitions (AMMO) */
+  enemyMunitions: number;
+  /** Player Fuel (FUEL) — gathered from Fuel territory sectors */
+  playerFuel: number;
+  /** Enemy Fuel (FUEL) */
+  enemyFuel: number;
+  /** Live per-second income telemetry for Swiss-Editorial HUD */
+  playerIncome: ResourceLedger;
+  enemyIncome: ResourceLedger;
   playerTickets: number;
   enemyTickets: number;
   maxPlayerTickets: number;
@@ -482,6 +558,8 @@ export interface TacticalState {
   units: TacticalUnit[];
   buildings: TacticalBuilding[];
   victoryPoints: VictoryPoint[];
+  /** Capturable Company-of-Heroes-style Manpower / Munitions / Fuel Territory Sectors */
+  resourceSectors: TerritorySector[];
   projectiles: Projectile[];
   particles: ParticleEffect[];
   muzzleFlashes: MuzzleFlash[];

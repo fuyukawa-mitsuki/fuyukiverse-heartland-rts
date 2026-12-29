@@ -243,6 +243,7 @@ export class IsometricBattleRenderer {
   private buildingNodes = new Map<string, BuildingRenderNode>();
   private unitNodes = new Map<string, UnitRenderNode>();
   private vpNodes = new Map<string, VpRenderNode>();
+  private sectorNodes = new Map<string, VpRenderNode>();
   private calloutNodes = new Map<string, CalloutRenderNode>();
   private badgeTextStyle: TextStyle;
   private calloutStyleCache = new Map<number, TextStyle>();
@@ -1703,6 +1704,110 @@ export class IsometricBattleRenderer {
       }
     }
 
+    // 3b. Pooled Territory Resource Sectors (Manpower / Munitions / Fuel — CoH-style capturable points)
+    const activeSectorIds = new Set<string>();
+    for (const sec of state.resourceSectors) {
+      activeSectorIds.add(sec.id);
+      let node = this.sectorNodes.get(sec.id);
+      if (!node) {
+        const container = new Container();
+        const g = new Graphics();
+        container.addChild(g);
+        this.vpLayer.addChild(container);
+        node = { container, g };
+        this.sectorNodes.set(sec.id, node);
+      }
+      const iso = gridToIso(sec.gx + 0.5, sec.gy + 0.5);
+      node.container.x = iso.x;
+      node.container.y = iso.y;
+      const g = node.g;
+      g.clear();
+
+      const kindCol =
+        sec.kind === 'fuel' ? 0x0d9488 : sec.kind === 'munitions' ? 0xd97706 : 0x2563eb;
+      const ownerCol =
+        sec.owner === 'player' ? 0x38bdf8 : sec.owner === 'enemy' ? 0xef4444 : kindCol;
+      const capFrac = Math.min(1, Math.abs(sec.captureProgress) / 100);
+      const capCol =
+        sec.captureProgress > 0 ? 0x38bdf8 : sec.captureProgress < 0 ? 0xef4444 : kindCol;
+
+      // Ground shadow & isometric sector capture perimeter
+      g.ellipse(3, 2, 29, 14.5).fill({ color: 0x0f172a, alpha: 0.22 });
+      g.ellipse(0, 0, 31, 15.5).stroke({ color: ownerCol, width: sec.tier === 'high' ? 2.4 : 1.8, alpha: 0.78 });
+      g.ellipse(0, 0, 27, 13.5).fill({ color: kindCol, alpha: sec.owner ? 0.14 : 0.08 });
+      if (sec.tier === 'high') {
+        g.ellipse(0, 0, 35, 17.5).stroke({ color: kindCol, width: 1.3, alpha: 0.5 });
+      }
+      // Fortified Supply Depot Cache Halo (+65% yield active!)
+      if (sec.cachedByTeam) {
+        g.ellipse(0, 0, 23, 11.5).stroke({ color: 0xfef08a, width: 2.0, alpha: 0.9 });
+      }
+
+      // Radial capture progress arc (0..100%)
+      if (capFrac > 0.02) {
+        const segments = Math.max(4, Math.round(capFrac * 20));
+        const startA = -Math.PI / 2;
+        const endA = startA + capFrac * Math.PI * 2;
+        for (let s = 0; s < segments; s++) {
+          const a0 = startA + ((endA - startA) * s) / segments;
+          const a1 = startA + ((endA - startA) * (s + 1)) / segments;
+          g.moveTo(Math.cos(a0) * 33.5, Math.sin(a0) * 16.8)
+            .lineTo(Math.cos(a1) * 33.5, Math.sin(a1) * 16.8)
+            .stroke({ color: capCol, width: 3.0, alpha: 0.95 });
+        }
+      }
+
+      // Concrete/timber isometric staging pad
+      g.poly([-14, 1, -7, -5, 7, -5, 14, 1, 7, 7, -7, 7])
+        .fill({ color: 0x64748b, alpha: 0.9 })
+        .stroke({ color: 0x1e293b, width: 1.1 });
+
+      // Distinct 1935 physical props per resource type
+      if (sec.kind === 'fuel') {
+        // Petrol storage drums (teal/olive + red stripe) + pump pipe
+        const drums = [
+          [-7, 1, 0x0f766e],
+          [-2, 3, 0x115e59],
+          [4, 1, 0xb91c1c],
+        ] as const;
+        for (const [dx, dy, col] of drums) {
+          g.rect(dx - 3, dy - 8, 6, 8).fill({ color: col }).stroke({ color: 0x0f172a, width: 0.9 });
+          g.ellipse(dx, dy - 8, 3, 1.5).fill({ color: 0x5eead4 }).stroke({ color: 0x0f172a, width: 0.7 });
+        }
+      } else if (sec.kind === 'munitions') {
+        // Stacked wooden ordnance crates & brass shell boxes
+        g.rect(-10, -6, 10, 7).fill({ color: 0x92400e }).stroke({ color: 0x1c1917, width: 1.0 });
+        g.rect(-1, -4, 9, 6).fill({ color: 0xb45309 }).stroke({ color: 0x1c1917, width: 1.0 });
+        g.rect(-6, -11, 8, 6).fill({ color: 0xd97706 }).stroke({ color: 0x1c1917, width: 1.0 });
+        g.circle(6, 1, 1.6).fill({ color: 0xfde047 });
+        g.circle(9, 0, 1.6).fill({ color: 0xfde047 });
+      } else {
+        // Strategic Manpower sandbagged dispatch post
+        g.poly([-10, 2, -5, -4, 5, -4, 10, 2, 5, 5, -5, 5])
+          .fill({ color: 0x475569 })
+          .stroke({ color: 0x0f172a, width: 1.0 });
+        g.ellipse(-8, 4, 4, 2).fill({ color: 0xb59f74 }).stroke({ color: 0x5c4f35, width: 0.8 });
+        g.ellipse(8, 4, 4, 2).fill({ color: 0xb59f74 }).stroke({ color: 0x5c4f35, width: 0.8 });
+      }
+
+      // Sector flagpole & rising faction pennant + top resource jewel
+      g.moveTo(0, -4).lineTo(0, -34).stroke({ color: 0xe2e8f0, width: 1.8 });
+      g.circle(0, -36, 4.2).fill({ color: kindCol, alpha: 0.98 }).stroke({ color: 0xffffff, width: 1.0 });
+      const flagBottomY = -12;
+      const flagTopY = -32;
+      const flagY = flagBottomY + (flagTopY - flagBottomY) * (sec.owner ? 1 : Math.max(0.15, capFrac));
+      g.poly([1, flagY, 13, flagY + 3.5, 1, flagY + 7.5])
+        .fill({ color: sec.owner ? ownerCol : capCol, alpha: 0.95 })
+        .stroke({ color: 0x0f172a, width: 0.85 });
+    }
+    for (const [id, node] of this.sectorNodes) {
+      if (!activeSectorIds.has(id)) {
+        this.vpLayer.removeChild(node.container);
+        node.container.destroy({ children: true });
+        this.sectorNodes.delete(id);
+      }
+    }
+
     // 4. Pooled Depth-Sorted Isometric Buildings & Units (CRIT-01 zero-leak)
     const playerColor = parseInt(FACTIONS[state.config.playerFaction].color.replace('#', ''), 16);
     const enemyColor = parseInt(FACTIONS[state.config.enemyFaction].color.replace('#', ''), 16);
@@ -2134,6 +2239,11 @@ export class IsometricBattleRenderer {
       node.container.destroy({ children: true });
     }
     this.vpNodes.clear();
+
+    for (const node of this.sectorNodes.values()) {
+      node.container.destroy({ children: true });
+    }
+    this.sectorNodes.clear();
 
     for (const node of this.calloutNodes.values()) {
       node.text.destroy();

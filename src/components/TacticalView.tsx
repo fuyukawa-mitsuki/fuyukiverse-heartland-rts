@@ -18,6 +18,8 @@ import {
   Radiation,
   Lock,
   Radio,
+  Fuel,
+  Flame,
 } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
 import {
@@ -40,8 +42,10 @@ import {
 import { Point2D } from '../engine/tactical/isoMath';
 import {
   assignControlGroup,
+  canAffordCost,
   computeAverageVeterancy,
   createInitialTacticalState,
+  getGeneralAbilityMunitionsCost,
   getRequiredTechForUnit,
   issueStopOrder,
   isUnitUnlocked,
@@ -355,6 +359,9 @@ export const TacticalView: React.FC = () => {
         for (const owner of ev.vpCaptured) {
           audioService.playVpCapture(owner === 'player');
         }
+        for (const sc of ev.sectorCaptured) {
+          audioService.playVpCapture(sc.team === 'player');
+        }
         if (ev.buildComplete) audioService.playBuildComplete();
         if (ev.unitReady) audioService.playUnitReady();
         if (ev.vetUp) audioService.playVeterancyUp();
@@ -403,9 +410,18 @@ export const TacticalView: React.FC = () => {
   const st = stateRef.current;
   const playerDef = FACTIONS[activeTacticalConfig.playerFaction];
   const enemyDef = FACTIONS[activeTacticalConfig.enemyFaction];
+  const abilityMunitionsCost = getGeneralAbilityMunitionsCost(activeTacticalConfig.playerFaction);
 
   const selectedUnits = st ? st.units.filter((u) => u.selected && u.team === 'player') : [];
   const selectedBuilding = st ? st.buildings.find((b) => b.selected && b.team === 'player') ?? null : null;
+
+  const formatCostLabel = (mp: number, ammo: number, fuel: number) => {
+    if (ammo === 0 && fuel === 0) return `${mp} MP`;
+    const parts: string[] = [`${mp}M`];
+    if (ammo > 0) parts.push(`${ammo}A`);
+    if (fuel > 0) parts.push(`${fuel}F`);
+    return parts.join(' ');
+  };
 
   const handleSelectAllUnits = () => {
     if (!st) return;
@@ -468,6 +484,7 @@ export const TacticalView: React.FC = () => {
 
   const handleTriggerGeneralAbility = () => {
     if (!st) return;
+    if (st.playerAbilityCooldown > 0 || st.playerMunitions < abilityMunitionsCost) return;
     st.buildPlacementKind = null;
     st.atomicTargeting = false;
     if (
@@ -475,8 +492,9 @@ export const TacticalView: React.FC = () => {
       playerDef.specialAbility.type === 'fortify_line' ||
       playerDef.specialAbility.type === 'cipher_reveal'
     ) {
-      triggerPlayerGeneralAbility(st, 20, 20);
-      audioService.playRadioAck();
+      if (triggerPlayerGeneralAbility(st, 20, 20)) {
+        audioService.playRadioAck();
+      }
     } else {
       st.abilityTargeting = !st.abilityTargeting;
       audioService.playClick();
@@ -671,8 +689,49 @@ export const TacticalView: React.FC = () => {
               </div>
             )}
 
-            <div className="px-1.5 md:px-2 py-0.5 border-2 border-[#111111] bg-[#F4F2EC] font-black text-[10px] md:text-[11px] shrink-0">
-              REQ: {Math.floor(st.playerRequisition)}
+            <div className="flex items-center gap-1 shrink-0">
+              <div
+                className="px-1.5 py-0.5 border-2 border-[#111111] bg-[#F4F2EC] flex items-center gap-1"
+                title={`${tTac('tactical.res.manpower')}: ${Math.floor(st.playerRequisition)} (+${st.playerIncome.manpower.toFixed(1)}/s)`}
+              >
+                <Users className="w-3 h-3 text-[#1B3B6F] shrink-0" />
+                <span className="font-black text-[10px] md:text-[11px] text-[#111111]">
+                  {Math.floor(st.playerRequisition)}
+                </span>
+                <span className="hidden xl:inline text-[9px] font-bold text-[#1B3B6F]">
+                  +{st.playerIncome.manpower.toFixed(1)}
+                </span>
+              </div>
+              <div
+                className="px-1.5 py-0.5 border-2 border-[#111111] bg-[#FEF3C7] flex items-center gap-1"
+                title={`${tTac('tactical.res.munitions')}: ${Math.floor(st.playerMunitions)} (+${st.playerIncome.munitions.toFixed(1)}/s)`}
+              >
+                <Flame className="w-3 h-3 text-[#B45309] shrink-0" />
+                <span className="font-black text-[10px] md:text-[11px] text-[#92400E]">
+                  {Math.floor(st.playerMunitions)}
+                </span>
+                <span className="hidden xl:inline text-[9px] font-bold text-[#B45309]">
+                  +{st.playerIncome.munitions.toFixed(1)}
+                </span>
+              </div>
+              <div
+                className="px-1.5 py-0.5 border-2 border-[#111111] bg-[#CCFBF1] flex items-center gap-1"
+                title={`${tTac('tactical.res.fuel')}: ${Math.floor(st.playerFuel)} (+${st.playerIncome.fuel.toFixed(1)}/s)`}
+              >
+                <Fuel className="w-3 h-3 text-[#0F766E] shrink-0" />
+                <span className="font-black text-[10px] md:text-[11px] text-[#115E59]">
+                  {Math.floor(st.playerFuel)}
+                </span>
+                <span className="hidden xl:inline text-[9px] font-bold text-[#0F766E]">
+                  +{st.playerIncome.fuel.toFixed(1)}
+                </span>
+              </div>
+              <div
+                className="hidden lg:flex items-center px-1.5 py-0.5 border border-[#111111] bg-[#FAFAF7] text-[9px] font-black uppercase text-[#111111] whitespace-nowrap"
+                title={tTac('tactical.res.captureHint')}
+              >
+                {st.resourceSectors.filter((s) => s.owner === 'player').length}/{st.resourceSectors.length}
+              </div>
             </div>
 
             {st.cipherRevealTimer > 0 && (
@@ -913,12 +972,14 @@ export const TacticalView: React.FC = () => {
                       const ubp = UNIT_BLUEPRINTS[uk];
                       const facLabel = getFactionUnitLabel(st.config.playerFaction, uk) ?? ubp.name;
                       const unlocked = isUnitUnlocked(st, 'player', uk);
-                      const disabled = !unlocked || st.playerRequisition < ubp.cost || selectedBuilding.buildProgress < 1;
+                      const affordable = canAffordCost(st, 'player', ubp.cost, ubp.munitionsCost, ubp.fuelCost);
+                      const costStr = formatCostLabel(ubp.cost, ubp.munitionsCost, ubp.fuelCost);
+                      const disabled = !unlocked || !affordable || selectedBuilding.buildProgress < 1;
                       return (
                         <button
                           key={uk}
                           disabled={disabled}
-                          title={unlocked ? `${tText(facLabel, lang)} — ${ubp.cost} REQ` : getTechLockTooltip(uk)}
+                          title={unlocked ? `${tText(facLabel, lang)} — ${costStr}` : getTechLockTooltip(uk)}
                           onClick={() => {
                             if (queueUnitProduction(st, selectedBuilding.id, uk)) {
                               audioService.playOrder();
@@ -938,7 +999,7 @@ export const TacticalView: React.FC = () => {
                               <span>{tText(facLabel, lang)}</span>
                             </div>
                             <div className="font-mono-num text-[10px] opacity-80">
-                              {unlocked ? `${ubp.cost} REQ • ${ubp.buildTime}S` : getRequiredTechForUnit(uk)?.toUpperCase() ?? 'LOCKED'}
+                              {unlocked ? `${costStr} • ${ubp.buildTime}S` : getRequiredTechForUnit(uk)?.toUpperCase() ?? 'LOCKED'}
                             </div>
                           </div>
                         </button>
@@ -987,11 +1048,7 @@ export const TacticalView: React.FC = () => {
                 <div className="font-bold text-[#111111] uppercase">
                   WASD/ARROWS PAN • RMB MOVE • Q A-MOVE • G HOLD • R RETREAT • X STOP
                 </div>
-                <div>
-                  {lang === 'th'
-                    ? 'คลิกเลือกฐานทัพเพื่อฝึกหน่วยรบ หรือแตะ ALL เพื่อสั่งการกองกำลังทั้งหมด'
-                    : 'SELECT A BUILDING TO TRAIN UNITS OR TAP ALL TO COMMAND SQUADS.'}
-                </div>
+                <div>{tTac('tactical.res.captureHint')}</div>
               </div>
             )}
           </div>
@@ -1019,11 +1076,13 @@ export const TacticalView: React.FC = () => {
                   const bp = BUILDING_BLUEPRINTS[kind];
                   const facBldLabel = getFactionBuildingLabel(st.config.playerFaction, kind) ?? bp.name;
                   const active = st.buildPlacementKind === kind;
+                  const affordable = canAffordCost(st, 'player', bp.cost, bp.munitionsCost, bp.fuelCost);
+                  const costStr = formatCostLabel(bp.cost, bp.munitionsCost, bp.fuelCost);
                   return (
                     <button
                       key={kind}
-                      disabled={st.playerRequisition < bp.cost}
-                      title={`${tText(facBldLabel, lang)} — ${bp.cost} REQ`}
+                      disabled={!affordable}
+                      title={`${tText(facBldLabel, lang)} — ${costStr}`}
                       onClick={() => {
                         st.abilityTargeting = false;
                         st.atomicTargeting = false;
@@ -1042,7 +1101,7 @@ export const TacticalView: React.FC = () => {
                       />
                       <div className="min-w-0">
                         <div className="text-[9px] font-bold uppercase truncate">{tText(facBldLabel, lang)}</div>
-                        <div className="font-mono-num text-[9px] opacity-80">{bp.cost} REQ</div>
+                        <div className="font-mono-num text-[9px] opacity-80 truncate">{costStr}</div>
                       </div>
                     </button>
                   );
@@ -1052,7 +1111,7 @@ export const TacticalView: React.FC = () => {
 
             <div className="mt-1.5 flex gap-1.5">
               <button
-                disabled={st.playerAbilityCooldown > 0}
+                disabled={st.playerAbilityCooldown > 0 || st.playerMunitions < abilityMunitionsCost}
                 onClick={handleTriggerGeneralAbility}
                 className={`flex-1 py-1.5 px-2 border-2 border-[#111111] flex items-center justify-between font-mono-num text-[10px] font-bold uppercase cursor-pointer disabled:opacity-40 transition-colors ${
                   st.abilityTargeting
@@ -1061,12 +1120,12 @@ export const TacticalView: React.FC = () => {
                 }`}
               >
                 <span className="truncate">{tText(playerDef.specialAbility.name, lang)}</span>
-                <span className="ml-1 shrink-0">
+                <span className="ml-1 shrink-0 text-[#FDE68A]">
                   {st.playerAbilityCooldown > 0
                     ? `${Math.ceil(st.playerAbilityCooldown)}S`
                     : st.abilityTargeting
                       ? 'TARGET'
-                      : 'READY'}
+                      : `${abilityMunitionsCost} AM`}
                 </span>
               </button>
 
@@ -1127,11 +1186,13 @@ export const TacticalView: React.FC = () => {
                       const ubp = UNIT_BLUEPRINTS[uk];
                       const facLabel = getFactionUnitLabel(st.config.playerFaction, uk) ?? ubp.name;
                       const unlocked = isUnitUnlocked(st, 'player', uk);
+                      const affordable = canAffordCost(st, 'player', ubp.cost, ubp.munitionsCost, ubp.fuelCost);
+                      const costStr = formatCostLabel(ubp.cost, ubp.munitionsCost, ubp.fuelCost);
                       return (
                         <button
                           key={uk}
-                          disabled={!unlocked || st.playerRequisition < ubp.cost || selectedBuilding.buildProgress < 1}
-                          title={unlocked ? tText(facLabel, lang) : getTechLockTooltip(uk)}
+                          disabled={!unlocked || !affordable || selectedBuilding.buildProgress < 1}
+                          title={unlocked ? `${tText(facLabel, lang)} — ${costStr}` : getTechLockTooltip(uk)}
                           onClick={() => {
                             if (queueUnitProduction(st, selectedBuilding.id, uk)) {
                               audioService.playOrder();
@@ -1150,7 +1211,7 @@ export const TacticalView: React.FC = () => {
                               {!unlocked && <Lock className="w-3 h-3 text-[#D92B2B]" />}
                               <span>{tText(facLabel, lang)}</span>
                             </div>
-                            <div className="font-mono-num text-[9px]">{unlocked ? `${ubp.cost} REQ` : 'LOCKED'}</div>
+                            <div className="font-mono-num text-[9px]">{unlocked ? costStr : 'LOCKED'}</div>
                           </div>
                         </button>
                       );
@@ -1161,7 +1222,7 @@ export const TacticalView: React.FC = () => {
                     <div className="font-mono-num text-[10px] text-[#525252] truncate">
                       {selectedUnits.length > 0
                         ? `${selectedUnits.length} SQUADS SELECTED`
-                        : 'TAP BUILDING TO TRAIN OR ALL TO COMMAND'}
+                        : tTac('tactical.res.captureHint')}
                     </div>
                     {selectedUnits.length > 0 && (
                       <div className="flex gap-1 shrink-0">
@@ -1184,12 +1245,12 @@ export const TacticalView: React.FC = () => {
 
                 <div className="flex gap-1.5">
                   <button
-                    disabled={st.playerAbilityCooldown > 0}
+                    disabled={st.playerAbilityCooldown > 0 || st.playerMunitions < abilityMunitionsCost}
                     onClick={handleTriggerGeneralAbility}
                     className="flex-1 py-1.5 px-2.5 border-2 border-[#111111] bg-[#D92B2B] text-white font-mono-num text-[10px] font-bold uppercase flex items-center justify-between disabled:opacity-40 cursor-pointer"
                   >
                     <span className="truncate">{tText(playerDef.specialAbility.name, lang)}</span>
-                    <span>{st.playerAbilityCooldown > 0 ? `${Math.ceil(st.playerAbilityCooldown)}S` : 'READY'}</span>
+                    <span>{st.playerAbilityCooldown > 0 ? `${Math.ceil(st.playerAbilityCooldown)}S` : `${abilityMunitionsCost} AM`}</span>
                   </button>
                   {st.config.playerAtomicUnlocked && (
                     <button
@@ -1211,10 +1272,12 @@ export const TacticalView: React.FC = () => {
                   const bp = BUILDING_BLUEPRINTS[kind];
                   const facBldLabel = getFactionBuildingLabel(st.config.playerFaction, kind) ?? bp.name;
                   const active = st.buildPlacementKind === kind;
+                  const affordable = canAffordCost(st, 'player', bp.cost, bp.munitionsCost, bp.fuelCost);
+                  const costStr = formatCostLabel(bp.cost, bp.munitionsCost, bp.fuelCost);
                   return (
                     <button
                       key={kind}
-                      disabled={st.playerRequisition < bp.cost}
+                      disabled={!affordable}
                       onClick={() => {
                         st.abilityTargeting = false;
                         st.atomicTargeting = false;
@@ -1233,7 +1296,7 @@ export const TacticalView: React.FC = () => {
                       />
                       <div className="min-w-0">
                         <div className="text-[9px] font-bold uppercase truncate">{tText(facBldLabel, lang)}</div>
-                        <div className="font-mono-num text-[9px]">{bp.cost} REQ</div>
+                        <div className="font-mono-num text-[9px] truncate">{costStr}</div>
                       </div>
                     </button>
                   );
@@ -1433,9 +1496,23 @@ function drawMinimap(
     }
   }
 
+  // Territory Resource Sectors (Fuel = teal, Munitions = amber, Manpower = cobalt; owner rim blue/red)
+  for (const sec of st.resourceSectors) {
+    const px = (sec.gx + 0.5) * sx;
+    const py = (sec.gy + 0.5) * sy;
+    const fill = sec.kind === 'fuel' ? '#14B8A6' : sec.kind === 'munitions' ? '#F59E0B' : '#3B82F6';
+    ctx.fillStyle = fill;
+    ctx.fillRect(px - 2.2, py - 2.2, 4.4, 4.4);
+    if (sec.owner) {
+      ctx.strokeStyle = sec.owner === 'player' ? '#E0F2FE' : '#EF4444';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(px - 3, py - 3, 6, 6);
+    }
+  }
+
   for (const vp of st.victoryPoints) {
     ctx.fillStyle = vp.owner === 'player' ? '#38BDF8' : vp.owner === 'enemy' ? '#D92B2B' : '#F4F2EC';
-    ctx.fillRect(vp.gx * sx - 2, vp.gy * sy - 2, 5, 5);
+    ctx.fillRect(vp.gx * sx - 2.5, vp.gy * sy - 2.5, 5, 5);
   }
 
   for (const b of st.buildings) {

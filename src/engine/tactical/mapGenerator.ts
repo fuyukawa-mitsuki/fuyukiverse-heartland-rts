@@ -1,5 +1,5 @@
 import { BiomeType } from '../../data/worldMap';
-import { TacticalMapPresetKind, TileKind, VictoryPoint } from './tacticalTypes';
+import { TacticalMapPresetKind, TerritorySector, TileKind, VictoryPoint } from './tacticalTypes';
 
 function mulberry32(seed: number) {
   let a = seed >>> 0;
@@ -18,6 +18,7 @@ export interface GeneratedBattleMap {
   tiles: TileKind[];
   victoryPoints: VictoryPoint[];
   resourceNodes: { gx: number; gy: number }[];
+  resourceSectors: TerritorySector[];
 }
 
 export function generateIsometricMap(
@@ -228,18 +229,137 @@ export function generateIsometricMap(
     };
   });
 
-  // 6. Place Requisition Resource Nodes (symmetric for fair base-building)
-  const resourceNodes = [
-    { gx: 9, gy: 34 },
-    { gx: 5, gy: 25 },
-    { gx: 15, gy: 32 },
-    { gx: 30, gy: 5 },
-    { gx: 34, gy: 14 },
-    { gx: 24, gy: 7 },
+  // 6. Place 8 Symmetric Company of Heroes-style Capturable Territory Resource Sectors
+  //    Players & AI MUST send squads out to capture Fuel, Munitions, and Manpower territory!
+  const sectorSeeds: Array<{
+    id: string;
+    name: { en: string; th: string };
+    kind: 'manpower' | 'munitions' | 'fuel';
+    tier: 'standard' | 'high';
+    gx: number;
+    gy: number;
+    manpowerPerSec: number;
+    munitionsPerSec: number;
+    fuelPerSec: number;
+  }> = [
+    // Strategic Manpower Sectors (home staging sectors — neutral at start so opening squads fan out!)
+    {
+      id: 'sec_mp_south',
+      name: { en: 'Southern Staging Sector', th: 'เขตกำลังพลแนวใต้' },
+      kind: 'manpower',
+      tier: 'standard',
+      gx: 13,
+      gy: 29,
+      manpowerPerSec: 4.8,
+      munitionsPerSec: 0.6,
+      fuelPerSec: 0.4,
+    },
+    {
+      id: 'sec_mp_north',
+      name: { en: 'Northern Staging Sector', th: 'เขตกำลังพลแนวเหนือ' },
+      kind: 'manpower',
+      tier: 'standard',
+      gx: 26,
+      gy: 10,
+      manpowerPerSec: 4.8,
+      munitionsPerSec: 0.6,
+      fuelPerSec: 0.4,
+    },
+    // Flank Fuel Sectors
+    {
+      id: 'sec_fuel_west',
+      name: { en: 'Western Petrol Dump', th: 'คลังเชื้อเพลิงฝั่งตะวันตก' },
+      kind: 'fuel',
+      tier: 'standard',
+      gx: 6,
+      gy: 22,
+      manpowerPerSec: 1.5,
+      munitionsPerSec: 0,
+      fuelPerSec: 2.8,
+    },
+    {
+      id: 'sec_fuel_east',
+      name: { en: 'Eastern Petrol Dump', th: 'คลังเชื้อเพลิงฝั่งตะวันออก' },
+      kind: 'fuel',
+      tier: 'standard',
+      gx: 33,
+      gy: 17,
+      manpowerPerSec: 1.5,
+      munitionsPerSec: 0,
+      fuelPerSec: 2.8,
+    },
+    // Flank Munitions Sectors
+    {
+      id: 'sec_ammo_south',
+      name: { en: 'Southern Ordnance Cache', th: 'คลังกระสุนแนวใต้' },
+      kind: 'munitions',
+      tier: 'standard',
+      gx: 17,
+      gy: 33,
+      manpowerPerSec: 1.5,
+      munitionsPerSec: 3.8,
+      fuelPerSec: 0,
+    },
+    {
+      id: 'sec_ammo_north',
+      name: { en: 'Northern Ordnance Cache', th: 'คลังกระสุนแนวเหนือ' },
+      kind: 'munitions',
+      tier: 'standard',
+      gx: 22,
+      gy: 6,
+      manpowerPerSec: 1.5,
+      munitionsPerSec: 3.8,
+      fuelPerSec: 0,
+    },
+    // High-Yield Contested Midfield Sectors (high risk, high Fuel / Munitions reward!)
+    {
+      id: 'sec_fuel_high',
+      name: { en: 'High-Yield Fuel Reserve', th: 'คลังน้ำมันยุทธศาสตร์หลัก' },
+      kind: 'fuel',
+      tier: 'high',
+      gx: 15,
+      gy: 16,
+      manpowerPerSec: 2.2,
+      munitionsPerSec: 0,
+      fuelPerSec: 4.6,
+    },
+    {
+      id: 'sec_ammo_high',
+      name: { en: 'High-Yield Munitions Arsenal', th: 'คลังสรรพาวุธยุทธศาสตร์หลัก' },
+      kind: 'munitions',
+      tier: 'high',
+      gx: 24,
+      gy: 23,
+      manpowerPerSec: 2.2,
+      munitionsPerSec: 5.8,
+      fuelPerSec: 0,
+    },
   ];
-  for (const node of resourceNodes) {
-    setTile(node.gx, node.gy, 'resource_node');
-  }
 
-  return { width, height, tiles, victoryPoints, resourceNodes };
+  const resourceSectors: TerritorySector[] = sectorSeeds.map((s) => {
+    // Clear obstacles in a 3x3 pad around each sector so squads & depots always have clean access
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const tx = s.gx + dx;
+        const ty = s.gy + dy;
+        const cur = getTile(tx, ty);
+        if (cur === 'rock' || cur === 'water') {
+          setTile(tx, ty, mapPreset === 'river_crossing' && cur === 'water' ? 'river_ford' : 'ground');
+        }
+      }
+    }
+    // Place tactical sandbag cover on one flank of each contested point
+    if (getTile(s.gx, s.gy - 2) === 'ground') setTile(s.gx, s.gy - 2, 'sandbags');
+    setTile(s.gx, s.gy, 'resource_node');
+    return {
+      ...s,
+      owner: null,
+      captureProgress: 0,
+      cachedByTeam: null,
+    };
+  });
+
+  const resourceNodes = resourceSectors.map((s) => ({ gx: s.gx, gy: s.gy }));
+
+  return { width, height, tiles, victoryPoints, resourceNodes, resourceSectors };
 }
