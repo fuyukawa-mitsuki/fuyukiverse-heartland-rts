@@ -54,7 +54,7 @@ export interface FactionArtMetadata {
 export const FACTION_ART_METADATA: Record<MajorArtFactionId, FactionArtMetadata> = {
   DEU: {
     id: 'DEU',
-    stage: 'stage1_stylized',
+    stage: 'stage2_bespoke_2k',
     doctrineTag: { en: 'Ruhr Heavy Industry & Reichswehr', th: 'อุตสาหกรรมรูห์รและไรชส์แวร์' },
     kitBadge: { en: 'GERMAN REICH KIT', th: 'ชุดยุทโธปกรณ์เยอรมัน' },
     paletteHex: '#5B6777',
