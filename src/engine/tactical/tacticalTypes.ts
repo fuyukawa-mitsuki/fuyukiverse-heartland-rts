@@ -394,8 +394,26 @@ export interface TacticalTickEvents {
   combatIntensity: number;
 }
 
+export type TacticalVictoryMode =
+  | 'legacy_hybrid'
+  | 'victory_tower'
+  | 'annihilation'
+  | 'destroy_hq'
+  | 'hold_the_line'
+  | 'destroy_structures';
+
+export type AnnihilationCampaignId = 'imperial' | 'eurasian' | 'japanese';
+
 export interface TacticalBattleConfig {
   mode: 'campaign' | 'skirmish';
+  victoryMode?: TacticalVictoryMode;
+  campaignId?: AnnihilationCampaignId;
+  missionId?: string;
+  missionTitle?: BilingualText;
+  objectiveSummary?: BilingualText;
+  surviveDurationSec?: number;
+  targetBuildingKinds?: BuildingKind[];
+  enemyBonusBuildings?: Array<{ kind: BuildingKind; gx: number; gy: number }>;
   provinceId: string;
   provinceNameEn: string;
   provinceNameTh: string;
@@ -427,6 +445,10 @@ export interface TacticalBattleConfig {
 
 export interface TacticalState {
   config: TacticalBattleConfig;
+  victoryMode: TacticalVictoryMode;
+  vpBleedRatePlayer: number;
+  vpBleedRateEnemy: number;
+  initialTargetStructures: number;
   width: number;
   height: number;
   tiles: TileKind[]; // width * height

@@ -54,9 +54,12 @@ export interface TacticalBattleConfig extends BaseTacticalBattleConfig {
   mapSeed?: number;
 }
 
+export type AnnihilationHubTab = 'campaign' | 'skirmish';
+
 export interface SkirmishOptions {
   aiDifficulty?: AiDifficulty;
   mapPreset?: TacticalMapPreset;
+  victoryMode?: 'victory_tower' | 'annihilation';
   startingReqBonus?: number;
   startingTickets?: number;
   mapSeed?: number;
@@ -70,6 +73,7 @@ export interface QuickFlashpointPreset {
   enemyFaction: FactionId;
   biome: BiomeType;
   mapPreset?: TacticalMapPreset;
+  victoryMode?: 'victory_tower' | 'annihilation';
   aiDifficulty?: AiDifficulty;
   fortLevel?: number;
   startingReqBonus?: number;
@@ -228,6 +232,7 @@ export interface GameStore {
   selectedArmyId: string | null;
   mapMode: StrategicMapMode;
   activeTacticalConfig: TacticalBattleConfig | null;
+  annihilationHubTab: AnnihilationHubTab;
   /** Monotonic revision counter to trigger React HUD refreshes on mutable sim ticks */
   rev: number;
 
@@ -240,6 +245,7 @@ export interface GameStore {
   setSettingsOpen: (open: boolean) => void;
   setFieldManualOpen: (open: boolean) => void;
   clearDispatchTransition: () => void;
+  setAnnihilationHubTab: (tab: AnnihilationHubTab) => void;
 
   goToScreen: (screen: Screen) => void;
   startGrandCampaign: (factionId: FactionId) => void;
@@ -256,9 +262,14 @@ export interface GameStore {
     biome: BiomeType,
     options?: SkirmishOptions
   ) => void;
+  startAnnihilationMission: (
+    config: TacticalBattleConfig,
+    dispatch?: DispatchTransition
+  ) => void;
   startQuickFlashpoint: (preset: QuickFlashpointPreset) => void;
   applyTacticalResult: (result: TacticalResultPayload) => void;
   exitTacticalToStrategic: () => void;
+  returnToAnnihilationHub: (tab?: AnnihilationHubTab) => void;
 }
 
 export const useGameStore = create<GameStore>((set, get) => {
@@ -289,6 +300,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     selectedArmyId: null,
     mapMode: 'political',
     activeTacticalConfig: null,
+    annihilationHubTab: 'campaign',
     rev: 0,
 
     setLang: (lang) => {
@@ -325,6 +337,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     setSettingsOpen: (open) => set({ settingsOpen: open }),
     setFieldManualOpen: (open) => set({ fieldManualOpen: open }),
     clearDispatchTransition: () => set({ dispatchTransition: null }),
+    setAnnihilationHubTab: (annihilationHubTab) => set({ annihilationHubTab }),
 
     goToScreen: (screen) => set({ screen }),
 
@@ -384,6 +397,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       const seed = Math.floor(st.day * 97 + pb.provinceId.length * 31) || 1935;
       const cfg: TacticalBattleConfig = {
         mode: 'campaign',
+        victoryMode: 'legacy_hybrid',
         provinceId: pb.provinceId,
         provinceNameEn: provTpl?.name.en ?? pb.provinceId,
         provinceNameTh: provTpl?.name.th ?? pb.provinceId,
@@ -427,12 +441,22 @@ export const useGameStore = create<GameStore>((set, get) => {
     startSkirmishBattle: (playerFaction, enemyFaction, biome, options) => {
       const difficulty = options?.aiDifficulty ?? get().aiDifficulty;
       const mapPreset = options?.mapPreset ?? 'standard';
+      const victoryMode = options?.victoryMode ?? 'victory_tower';
       const seed = options?.mapSeed ?? (Date.now() % 100000);
+      const modeTagEn = victoryMode === 'annihilation' ? 'TOTAL ANNIHILATION' : 'VICTORY TOWER (1,000 VP)';
+      const modeTagTh = victoryMode === 'annihilation' ? 'ทำลายล้างทั้งหมด' : 'ยึดหอคอยชัยชนะ (1,000 VP)';
       const cfg: TacticalBattleConfig = {
         mode: 'skirmish',
+        victoryMode,
         provinceId: 'skirmish_sector',
-        provinceNameEn: 'Heartland Skirmish Sector',
-        provinceNameTh: 'สมรภูมิฮาร์ทแลนด์ (Skirmish)',
+        provinceNameEn:
+          victoryMode === 'annihilation'
+            ? 'Heartland Annihilation Sector'
+            : 'Heartland Victory Tower Sector',
+        provinceNameTh:
+          victoryMode === 'annihilation'
+            ? 'สมรภูมิทำลายล้างฮาร์ทแลนด์'
+            : 'สมรภูมิหอคอยชัยชนะฮาร์ทแลนด์',
         biome,
         playerFaction,
         enemyFaction,
@@ -450,17 +474,33 @@ export const useGameStore = create<GameStore>((set, get) => {
         mapPreset,
         unlockedUnits: [...ALL_TACTICAL_UNITS],
         startingReqBonus: options?.startingReqBonus ?? 0,
-        startingTickets: options?.startingTickets,
+        startingTickets: options?.startingTickets ?? (victoryMode === 'victory_tower' ? 1000 : undefined),
       };
       set({
         activeTacticalConfig: cfg,
+        annihilationHubTab: 'skirmish',
         screen: 'tactical',
         dispatchTransition: {
-          titleEn: 'HEARTLAND SKIRMISH SECTOR',
-          titleTh: 'สมรภูมิฮาร์ทแลนด์ (SKIRMISH)',
-          subtitleEn: `${playerFaction} VS ${enemyFaction} // ${biome.toUpperCase()} OPERATION`,
-          subtitleTh: `${playerFaction} ปะทะ ${enemyFaction} // ยุทธการ ${biome.toUpperCase()}`,
-          code: 'TACTICAL DISPATCH // 1935',
+          titleEn: cfg.provinceNameEn.toUpperCase(),
+          titleTh: cfg.provinceNameTh,
+          subtitleEn: `${playerFaction} VS ${enemyFaction} // ${modeTagEn}`,
+          subtitleTh: `${playerFaction} ปะทะ ${enemyFaction} // ${modeTagTh}`,
+          code: 'ANNIHILATION SKIRMISH // 1935',
+        },
+      });
+    },
+
+    startAnnihilationMission: (config, dispatch) => {
+      set({
+        activeTacticalConfig: config,
+        annihilationHubTab: 'campaign',
+        screen: 'tactical',
+        dispatchTransition: dispatch ?? {
+          titleEn: (config.missionTitle?.en ?? config.provinceNameEn).toUpperCase(),
+          titleTh: config.missionTitle?.th ?? config.provinceNameTh,
+          subtitleEn: `${config.playerFaction} VS ${config.enemyFaction} // ${config.biome.toUpperCase()} CAMPAIGN`,
+          subtitleTh: `${config.playerFaction} ปะทะ ${config.enemyFaction} // แคมเปญ ${config.biome.toUpperCase()}`,
+          code: `ANNIHILATION CAMPAIGN // ${(config.campaignId ?? 'operation').toUpperCase()}`,
         },
       });
     },
@@ -468,12 +508,14 @@ export const useGameStore = create<GameStore>((set, get) => {
     startQuickFlashpoint: (preset) => {
       const difficulty = preset.aiDifficulty ?? get().aiDifficulty;
       const mapPreset = preset.mapPreset ?? 'standard';
+      const victoryMode = preset.victoryMode ?? 'victory_tower';
       const seed = preset.mapSeed ?? (Date.now() % 100000);
       const titleEn = preset.titleEn ?? `${preset.playerFaction} vs ${preset.enemyFaction} Flashpoint`;
       const titleTh = preset.titleTh ?? `ยุทธการสายฟ้าแลบ ${preset.playerFaction} ปะทะ ${preset.enemyFaction}`;
 
       const cfg: TacticalBattleConfig = {
         mode: 'skirmish',
+        victoryMode,
         provinceId: preset.id ?? 'flashpoint_sector',
         provinceNameEn: titleEn,
         provinceNameTh: titleTh,
@@ -494,11 +536,12 @@ export const useGameStore = create<GameStore>((set, get) => {
         mapPreset,
         unlockedUnits: [...ALL_TACTICAL_UNITS],
         startingReqBonus: preset.startingReqBonus ?? 120,
-        startingTickets: preset.startingTickets ?? 250,
+        startingTickets: preset.startingTickets ?? (victoryMode === 'victory_tower' ? 1000 : 250),
       };
 
       set({
         activeTacticalConfig: cfg,
+        annihilationHubTab: 'skirmish',
         screen: 'tactical',
         dispatchTransition: {
           titleEn: titleEn.toUpperCase(),
@@ -559,15 +602,39 @@ export const useGameStore = create<GameStore>((set, get) => {
 
       set((s) => ({
         activeTacticalConfig: null,
-        screen: s.strategic ? 'strategic' : 'title',
+        screen:
+          activeTacticalConfig?.mode === 'campaign' && s.strategic
+            ? 'strategic'
+            : activeTacticalConfig?.missionId
+              ? 'skirmish_setup'
+              : s.strategic
+                ? 'strategic'
+                : 'skirmish_setup',
         rev: s.rev + 1,
       }));
     },
 
     exitTacticalToStrategic: () => {
+      const activeCfg = get().activeTacticalConfig;
       set((s) => ({
         activeTacticalConfig: null,
-        screen: s.strategic ? 'strategic' : 'title',
+        screen:
+          activeCfg?.mode === 'campaign' && s.strategic
+            ? 'strategic'
+            : activeCfg?.mode === 'skirmish'
+              ? 'skirmish_setup'
+              : s.strategic
+                ? 'strategic'
+                : 'title',
+        rev: s.rev + 1,
+      }));
+    },
+
+    returnToAnnihilationHub: (tab) => {
+      set((s) => ({
+        activeTacticalConfig: null,
+        annihilationHubTab: tab ?? s.annihilationHubTab,
+        screen: 'skirmish_setup',
         rev: s.rev + 1,
       }));
     },

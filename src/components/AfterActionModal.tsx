@@ -1,25 +1,37 @@
 import React from 'react';
-import { Award, ShieldAlert, CheckCircle2, RotateCcw } from 'lucide-react';
+import { Award, ShieldAlert, CheckCircle2, RotateCcw, ArrowRight, Flag } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
-import { Language, tText } from '../data/i18n';
+import { BilingualText, Language, tText } from '../data/i18n';
 import { TacticalState, UNIT_BLUEPRINTS } from '../engine/tactical/tacticalTypes';
 import { computeAverageVeterancy, summarizeSurvivingForce } from '../engine/tactical/tacticalEngine';
 import { TACTICAL_I18N } from '../data/tacticalI18n';
+
+export interface NextMissionPreview {
+  id: string;
+  code: string;
+  title: BilingualText;
+}
 
 interface Props {
   state: TacticalState;
   lang: Language;
   forcedRetreat?: boolean;
+  nextMission?: NextMissionPreview | null;
   onContinue: () => void;
   onRematch?: () => void;
+  onNextMission?: () => void;
+  onReturnHub?: () => void;
 }
 
 export const AfterActionModal: React.FC<Props> = ({
   state,
   lang,
   forcedRetreat = false,
+  nextMission = null,
   onContinue,
   onRematch,
+  onNextMission,
+  onReturnHub,
 }) => {
   const playerWon = !forcedRetreat && state.winner === 'player';
   const playerDef = FACTIONS[state.config.playerFaction];
@@ -27,10 +39,15 @@ export const AfterActionModal: React.FC<Props> = ({
   const surviving = summarizeSurvivingForce(state, 'player');
   const playerVetAvg = computeAverageVeterancy(state, 'player');
   const m = state.metrics;
+  const isMission = Boolean(state.config.missionId);
+  const tTac = (key: string) => TACTICAL_I18N[lang][key] ?? TACTICAL_I18N.en[key] ?? key;
 
   const mins = Math.floor(state.elapsedSec / 60);
   const secs = Math.floor(state.elapsedSec % 60);
   const durationStr = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+  const enemyBuildingsLeft = state.buildings.filter((b) => b.team === 'enemy' && b.hp > 0).length;
+  const enemyUnitsLeft = state.units.filter((u) => u.team === 'enemy' && u.hp > 0 && !u.dead).length;
 
   return (
     <div className="fixed inset-0 z-40 bg-[#111111]/75 flex items-center justify-center p-3 md:p-6">
@@ -43,7 +60,11 @@ export const AfterActionModal: React.FC<Props> = ({
         >
           <div>
             <div className="font-mono-num text-[10px] font-bold tracking-[0.2em] opacity-90">
-              {lang === 'th' ? 'รายงานสรุปหลังการรบ // 1935' : 'AFTER-ACTION REPORT // 1935'}
+              {isMission
+                ? `${(state.config.campaignId ?? 'CAMPAIGN').toUpperCase()} CAMPAIGN // AFTER-ACTION REPORT`
+                : lang === 'th'
+                  ? 'รายงานสรุปหลังการรบ // 1935'
+                  : 'AFTER-ACTION REPORT // 1935'}
             </div>
             <h2 className="font-display text-2xl md:text-3xl font-black uppercase tracking-tight mt-0.5 flex items-center gap-2">
               {playerWon ? <CheckCircle2 className="w-6 h-6" /> : <ShieldAlert className="w-6 h-6" />}
@@ -71,7 +92,27 @@ export const AfterActionModal: React.FC<Props> = ({
         </div>
 
         <div className="p-5 space-y-4">
-          {/* Sector & VP Score Row */}
+          {/* Newly Unlocked Next Mission Callout */}
+          {playerWon && isMission && nextMission && (
+            <div className="border-2 border-[#111111] bg-[#1B3B6F]/10 px-4 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Flag className="w-4 h-4 text-[#1B3B6F] shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-mono-num text-[10px] font-black uppercase tracking-wider text-[#1B3B6F]">
+                    {tTac('annihilation.campaign.unlockedNext')}
+                  </div>
+                  <div className="font-display text-sm font-black uppercase truncate">
+                    {nextMission.code} — {tText(nextMission.title, lang)}
+                  </div>
+                </div>
+              </div>
+              <span className="font-mono-num text-[10px] font-black px-2 py-0.5 bg-[#1B3B6F] text-[#FAFAF7] shrink-0">
+                {tTac('annihilation.campaign.cleared')}
+              </span>
+            </div>
+          )}
+
+          {/* Sector & Objective Score Row */}
           <div className="grid grid-cols-3 border-2 border-[#111111] divide-x-2 divide-[#111111] bg-[#F4F2EC]">
             <div className="p-3">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#525252]">
@@ -83,13 +124,25 @@ export const AfterActionModal: React.FC<Props> = ({
             </div>
             <div className="p-3">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#525252]">
-                {lang === 'th' ? 'คะแนนชัยชนะ (VP)' : 'VP TICKETS'}
+                {state.victoryMode === 'annihilation'
+                  ? tTac('annihilation.victoryMode.annihilation')
+                  : state.victoryMode === 'hold_the_line'
+                    ? tTac('annihilation.victoryMode.hold_the_line')
+                    : lang === 'th'
+                      ? 'คะแนนชัยชนะ (VP)'
+                      : 'VP TICKETS'}
               </div>
-              <div className="font-mono-num text-sm font-black mt-0.5">
-                <span className="text-[#1B3B6F]">{Math.ceil(state.playerTickets)}</span>
-                <span className="mx-1.5 text-[#525252]">/</span>
-                <span className="text-[#D92B2B]">{Math.ceil(state.enemyTickets)}</span>
-              </div>
+              {state.victoryMode === 'annihilation' ? (
+                <div className="font-mono-num text-xs font-black mt-0.5 text-[#D92B2B]">
+                  {enemyBuildingsLeft}B / {enemyUnitsLeft}U LEFT
+                </div>
+              ) : (
+                <div className="font-mono-num text-sm font-black mt-0.5">
+                  <span className="text-[#1B3B6F]">{Math.ceil(state.playerTickets)}</span>
+                  <span className="mx-1.5 text-[#525252]">/</span>
+                  <span className="text-[#D92B2B]">{Math.ceil(state.enemyTickets)}</span>
+                </div>
+              )}
             </div>
             <div className="p-3">
               <div className="text-[10px] font-bold uppercase tracking-wider text-[#525252]">
@@ -182,17 +235,26 @@ export const AfterActionModal: React.FC<Props> = ({
 
           {/* Actions */}
           <div className="flex flex-wrap gap-2 pt-1">
+            {playerWon && nextMission && onNextMission && (
+              <button
+                onClick={onNextMission}
+                className="flex-1 min-w-[180px] py-3 px-5 bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-display text-xs font-black uppercase tracking-widest flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              >
+                <span>
+                  {tTac('annihilation.campaign.nextMission')}: {nextMission.code}
+                </span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
             <button
-              onClick={onContinue}
-              className="flex-1 py-3 px-5 bg-[#111111] hover:bg-[#D92B2B] text-[#FAFAF7] font-display text-xs font-black uppercase tracking-widest cursor-pointer transition-colors"
+              onClick={state.config.mode === 'skirmish' && onReturnHub ? onReturnHub : onContinue}
+              className="flex-1 min-w-[180px] py-3 px-5 bg-[#111111] hover:bg-[#1B3B6F] text-[#FAFAF7] font-display text-xs font-black uppercase tracking-widest cursor-pointer transition-colors"
             >
               {state.config.mode === 'campaign'
                 ? lang === 'th'
                   ? 'กลับสู่แผนที่ยุทธศาสตร์โลก'
                   : 'RETURN TO STRATEGIC THEATER'
-                : lang === 'th'
-                  ? 'กลับสู่หน้าหลัก'
-                  : 'RETURN TO COMMAND MENU'}
+                : tTac('annihilation.campaign.returnHub')}
             </button>
             {state.config.mode === 'skirmish' && onRematch && (
               <button
@@ -200,7 +262,9 @@ export const AfterActionModal: React.FC<Props> = ({
                 className="py-3 px-4 border-2 border-[#111111] bg-[#FAFAF7] hover:bg-[#E8E4DA] font-mono-num text-xs font-black uppercase flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>{lang === 'th' ? 'สู้ใหม่' : 'REMATCH'}</span>
+                <span>
+                  {isMission ? tTac('annihilation.campaign.replayMission') : lang === 'th' ? 'สู้ใหม่' : 'REMATCH'}
+                </span>
               </button>
             )}
           </div>

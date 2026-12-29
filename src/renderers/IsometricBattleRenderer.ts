@@ -1612,27 +1612,88 @@ export class IsometricBattleRenderer {
       g.clear();
 
       const ringCol = vp.owner === 'player' ? 0x38bdf8 : vp.owner === 'enemy' ? 0xef4444 : 0xf59e0b;
-      g.ellipse(0, 0, 34, 17).stroke({ color: ringCol, width: 2.2, alpha: 0.7 });
-
-      // Radial capture progress arc
       const capFrac = Math.min(1, Math.abs(vp.captureProgress) / 100);
+      const capCol = vp.captureProgress > 0 ? 0x38bdf8 : vp.captureProgress < 0 ? 0xef4444 : 0xf59e0b;
+
+      // Ground drop shadow
+      g.ellipse(4, 3, 36, 18).fill({ color: 0x0f172a, alpha: 0.24 });
+
+      // Outer isometric capture zone ring
+      g.ellipse(0, 0, 38, 19).stroke({ color: ringCol, width: 2.0, alpha: 0.65 });
+      g.ellipse(0, 0, 34, 17).fill({ color: ringCol, alpha: 0.08 });
+
+      // Radial capture progress arc (0..100%)
       if (capFrac > 0.02) {
-        const capCol = vp.captureProgress > 0 ? 0x38bdf8 : 0xef4444;
         const segments = Math.max(4, Math.round(capFrac * 24));
         const startA = -Math.PI / 2;
         const endA = startA + capFrac * Math.PI * 2;
         for (let s = 0; s < segments; s++) {
           const a0 = startA + ((endA - startA) * s) / segments;
           const a1 = startA + ((endA - startA) * (s + 1)) / segments;
-          g.moveTo(Math.cos(a0) * 39, Math.sin(a0) * 19.5)
-            .lineTo(Math.cos(a1) * 39, Math.sin(a1) * 19.5)
-            .stroke({ color: capCol, width: 3.2, alpha: 0.95 });
+          g.moveTo(Math.cos(a0) * 42, Math.sin(a0) * 21)
+            .lineTo(Math.cos(a1) * 42, Math.sin(a1) * 21)
+            .stroke({ color: capCol, width: 3.4, alpha: 0.95 });
         }
       }
 
-      // Flagpole + pennant
-      g.moveTo(0, 0).lineTo(0, -34).stroke({ color: 0xfafaf7, width: 2.2 });
-      g.poly([0, -34, 18, -28, 0, -21]).fill(ringCol);
+      // Octagonal 1935 concrete foundation plinth (isometric slab)
+      g.poly([-18, 2, -10, -7, 10, -7, 18, 2, 10, 10, -10, 10])
+        .fill({ color: 0x64748b, alpha: 0.96 })
+        .stroke({ color: 0x1e293b, width: 1.4 });
+      g.poly([-15, 0, -8, -6, 8, -6, 15, 0, 8, 6, -8, 6])
+        .fill({ color: 0x94a3b8, alpha: 0.98 })
+        .stroke({ color: 0x334155, width: 1.0 });
+
+      // Sandbag defensive perimeter cushions around plinth
+      const sandbagOffsets = [
+        [-16, 4],
+        [-11, 8],
+        [0, 10],
+        [11, 8],
+        [16, 4],
+      ];
+      for (const [sx, sy] of sandbagOffsets) {
+        g.ellipse(sx, sy, 4.2, 2.3)
+          .fill({ color: 0xb59f74, alpha: 0.95 })
+          .stroke({ color: 0x5c4f35, width: 0.9 });
+      }
+
+      // Tapered 1935 steel & masonry watchtower base (48px tall)
+      g.poly([-9, 2, -6, -24, 6, -24, 9, 2])
+        .fill({ color: 0x475569, alpha: 0.95 })
+        .stroke({ color: 0x0f172a, width: 1.4 });
+
+      // Steel cross-bracing lattice struts
+      g.moveTo(-8, 0).lineTo(6, -12).moveTo(8, 0).lineTo(-6, -12)
+        .moveTo(-7, -12).lineTo(5, -24).moveTo(7, -12).lineTo(-5, -24)
+        .stroke({ color: 0xcbd5e1, width: 1.1, alpha: 0.85 });
+
+      // Upper steel lattice column to observation balcony
+      g.poly([-6, -24, -4, -40, 4, -40, 6, -24])
+        .fill({ color: 0x334155, alpha: 0.92 })
+        .stroke({ color: 0x0f172a, width: 1.2 });
+      g.moveTo(-5, -25).lineTo(4, -39).moveTo(5, -25).lineTo(-4, -39)
+        .stroke({ color: 0xe2e8f0, width: 1.0, alpha: 0.85 });
+
+      // Observation balcony deck & railing
+      g.poly([-10, -39, -6, -43, 6, -43, 10, -39, 6, -35, -6, -35])
+        .fill({ color: 0x1e293b, alpha: 0.98 })
+        .stroke({ color: 0xf8fafc, width: 1.1 });
+
+      // Radio antenna mast + glowing top beacon lamp
+      g.moveTo(0, -40).lineTo(0, -56).stroke({ color: 0xe2e8f0, width: 2.0 });
+      g.circle(0, -57, 6.2).fill({ color: ringCol, alpha: 0.28 });
+      g.circle(0, -57, 3.6)
+        .fill({ color: ringCol, alpha: 1.0 })
+        .stroke({ color: 0xffffff, width: 1.1 });
+
+      // Rising faction pennant whose height tracks captureProgress (0..100%)
+      const mastBottomY = -36;
+      const mastTopY = -54;
+      const pennantY = mastBottomY + (mastTopY - mastBottomY) * (vp.owner ? 1 : Math.max(0.18, capFrac));
+      g.poly([1, pennantY, 17, pennantY + 4.5, 1, pennantY + 9.5])
+        .fill({ color: vp.owner ? ringCol : capCol, alpha: 0.95 })
+        .stroke({ color: 0x0f172a, width: 0.9 });
     }
     for (const [id, node] of this.vpNodes) {
       if (!activeVpIds.has(id)) {

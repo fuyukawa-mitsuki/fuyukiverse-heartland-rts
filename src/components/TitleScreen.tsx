@@ -29,6 +29,7 @@ export const TitleScreen: React.FC = () => {
     setMuted,
     setSettingsOpen,
     setFieldManualOpen,
+    setAnnihilationHubTab,
     goToScreen,
     loadCampaignState,
   } = useGameStore();
@@ -239,24 +240,25 @@ export const TitleScreen: React.FC = () => {
             <button
               onClick={() => {
                 audioService.playOrder();
+                setAnnihilationHubTab('campaign');
                 goToScreen('skirmish_setup');
               }}
               className="flex-1 px-6 xl:px-8 py-4 xl:py-6 border-b-2 border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-[#FAFAF7] text-[#111111] text-left flex flex-col justify-between transition-colors cursor-pointer"
             >
               <div className="flex items-center justify-between w-full">
                 <span className="font-mono-num text-xs font-bold tracking-[0.16em] text-[#525252]">
-                  MODE 02
+                  MODE 02 // ANNIHILATION
                 </span>
                 <ArrowUpRight className="w-5 h-5" />
               </div>
               <div>
                 <div className="font-display text-xl xl:text-2xl font-black uppercase tracking-tight">
-                  {tText(UI_STRINGS.skirmishBattle, lang)}
+                  {lang === 'th' ? 'โหมดทำลายล้าง (ANNIHILATION)' : 'ANNIHILATION MODE'}
                 </div>
                 <div className="text-xs opacity-75 mt-1">
                   {lang === 'th'
-                    ? 'เข้าสู่สมรภูมิไอโซเมตริก 40×40 สร้างฐานทัพทันที'
-                    : 'Direct 40×40 2D Isometric Base-Building Tactical Engagement'}
+                    ? '3 แคมเปญ (จักรวรรดิ · ยูเรเซีย · ญี่ปุ่น — 15 ภารกิจ) + Skirmish (หอคอยชัยชนะ / ทำลายล้าง)'
+                    : '3 Story Campaigns (Imperial · Eurasian · Japanese — 15 Missions) + Skirmish (Victory Tower & Annihilation)'}
                 </div>
               </div>
             </button>

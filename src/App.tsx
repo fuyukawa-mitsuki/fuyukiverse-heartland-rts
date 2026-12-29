@@ -28,7 +28,7 @@ function parseHashToScreen(hash: string): Screen | null {
   if (clean === 'home' || clean === '') return 'home';
   if (clean === 'play' || clean === 'title') return 'title';
   if (clean === 'campaign' || clean === 'nation_select') return 'nation_select';
-  if (clean === 'skirmish' || clean === 'skirmish_setup') return 'skirmish_setup';
+  if (clean === 'skirmish' || clean === 'skirmish_setup' || clean === 'annihilation') return 'skirmish_setup';
   return null;
 }
 
@@ -81,8 +81,14 @@ export const App: React.FC = () => {
       return;
     }
 
+    const cleanHash = window.location.hash.replace(/^#\/?/, '').toLowerCase();
     const fromHash = parseHashToScreen(window.location.hash);
     if (fromHash && fromHash !== useGameStore.getState().screen) {
+      if (cleanHash === 'skirmish' || cleanHash === 'skirmish_setup') {
+        useGameStore.getState().setAnnihilationHubTab('skirmish');
+      } else if (cleanHash === 'annihilation') {
+        useGameStore.getState().setAnnihilationHubTab('campaign');
+      }
       goToScreen(fromHash);
     } else if (!window.location.hash) {
       goToScreen('home');

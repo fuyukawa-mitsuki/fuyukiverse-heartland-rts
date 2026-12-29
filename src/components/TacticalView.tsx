@@ -60,6 +60,12 @@ import {
 import { IsometricBattleRenderer } from '../renderers/IsometricBattleRenderer';
 import { audioService } from '../services/audioService';
 import { AfterActionModal } from './AfterActionModal';
+import {
+  buildMissionBattleConfig,
+  getMissionById,
+  getNextMissionInCampaign,
+} from '../data/annihilationCampaigns';
+import { recordMissionVictory } from '../services/campaignProgressService';
 
 const BUILDABLE_KINDS: BuildingKind[] = [
   'supply_depot',
@@ -83,7 +89,9 @@ export const TacticalView: React.FC = () => {
     settingsOpen,
     setSettingsOpen,
     startSkirmishBattle,
+    startAnnihilationMission,
     applyTacticalResult,
+    returnToAnnihilationHub,
   } = useGameStore();
 
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -354,6 +362,13 @@ export const TacticalView: React.FC = () => {
 
         if (st.winner && !fanfarePlayedRef.current) {
           fanfarePlayedRef.current = true;
+          if (st.winner === 'player' && activeTacticalConfig.missionId) {
+            recordMissionVictory(
+              activeTacticalConfig.missionId,
+              activeTacticalConfig.aiDifficulty ?? 'commander',
+              st.elapsedSec
+            );
+          }
           audioService.playVictoryFanfare(st.winner === 'player');
           setTick((t) => t + 1);
         }
@@ -530,25 +545,131 @@ export const TacticalView: React.FC = () => {
         </div>
 
         {st && (
-          <div className="flex items-center gap-1.5 md:gap-4 font-mono-num text-xs px-1.5 md:px-3">
-            {/* Always-visible compact VP bar (MED-12) */}
-            <div className="flex items-center gap-1 md:gap-2">
-              <span className="font-black text-[#1B3B6F] text-[10px] md:text-xs">{Math.ceil(st.playerTickets)}</span>
-              <div className="w-9 sm:w-16 md:w-24 h-2.5 border border-[#111111] bg-[#E8E4DA]">
-                <div
-                  className="h-full bg-[#1B3B6F]"
-                  style={{ width: `${Math.min(100, (st.playerTickets / Math.max(1, st.maxPlayerTickets)) * 100)}%` }}
-                />
+          <div className="flex items-center gap-1.5 md:gap-3 font-mono-num text-xs px-1.5 md:px-3 min-w-0">
+            {/* Dynamic always-visible Objective Bar per victoryMode (never hidden on mobile) */}
+            {st.victoryMode === 'annihilation' ? (
+              <div className="flex items-center gap-1.5 md:gap-2.5">
+                <span className="px-1.5 py-0.5 bg-[#D92B2B] text-[#FAFAF7] font-black text-[9px] md:text-[10px] shrink-0">
+                  {tTac('annihilation.hud.strictFow')}
+                </span>
+                <span className="font-black text-[#D92B2B] text-[10px] md:text-xs whitespace-nowrap">
+                  {tTac('annihilation.hud.enemyBases')}:{' '}
+                  {st.buildings.filter((b) => b.team === 'enemy' && b.hp > 0).length} ·{' '}
+                  {tTac('annihilation.hud.enemyUnits')}:{' '}
+                  {st.units.filter((u) => u.team === 'enemy' && u.hp > 0 && !u.dead).length}
+                </span>
+                <span className="hidden md:inline font-bold text-[#1B3B6F] text-[11px] whitespace-nowrap">
+                  | {tTac('annihilation.hud.yourBases')}:{' '}
+                  {st.buildings.filter((b) => b.team === 'player' && b.hp > 0).length} ·{' '}
+                  {st.units.filter((u) => u.team === 'player' && u.hp > 0 && !u.dead).length}
+                </span>
               </div>
-              <span className="text-[9px] md:text-[10px] font-bold">VP</span>
-              <div className="w-9 sm:w-16 md:w-24 h-2.5 border border-[#111111] bg-[#E8E4DA]">
-                <div
-                  className="h-full bg-[#D92B2B]"
-                  style={{ width: `${Math.min(100, (st.enemyTickets / Math.max(1, st.maxEnemyTickets)) * 100)}%` }}
-                />
+            ) : st.victoryMode === 'destroy_hq' ? (
+              (() => {
+                const enemyHq = st.buildings.find((b) => b.team === 'enemy' && b.kind === 'hq' && b.hp > 0);
+                const pct = enemyHq ? Math.max(0, Math.round((enemyHq.hp / enemyHq.maxHp) * 100)) : 0;
+                return (
+                  <div className="flex items-center gap-1.5 md:gap-2">
+                    <span className="px-1.5 py-0.5 bg-[#D92B2B] text-[#FAFAF7] font-black text-[9px] md:text-[10px]">
+                      {tTac('annihilation.hud.enemyHqHp')}
+                    </span>
+                    <div className="w-16 sm:w-28 md:w-36 h-2.5 border border-[#111111] bg-[#E8E4DA]">
+                      <div className="h-full bg-[#D92B2B]" style={{ width: `${pct}%` }} />
+                    </div>
+                    <span className="font-black text-[#D92B2B] text-[10px] md:text-xs">{pct}%</span>
+                  </div>
+                );
+              })()
+            ) : st.victoryMode === 'hold_the_line' ? (
+              (() => {
+                const rem = Math.max(0, Math.ceil((st.config.surviveDurationSec ?? 180) - st.elapsedSec));
+                const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+                const ss = String(rem % 60).padStart(2, '0');
+                return (
+                  <div className="flex items-center gap-1.5 md:gap-2">
+                    <span className="px-1.5 py-0.5 bg-[#1B3B6F] text-[#FAFAF7] font-black text-[9px] md:text-[10px]">
+                      {tTac('annihilation.hud.surviveTimer')}
+                    </span>
+                    <span className="font-black text-[#1B3B6F] text-xs md:text-sm tracking-wider">
+                      {mm}:{ss}
+                    </span>
+                  </div>
+                );
+              })()
+            ) : st.victoryMode === 'destroy_structures' ? (
+              (() => {
+                const targetKinds = st.config.targetBuildingKinds ?? ['armor_foundry', 'artillery_battery'];
+                const left = st.buildings.filter(
+                  (b) => b.team === 'enemy' && b.hp > 0 && targetKinds.includes(b.kind)
+                ).length;
+                const total = Math.max(left, st.initialTargetStructures || 1);
+                return (
+                  <div className="flex items-center gap-1.5 md:gap-2">
+                    <span className="px-1.5 py-0.5 bg-[#D92B2B] text-[#FAFAF7] font-black text-[9px] md:text-[10px]">
+                      {tTac('annihilation.hud.targetsLeft')}
+                    </span>
+                    <span className="font-black text-[#D92B2B] text-xs md:text-sm">
+                      {left} / {total}
+                    </span>
+                  </div>
+                );
+              })()
+            ) : (
+              <div className="flex items-center gap-1 md:gap-2">
+                <span className="font-black text-[#1B3B6F] text-[10px] md:text-xs">{Math.ceil(st.playerTickets)}</span>
+                <div className="w-8 sm:w-16 md:w-20 h-2.5 border border-[#111111] bg-[#E8E4DA]">
+                  <div
+                    className="h-full bg-[#1B3B6F]"
+                    style={{ width: `${Math.min(100, (st.playerTickets / Math.max(1, st.maxPlayerTickets)) * 100)}%` }}
+                  />
+                </div>
+                {st.victoryMode === 'victory_tower' && st.victoryPoints.length > 0 ? (
+                  <div className="flex items-center gap-0.5" title="Victory Towers">
+                    {st.victoryPoints.map((vp, idx) => (
+                      <span
+                        key={vp.id}
+                        className={`w-3.5 h-3.5 md:w-4 md:h-4 border border-[#111111] text-[8px] font-black flex items-center justify-center ${
+                          vp.owner === 'player'
+                            ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                            : vp.owner === 'enemy'
+                              ? 'bg-[#D92B2B] text-[#FAFAF7]'
+                              : 'bg-[#F59E0B] text-[#111111]'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="text-[9px] md:text-[10px] font-bold">VP</span>
+                )}
+                <div className="w-8 sm:w-16 md:w-20 h-2.5 border border-[#111111] bg-[#E8E4DA]">
+                  <div
+                    className="h-full bg-[#D92B2B]"
+                    style={{ width: `${Math.min(100, (st.enemyTickets / Math.max(1, st.maxEnemyTickets)) * 100)}%` }}
+                  />
+                </div>
+                <span className="font-black text-[#D92B2B] text-[10px] md:text-xs">{Math.ceil(st.enemyTickets)}</span>
+
+                {st.victoryMode === 'victory_tower' && (
+                  <span
+                    className={`hidden sm:inline-block px-1.5 py-0.5 text-[9px] font-black uppercase border border-[#111111] ${
+                      st.vpBleedRateEnemy > 0
+                        ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                        : st.vpBleedRatePlayer > 0
+                          ? 'bg-[#D92B2B] text-[#FAFAF7]'
+                          : 'bg-[#F4F2EC] text-[#525252]'
+                    }`}
+                  >
+                    {st.vpBleedRateEnemy > 0
+                      ? `-${st.vpBleedRateEnemy.toFixed(1)}/S${st.vpBleedRateEnemy >= 7 ? ' 3T' : ''}`
+                      : st.vpBleedRatePlayer > 0
+                        ? `-${st.vpBleedRatePlayer.toFixed(1)}/S`
+                        : tTac('annihilation.hud.stalemate')}
+                  </span>
+                )}
               </div>
-              <span className="font-black text-[#D92B2B] text-[10px] md:text-xs">{Math.ceil(st.enemyTickets)}</span>
-            </div>
+            )}
 
             <div className="px-1.5 md:px-2 py-0.5 border-2 border-[#111111] bg-[#F4F2EC] font-black text-[10px] md:text-[11px] shrink-0">
               REQ: {Math.floor(st.playerRequisition)}
@@ -1190,32 +1311,75 @@ export const TacticalView: React.FC = () => {
       )}
 
       {/* SWISS AFTER-ACTION REPORT MODAL (Victory, Defeat, or Confirmed Tactical Retreat) */}
-      {st && (st.winner || showRetreatReport) && (
-        <div data-modal-open="true">
-          <AfterActionModal
-            state={st}
-            lang={lang}
-            forcedRetreat={!st.winner && showRetreatReport}
-            onContinue={() => handleFinishBattle(!st.winner && showRetreatReport)}
-            onRematch={
-              activeTacticalConfig.mode === 'skirmish'
-                ? () => {
-                    audioService.playOrder();
-                    startSkirmishBattle(
-                      activeTacticalConfig.playerFaction,
-                      activeTacticalConfig.enemyFaction,
-                      activeTacticalConfig.biome,
-                      {
-                        aiDifficulty: activeTacticalConfig.aiDifficulty,
-                        mapPreset: activeTacticalConfig.mapPreset,
+      {st && (st.winner || showRetreatReport) && (() => {
+        const nextMissionDef = activeTacticalConfig.missionId
+          ? getNextMissionInCampaign(activeTacticalConfig.missionId)
+          : null;
+        return (
+          <div data-modal-open="true">
+            <AfterActionModal
+              state={st}
+              lang={lang}
+              forcedRetreat={!st.winner && showRetreatReport}
+              nextMission={
+                nextMissionDef
+                  ? { id: nextMissionDef.id, code: nextMissionDef.code, title: nextMissionDef.title }
+                  : null
+              }
+              onContinue={() => handleFinishBattle(!st.winner && showRetreatReport)}
+              onReturnHub={
+                activeTacticalConfig.mode === 'skirmish'
+                  ? () => {
+                      audioService.playClick();
+                      returnToAnnihilationHub(activeTacticalConfig.missionId ? 'campaign' : 'skirmish');
+                    }
+                  : undefined
+              }
+              onNextMission={
+                nextMissionDef
+                  ? () => {
+                      audioService.playOrder();
+                      const nextCfg = buildMissionBattleConfig(
+                        nextMissionDef,
+                        activeTacticalConfig.aiDifficulty ?? nextMissionDef.recommendedDifficulty
+                      );
+                      startAnnihilationMission(nextCfg);
+                    }
+                  : undefined
+              }
+              onRematch={
+                activeTacticalConfig.mode === 'skirmish'
+                  ? () => {
+                      audioService.playOrder();
+                      if (activeTacticalConfig.missionId) {
+                        const missionDef = getMissionById(activeTacticalConfig.missionId);
+                        if (missionDef) {
+                          startAnnihilationMission(
+                            buildMissionBattleConfig(missionDef, activeTacticalConfig.aiDifficulty)
+                          );
+                          return;
+                        }
                       }
-                    );
-                  }
-                : undefined
-            }
-          />
-        </div>
-      )}
+                      startSkirmishBattle(
+                        activeTacticalConfig.playerFaction,
+                        activeTacticalConfig.enemyFaction,
+                        activeTacticalConfig.biome,
+                        {
+                          aiDifficulty: activeTacticalConfig.aiDifficulty,
+                          mapPreset: activeTacticalConfig.mapPreset,
+                          victoryMode:
+                            activeTacticalConfig.victoryMode === 'annihilation'
+                              ? 'annihilation'
+                              : 'victory_tower',
+                        }
+                      );
+                    }
+                  : undefined
+              }
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 };

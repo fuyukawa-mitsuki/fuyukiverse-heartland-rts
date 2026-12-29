@@ -335,6 +335,13 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     buildings.push(makeBuilding(defenderTeam, 'bunker', bunkerCoords[i][0], bunkerCoords[i][1]));
   }
 
+  // Spawn handcrafted campaign mission bonus structures (e.g., sabotage Foundries / Batteries)
+  if (config.enemyBonusBuildings && config.enemyBonusBuildings.length > 0) {
+    for (const eb of config.enemyBonusBuildings) {
+      buildings.push(makeBuilding('enemy', eb.kind, eb.gx, eb.gy));
+    }
+  }
+
   const units: TacticalUnit[] = [];
   const tempSpawnCtx = {
     width: map.width,
@@ -376,11 +383,27 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
   spawnForce('player', config.playerStartingForce, 8, 29);
   spawnForce('enemy', config.enemyStartingForce, 27, 11);
 
+  const victoryMode =
+    config.victoryMode ?? (config.mode === 'skirmish' ? 'victory_tower' : 'legacy_hybrid');
+  const usesVictoryTowers =
+    victoryMode === 'victory_tower' || victoryMode === 'legacy_hybrid' || victoryMode === 'hold_the_line';
+
   const reqBonus = config.startingReqBonus ?? 0;
-  const startTickets = config.startingTickets ?? 300;
+  const startTickets =
+    config.startingTickets ?? (victoryMode === 'victory_tower' ? 1000 : 300);
+
+  const targetKinds = config.targetBuildingKinds ?? ['armor_foundry', 'artillery_battery'];
+  const initialTargetStructures =
+    victoryMode === 'destroy_structures'
+      ? buildings.filter((b) => b.team === 'enemy' && targetKinds.includes(b.kind)).length
+      : 0;
 
   const state: TacticalState = {
     config,
+    victoryMode,
+    vpBleedRatePlayer: 0,
+    vpBleedRateEnemy: 0,
+    initialTargetStructures,
     width: map.width,
     height: map.height,
     tiles: map.tiles,
@@ -403,7 +426,7 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     pendingAtomicStrike: null,
     units,
     buildings,
-    victoryPoints: map.victoryPoints,
+    victoryPoints: usesVictoryTowers ? map.victoryPoints : [],
     projectiles: [],
     particles: [],
     muzzleFlashes: [],
@@ -1116,8 +1139,31 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       state.enemyRequisition += 3.5 * step;
     }
   }
-  if (playerVPs > enemyVPs) state.enemyTickets = Math.max(0, state.enemyTickets - (playerVPs - enemyVPs) * 2.4 * step);
-  if (enemyVPs > playerVPs) state.playerTickets = Math.max(0, state.playerTickets - (enemyVPs - playerVPs) * 2.4 * step);
+  state.vpBleedRatePlayer = 0;
+  state.vpBleedRateEnemy = 0;
+  if (state.victoryMode === 'victory_tower') {
+    const diff = playerVPs - enemyVPs;
+    const absDiff = Math.abs(diff);
+    // 1-1 stalemate (diff === 0) => 0/s; majority drains enemy; all 3 towers (3-0) => 7.5/s (no instant win)
+    const bleedRate = absDiff === 0 ? 0 : absDiff === 1 ? 2.0 : absDiff === 2 ? 4.2 : 7.5;
+    if (diff > 0) {
+      state.vpBleedRateEnemy = bleedRate;
+      state.enemyTickets = Math.max(0, state.enemyTickets - bleedRate * step);
+    } else if (diff < 0) {
+      state.vpBleedRatePlayer = bleedRate;
+      state.playerTickets = Math.max(0, state.playerTickets - bleedRate * step);
+    }
+  } else if (state.victoryMode === 'legacy_hybrid') {
+    if (playerVPs > enemyVPs) {
+      const bleedRate = (playerVPs - enemyVPs) * 2.4;
+      state.vpBleedRateEnemy = bleedRate;
+      state.enemyTickets = Math.max(0, state.enemyTickets - bleedRate * step);
+    } else if (enemyVPs > playerVPs) {
+      const bleedRate = (enemyVPs - playerVPs) * 2.4;
+      state.vpBleedRatePlayer = bleedRate;
+      state.playerTickets = Math.max(0, state.playerTickets - bleedRate * step);
+    }
+  }
 
   // 3. Unit cover, HQ/Depot auto-heal, suppression decay, targeting, movement & combat
   let activeEngagements = 0;
@@ -1769,14 +1815,73 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     runTacticalAI(state);
   }
 
-  // 7. Victory / Defeat checks
-  const playerHasHQ = state.buildings.some((b) => b.team === 'player' && b.kind === 'hq');
-  const enemyHasHQ = state.buildings.some((b) => b.team === 'enemy' && b.kind === 'hq');
+  // 7. Victory / Defeat checks per state.victoryMode
+  const playerBuildingsAlive = state.buildings.filter((b) => b.team === 'player' && b.hp > 0).length;
+  const enemyBuildingsAlive = state.buildings.filter((b) => b.team === 'enemy' && b.hp > 0).length;
+  const playerUnitsAlive = state.units.filter((u) => u.team === 'player' && u.hp > 0 && !u.dead).length;
+  const enemyUnitsAlive = state.units.filter((u) => u.team === 'enemy' && u.hp > 0 && !u.dead).length;
+  const playerHasHQ = state.buildings.some((b) => b.team === 'player' && b.kind === 'hq' && b.hp > 0);
+  const enemyHasHQ = state.buildings.some((b) => b.team === 'enemy' && b.kind === 'hq' && b.hp > 0);
+  const enemyWiped = enemyBuildingsAlive === 0 && enemyUnitsAlive === 0;
+  const playerWiped = playerBuildingsAlive === 0 && playerUnitsAlive === 0;
 
-  if (!enemyHasHQ || state.enemyTickets <= 0) {
-    state.winner = 'player';
-  } else if (!playerHasHQ || state.playerTickets <= 0) {
-    state.winner = 'enemy';
+  switch (state.victoryMode) {
+    case 'victory_tower': {
+      // Destroying HQ alone does NOT auto-win if enemy structures/units survive; 0 VP or 100% wipe ends match.
+      if (state.enemyTickets <= 0 || enemyWiped) {
+        state.winner = 'player';
+      } else if (state.playerTickets <= 0 || playerWiped) {
+        state.winner = 'enemy';
+      }
+      break;
+    }
+    case 'annihilation': {
+      // Strict Fog-of-War Total Annihilation: must destroy 100% of enemy bases AND 100% of enemy units.
+      if (enemyWiped) {
+        state.winner = 'player';
+      } else if (playerWiped) {
+        state.winner = 'enemy';
+      }
+      break;
+    }
+    case 'destroy_hq': {
+      if (!enemyHasHQ || enemyWiped) {
+        state.winner = 'player';
+      } else if (!playerHasHQ || playerWiped) {
+        state.winner = 'enemy';
+      }
+      break;
+    }
+    case 'hold_the_line': {
+      const surviveDuration = state.config.surviveDurationSec ?? 180;
+      if ((state.elapsedSec >= surviveDuration && playerHasHQ) || enemyWiped) {
+        state.winner = 'player';
+      } else if (!playerHasHQ || playerWiped) {
+        state.winner = 'enemy';
+      }
+      break;
+    }
+    case 'destroy_structures': {
+      const targetKinds = state.config.targetBuildingKinds ?? ['armor_foundry', 'artillery_battery'];
+      const remainingTargets = state.buildings.filter(
+        (b) => b.team === 'enemy' && b.hp > 0 && targetKinds.includes(b.kind)
+      ).length;
+      if (remainingTargets === 0 || enemyWiped) {
+        state.winner = 'player';
+      } else if (!playerHasHQ || playerWiped) {
+        state.winner = 'enemy';
+      }
+      break;
+    }
+    case 'legacy_hybrid':
+    default: {
+      if (!enemyHasHQ || state.enemyTickets <= 0) {
+        state.winner = 'player';
+      } else if (!playerHasHQ || state.playerTickets <= 0) {
+        state.winner = 'enemy';
+      }
+      break;
+    }
   }
 
   events.combatIntensity = Math.min(1, (activeEngagements + state.projectiles.length * 0.4) / 8);

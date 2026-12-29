@@ -156,6 +156,7 @@ export const HomePage: React.FC = () => {
     setMuted,
     setSettingsOpen,
     setFieldManualOpen,
+    setAnnihilationHubTab,
     goToScreen,
     loadCampaignState,
     startQuickFlashpoint,
@@ -505,7 +506,7 @@ export const HomePage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#FAFAF7]/25">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#FAFAF7]/25">
                 <button
                   onClick={() => {
                     audioService.playClick();
@@ -516,16 +517,29 @@ export const HomePage: React.FC = () => {
                   <BookOpen className="w-3.5 h-3.5" />
                   <span>{tr('home.fieldManual', lang)}</span>
                 </button>
-                <button
-                  onClick={() => {
-                    audioService.playOrder();
-                    goToScreen('nation_select');
-                  }}
-                  className="px-3 py-2 bg-[#FAFAF7] text-[#111111] hover:bg-[#D92B2B] hover:text-[#FAFAF7] text-[11px] font-mono-num font-black uppercase flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <span>{isTh ? 'เลือก 54 ชาติทันที' : 'PICK FROM 54 NATIONS'}</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={() => {
+                      audioService.playOrder();
+                      setAnnihilationHubTab('campaign');
+                      goToScreen('skirmish_setup');
+                    }}
+                    className="px-3 py-2 bg-[#D92B2B] text-[#FAFAF7] hover:bg-[#FAFAF7] hover:text-[#111111] text-[11px] font-mono-num font-black uppercase flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span>{isTh ? 'โหมดทำลายล้าง' : 'ANNIHILATION'}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    onClick={() => {
+                      audioService.playOrder();
+                      goToScreen('nation_select');
+                    }}
+                    className="px-3 py-2 bg-[#FAFAF7] text-[#111111] hover:bg-[#D92B2B] hover:text-[#FAFAF7] text-[11px] font-mono-num font-black uppercase flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <span>{isTh ? 'เลือก 54 ชาติทันที' : '54 NATIONS'}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -557,13 +571,13 @@ export const HomePage: React.FC = () => {
                 },
                 {
                   icon: <Crosshair className="w-5 h-5 text-[#D92B2B]" />,
-                  code: 'LAYER 02',
-                  titleEn: '2D Isometric Base-Building RTS',
-                  titleTh: 'สมรภูมิไอโซเมตริกสร้างฐานแบบเรียลไทม์',
+                  code: 'LAYER 02 // ANNIHILATION',
+                  titleEn: '3 Story Campaigns & Dual Skirmish RTS',
+                  titleTh: 'โหมดทำลายล้าง: 3 แคมเปญ (15 ภารกิจ) + Skirmish',
                   descEn:
-                    'Command infantry, anti-tank guns, mechanized squads, medium tanks, howitzers, and air recon across 7 painterly biomes with fordable rivers, cover (+30%), suppression, flank armor (+40%), veterancy, and Atomic Strike.',
+                    'Play 15 handcrafted missions across the Imperial, Eurasian, and Japanese campaigns, or launch 54-nation Skirmish in Capture Victory Tower (3 isometric towers, 1,000 VP) or Strict Fog-of-War Total Annihilation.',
                   descTh:
-                    'บัญชาการทหารราบ ปืนต่อต้านรถถัง ยานเกราะ รถถัง ปืนใหญ่ และเครื่องบินใน 7 ภูมิประเทศ พร้อมแม่น้ำ/สะพาน ที่กำบัง (+30%) การกดดัน ยิงขนาบข้างรถถัง (+40%) ยศทหารผ่านศึก และอาวุธปรมาณู',
+                    'เล่นแคมเปญ 15 ภารกิจ (จักรวรรดิ · ยูเรเซีย · ญี่ปุ่น) หรือ Skirmish ครบ 54 ชาติ เลือกกติกายึดหอคอยชัยชนะ 3 แห่ง (1,000 VP) หรือทำลายล้างทั้งหมด 100%',
                 },
                 {
                   icon: <Zap className="w-5 h-5 text-[#111111]" />,

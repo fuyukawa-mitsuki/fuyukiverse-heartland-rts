@@ -143,18 +143,46 @@ export function runTacticalAI(state: TacticalState): void {
     }
   }
 
-  // 4. Direct idle enemy units with difficulty-aware flanking split:
-  //    - Infantry/AT/Artillery press main uncaptured VP
-  //    - Fast Armor/Mechanized flank laterally around contested VPs (Commander & Marshal)
+  // 4. Direct idle enemy units with objective-aware flanking split:
+  //    - Tower modes: contest unheld Victory Towers + lateral armor flanking
+  //    - Hold the Line: relentless waves toward Player HQ & defensive line
+  //    - Annihilation / Destroy HQ / Sabotage: hunt player structures & units directly
   const idleEnemy = enemyUnits.filter(
     (u) => u.stance !== 'retreat' && u.path.length === 0 && !u.targetEntityId
   );
   const minSquadPush = difficulty === 'recruit' ? 3 : 2;
 
   if (idleEnemy.length >= minSquadPush) {
+    const playerBuildings = state.buildings.filter((b) => b.team === 'player' && b.hp > 0);
+    const playerUnits = state.units.filter((u) => u.team === 'player' && u.hp > 0 && !u.dead);
+    const playerHQ = playerBuildings.find((b) => b.kind === 'hq');
+
+    const pickPlayerTarget = (): { x: number; y: number } => {
+      if (playerHQ) return { x: playerHQ.gx + 1, y: playerHQ.gy + 1 };
+      if (playerBuildings.length > 0) return { x: playerBuildings[0].gx, y: playerBuildings[0].gy };
+      if (playerUnits.length > 0) return { x: playerUnits[0].x, y: playerUnits[0].y };
+      return { x: 6, y: 33 };
+    };
+
     const unheldVPs = state.victoryPoints.filter((vp) => vp.owner !== 'enemy');
-    const primaryTarget = unheldVPs[0] ? { x: unheldVPs[0].gx, y: unheldVPs[0].gy } : { x: 6, y: 33 };
-    const flankVP = unheldVPs[1] ?? unheldVPs[0];
+    let primaryTarget: { x: number; y: number };
+    let flankTarget: { x: number; y: number };
+
+    if (state.victoryMode === 'hold_the_line') {
+      primaryTarget = pickPlayerTarget();
+      flankTarget = unheldVPs[0] ? { x: unheldVPs[0].gx, y: unheldVPs[0].gy } : primaryTarget;
+    } else if (state.victoryPoints.length > 0 && unheldVPs.length > 0) {
+      primaryTarget = { x: unheldVPs[0].gx, y: unheldVPs[0].gy };
+      const flankVP = unheldVPs[1] ?? unheldVPs[0];
+      flankTarget = { x: flankVP.gx, y: flankVP.gy };
+    } else {
+      // Annihilation / Destroy HQ / Sabotage (or all VPs already held): press player forces & base
+      primaryTarget = pickPlayerTarget();
+      flankTarget =
+        playerUnits.length > 0
+          ? { x: playerUnits[0].x, y: playerUnits[0].y }
+          : primaryTarget;
+    }
 
     if (difficulty === 'recruit') {
       orderUnitsMove(
@@ -185,8 +213,8 @@ export function runTacticalAI(state: TacticalState): void {
     }
     if (flankers.length > 0) {
       const swing = state.elapsedSec % 20 > 10 ? 4 : -4;
-      const fx = flankVP ? Math.max(3, Math.min(36, flankVP.gx + swing)) : 10;
-      const fy = flankVP ? Math.max(3, Math.min(36, flankVP.gy - Math.sign(swing) * 3)) : 28;
+      const fx = Math.max(3, Math.min(36, flankTarget.x + swing));
+      const fy = Math.max(3, Math.min(36, flankTarget.y - Math.sign(swing) * 3));
       orderUnitsMove(
         state,
         flankers.map((u) => u.id),
