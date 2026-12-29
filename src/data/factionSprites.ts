@@ -78,7 +78,7 @@ export const FACTION_ART_METADATA: Record<MajorArtFactionId, FactionArtMetadata>
   },
   GBR: {
     id: 'GBR',
-    stage: 'stage1_stylized',
+    stage: 'stage2_bespoke_2k',
     doctrineTag: { en: 'Imperial Federation & Project Prometheus', th: 'สหพันธ์จักรวรรดิและโพรมีทีอุส' },
     kitBadge: { en: 'COMMONWEALTH KIT', th: 'ชุดยุทโธปกรณ์จักรวรรดิบริติช' },
     paletteHex: '#8B7E52',
