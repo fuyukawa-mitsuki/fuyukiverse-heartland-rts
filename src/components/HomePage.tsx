@@ -27,6 +27,7 @@ import { UI_STRINGS, tText, tr } from '../data/i18n';
 import { QuickFlashpointPreset, useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
 import { listSaveSlots } from '../services/saveService';
+import { listTacticalSaves, loadTacticalBattle } from '../services/tacticalSaveService';
 import { getAppVersion, isNativeAndroid } from '../services/platformService';
 import { LATEST_APK_DOWNLOAD_URL } from '../services/updateService';
 
@@ -159,6 +160,7 @@ export const HomePage: React.FC = () => {
     setAnnihilationHubTab,
     goToScreen,
     loadCampaignState,
+    resumeSavedTacticalBattle,
     startQuickFlashpoint,
   } = useGameStore();
 
@@ -168,6 +170,10 @@ export const HomePage: React.FC = () => {
   const appVersion = getAppVersion();
   const latestSave = useMemo(() => {
     const slots = listSaveSlots();
+    return slots.length > 0 ? slots[0] : null;
+  }, []);
+  const latestTacticalSave = useMemo(() => {
+    const slots = listTacticalSaves();
     return slots.length > 0 ? slots[0] : null;
   }, []);
 
@@ -316,6 +322,27 @@ export const HomePage: React.FC = () => {
                       <RotateCcw className="w-4 h-4" />
                       <span>
                         {tr('home.continueCampaign', lang)} ({latestSave.playerFaction})
+                      </span>
+                    </button>
+                  )}
+
+                  {latestTacticalSave && (
+                    <button
+                      type="button"
+                      data-testid="home-resume-tactical-btn"
+                      onClick={() => {
+                        const loaded = loadTacticalBattle(latestTacticalSave.id);
+                        if (loaded) {
+                          audioService.playOrder();
+                          resumeSavedTacticalBattle(loaded.state);
+                        }
+                      }}
+                      className="px-5 py-4 border-2 border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] font-display text-sm sm:text-base font-black uppercase tracking-tight flex items-center gap-2 cursor-pointer transition-colors"
+                    >
+                      <Crosshair className="w-4 h-4 text-[#D92B2B]" />
+                      <span>
+                        {isTh ? 'เล่นการรบต่อ' : 'RESUME BATTLE'} ({latestTacticalSave.playerFaction} VS{' '}
+                        {latestTacticalSave.enemyFaction})
                       </span>
                     </button>
                   )}
@@ -773,20 +800,20 @@ export const HomePage: React.FC = () => {
                 </p>
                 <div className="inline-flex items-center gap-2 font-mono-num text-xs font-bold text-[#1B3B6F]">
                   <Keyboard className="w-4 h-4" />
-                  <span>{isTh ? 'รองรับ Ctrl+1..4 กลุ่มควบคุมและปุ่มลัดครบ' : 'FULL CTRL+1..4 CONTROL GROUPS & TOUCH MODES'}</span>
+                  <span>{isTh ? 'รองรับ Ctrl+1..9 กลุ่มควบคุม ขบวนรบ และ F5/F9 บันทึกด่วน' : 'FULL CTRL+1..9 GROUPS, FORMATIONS & F5/F9 QUICK-SAVE'}</span>
                 </div>
               </div>
 
               <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2.5 font-mono-num text-xs">
                 {[
                   ['WASD / ARROWS', isTh ? 'เลื่อนกล้อง' : 'Pan Camera'],
-                  ['LMB / DRAG', isTh ? 'เลือก / ลากกรอบ' : 'Select / Box'],
-                  ['RMB', isTh ? 'เคลื่อนที่ / โจมตี' : 'Move / Attack'],
-                  ['Q / SHIFT+RMB', isTh ? 'บุกโจมตี' : 'Attack-Move'],
-                  ['X / G', isTh ? 'หยุด / ตรึงแนว' : 'Stop / Hold'],
-                  ['R', isTh ? 'ถอนกำลังกลับ HQ' : 'Retreat to HQ'],
-                  ['CTRL+1..4', isTh ? 'ตั้งกลุ่มควบคุม' : 'Control Groups'],
-                  ['H / SPACE', isTh ? 'HQ / หยุดเวลา' : 'Focus HQ / Pause'],
+                  ['LMB / RMB', isTh ? 'เลือก / สั่งการ' : 'Select / Command'],
+                  ['Q / P / F', isTh ? 'บุก / ลาดตระเวน / คุ้มกัน' : 'Attack / Patrol / Guard'],
+                  ['V / G / R / X', isTh ? 'ขบวน / ตรึง / ถอย / หยุด' : 'Formation / Hold / Ret / Stop'],
+                  ['CTRL+1..9', isTh ? 'กลุ่มควบคุม 1–9' : 'Control Groups 1–9'],
+                  ['- / + / SPACE', isTh ? 'ความเร็ว 0.5×–2× / หยุด' : 'Speed 0.5×–2× / Pause'],
+                  ['F5 / F9', isTh ? 'บันทึกด่วน / โหลดด่วน' : 'Quick-Save / Load'],
+                  ['ESC / H', isTh ? 'เมนูหยุด / กล้อง HQ' : 'Pause Menu / Focus HQ'],
                   ['TOUCH / PINCH', isTh ? 'แตะสั่งการ / ซูม' : 'Tap / Pinch Zoom'],
                 ].map(([key, label]) => (
                   <div key={key} className="border-2 border-[#111111] bg-[#FAFAF7] p-3">

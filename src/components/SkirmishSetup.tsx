@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Crosshair,
   Flag,
+  FolderOpen,
   Lock,
   Radio,
   Search,
@@ -28,6 +29,7 @@ import {
   isMissionUnlocked,
   loadCampaignProgress,
 } from '../services/campaignProgressService';
+import { listTacticalSaves, loadTacticalBattle } from '../services/tacticalSaveService';
 import { AiDifficulty, TacticalMapPreset, useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
 
@@ -68,7 +70,10 @@ export const SkirmishSetup: React.FC = () => {
     goToScreen,
     startSkirmishBattle,
     startAnnihilationMission,
+    resumeSavedTacticalBattle,
   } = useGameStore();
+
+  const savedBattles = useMemo(() => listTacticalSaves(), []);
 
   // Campaign tab state
   const [selectedCampaignId, setSelectedCampaignId] = useState<AnnihilationCampaignId>('imperial');
@@ -204,6 +209,35 @@ export const SkirmishSetup: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Saved Mid-Battle Resume Strip (shown when tactical saves exist) */}
+      {savedBattles.length > 0 && (
+        <div className="shrink-0 border-b-2 border-[#111111] bg-[#111111] text-[#FAFAF7] px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-mono-num text-[10px] sm:text-[11px] font-bold uppercase">
+            <FolderOpen className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
+            <span>{tTac('tactical.resumeSaved')}:</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {savedBattles.slice(0, 3).map((meta) => (
+              <button
+                key={meta.id}
+                type="button"
+                data-testid={`skirmish-resume-${meta.id}`}
+                onClick={() => {
+                  const loaded = loadTacticalBattle(meta.id);
+                  if (loaded) {
+                    audioService.playOrder();
+                    resumeSavedTacticalBattle(loaded.state);
+                  }
+                }}
+                className="px-2.5 py-1 border border-[#FAFAF7] bg-[#1B3B6F] hover:bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-black uppercase cursor-pointer transition-colors"
+              >
+                {meta.isQuickSave ? 'F9' : meta.id.toUpperCase()} · {meta.playerFaction} VS {meta.enemyFaction}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <main className="flex-1 min-h-0 flex items-start justify-center p-3 md:p-5 overflow-y-auto safe-pb">

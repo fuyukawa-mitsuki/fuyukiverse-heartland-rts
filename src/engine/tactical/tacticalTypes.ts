@@ -34,7 +34,10 @@ export type TileKind =
   | 'trench'
   | 'resource_node';
 
-export type TacticalStance = 'normal' | 'hold' | 'retreat';
+export type TacticalStance = 'normal' | 'hold' | 'retreat' | 'patrol' | 'guard';
+export type FormationKind = 'line' | 'wedge' | 'column' | 'box';
+export type ControlGroupNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type TacticalSpeed = 0.5 | 1 | 1.5 | 2;
 export type TacticalAiDifficulty = 'recruit' | 'commander' | 'marshal';
 export type TacticalMapPresetKind =
   | 'standard'
@@ -44,6 +47,89 @@ export type TacticalMapPresetKind =
   | 'mountain_pass';
 
 export type ResourceSectorKind = 'manpower' | 'munitions' | 'fuel';
+
+export type FieldUpgradeId =
+  | 'infantry_weapons'
+  | 'composite_armor'
+  | 'field_logistics'
+  | 'forward_optics'
+  | 'fire_control'
+  | 'field_fortifications';
+
+export interface FieldUpgradeBlueprint {
+  id: FieldUpgradeId;
+  name: BilingualText;
+  summary: BilingualText;
+  munitionsCost: number;
+  fuelCost: number;
+  researchTimeSec: number;
+}
+
+export interface ActiveFieldUpgrade {
+  upgradeId: FieldUpgradeId;
+  remainingSec: number;
+  totalSec: number;
+}
+
+export const FIELD_UPGRADE_BLUEPRINTS: Record<FieldUpgradeId, FieldUpgradeBlueprint> = {
+  infantry_weapons: {
+    id: 'infantry_weapons',
+    name: { en: 'Small Arms Doctrine', th: 'หลักนิยมอาวุธทหารราบ' },
+    summary: { en: '+20% Infantry/AT fire rate & +25% suppression', th: 'ทหารราบ/ต่อสู้รถถังยิงเร็วขึ้น +20% และกดดัน +25%' },
+    munitionsCost: 40,
+    fuelCost: 0,
+    researchTimeSec: 10,
+  },
+  composite_armor: {
+    id: 'composite_armor',
+    name: { en: 'Sloped Armor Plates', th: 'แผ่นเกราะลาดเอียงเสริมแรง' },
+    summary: { en: '+22% Mechanized & Tank max HP (heals active armor)', th: 'ยานเกราะและรถถัง HP สูงสุด +22% (ซ่อมทันที)' },
+    munitionsCost: 0,
+    fuelCost: 45,
+    researchTimeSec: 12,
+  },
+  field_logistics: {
+    id: 'field_logistics',
+    name: { en: 'Motorized Supply Convoys', th: 'ขบวนส่งกำลังบำรุงยานยนต์' },
+    summary: { en: '+18% Manpower, Munitions & Fuel from all Territory Sectors', th: 'เพิ่มรายได้กำลังพล กระสุน และเชื้อเพลิงจากเขตดินแดน +18%' },
+    munitionsCost: 30,
+    fuelCost: 20,
+    researchTimeSec: 10,
+  },
+  forward_optics: {
+    id: 'forward_optics',
+    name: { en: 'Signal & Rangefinder Optics', th: 'กล้องเล็งระยะไกลและสัญญาณ' },
+    summary: { en: '+2 tile vision on all units & +15% AT/Artillery range', th: 'ระยะมองเห็นทุกหน่วย +2 ช่อง และระยะยิงปืนใหญ่/AT +15%' },
+    munitionsCost: 35,
+    fuelCost: 0,
+    researchTimeSec: 9,
+  },
+  fire_control: {
+    id: 'fire_control',
+    name: { en: 'Ordnance Fire Control', th: 'ระบบควบคุมการยิงปืนใหญ่' },
+    summary: { en: '+22% Artillery/Air damage & -15% General Ability cooldown', th: 'ปืนใหญ่/กองบินแรงขึ้น +22% และลดคูลดาวน์สกิลแม่ทัพ -15%' },
+    munitionsCost: 55,
+    fuelCost: 25,
+    researchTimeSec: 13,
+  },
+  field_fortifications: {
+    id: 'field_fortifications',
+    name: { en: 'Reinforced Field Engineering', th: 'วิศวกรรมป้อมปราการสนาม' },
+    summary: { en: '+35% building HP, +30% faster build speed & +25% bunker DPS', th: 'HP อาคาร +35% สร้างเร็วขึ้น +30% และบังเกอร์ยิงแรงขึ้น +25%' },
+    munitionsCost: 45,
+    fuelCost: 0,
+    researchTimeSec: 11,
+  },
+};
+
+export interface EnemyAiMemory {
+  lastSeenPlayerPos: Point2D | null;
+  observedPlayerKinds: Record<UnitKind, number>;
+  underAttackPos: Point2D | null;
+  underAttackTimer: number;
+  scoutCursor: number;
+  nextThinkSec: number;
+}
 
 export interface ResourceLedger {
   manpower: number;
@@ -318,9 +404,14 @@ export interface TacticalUnit {
   vetRank: 0 | 1 | 2 | 3; // +10% HP & DMG per rank
   inCover: boolean; // +30% damage reduction on forest / ruins / sandbags / trench tiles
   kills: number;
-  controlGroup: 1 | 2 | 3 | 4 | null;
+  controlGroup: ControlGroupNumber | null;
   recoilTimer: number;
   moveBobPhase: number;
+  patrolOrigin?: Point2D | null;
+  patrolTarget?: Point2D | null;
+  patrolLeg?: 'to_target' | 'to_origin';
+  guardEntityId?: string | null;
+  guardAnchor?: Point2D | null;
 }
 
 export interface ProductionItem {
@@ -450,6 +541,8 @@ export interface TacticalTickEvents {
   unitReady: boolean;
   buildComplete: boolean;
   vetUp: boolean;
+  upgradeComplete: boolean;
+  enemyAbilityTriggered: boolean;
   flankHit: boolean;
   vpCaptured: TacticalTeam[];
   sectorCaptured: Array<{ team: TacticalTeam; kind: ResourceSectorKind }>;
@@ -530,6 +623,10 @@ export interface TacticalState {
   fogVersion: number;
   elapsedSec: number;
   paused: boolean;
+  /** Tactical simulation speed multiplier (0.5x .. 2x) */
+  gameSpeed: TacticalSpeed;
+  /** Active player squad formation ('line' | 'wedge' | 'column' | 'box') */
+  formation: FormationKind;
   /** Player Manpower (MP) — kept under playerRequisition for backward compatibility */
   playerRequisition: number;
   /** Enemy Manpower (MP) */
@@ -545,16 +642,24 @@ export interface TacticalState {
   /** Live per-second income telemetry for Swiss-Editorial HUD */
   playerIncome: ResourceLedger;
   enemyIncome: ResourceLedger;
+  /** Researched Field Doctrine Upgrades per side */
+  playerUpgrades: FieldUpgradeId[];
+  enemyUpgrades: FieldUpgradeId[];
+  playerActiveUpgrade: ActiveFieldUpgrade | null;
+  enemyActiveUpgrade: ActiveFieldUpgrade | null;
   playerTickets: number;
   enemyTickets: number;
   maxPlayerTickets: number;
   maxEnemyTickets: number;
   playerAbilityCooldown: number;
   playerBlitzTimer: number;
+  enemyAbilityCooldown: number;
+  enemyBlitzTimer: number;
   cipherRevealTimer: number;
   playerAtomicUsed: boolean;
   atomicTargeting: boolean;
   pendingAtomicStrike: PendingAtomicStrike | null;
+  enemyMemory: EnemyAiMemory;
   units: TacticalUnit[];
   buildings: TacticalBuilding[];
   victoryPoints: VictoryPoint[];
@@ -572,4 +677,7 @@ export interface TacticalState {
   abilityTargeting: boolean;
   winner: TacticalTeam | null;
   nextId: number;
+  /** Runtime cached walkability bitmask (1 = walkable, 0 = blocked), rebuilt on building changes */
+  walkabilityCache?: Uint8Array;
+  walkabilityDirty?: boolean;
 }

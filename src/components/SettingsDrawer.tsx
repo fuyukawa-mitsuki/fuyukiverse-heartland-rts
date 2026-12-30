@@ -1,6 +1,6 @@
 import React from 'react';
-import { Volume2, VolumeX, X, Sliders, Keyboard, Monitor, Swords } from 'lucide-react';
-import { AiDifficulty, GraphicsQuality, useGameStore } from '../store/gameStore';
+import { Volume2, VolumeX, X, Sliders, Keyboard, Monitor, Swords, Eye } from 'lucide-react';
+import { AiDifficulty, GraphicsQuality, HealthBarMode, useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
 
 const QUALITY_OPTIONS: { id: GraphicsQuality; en: string; th: string; descEn: string; descTh: string }[] = [
@@ -32,37 +32,45 @@ const DIFFICULTY_OPTIONS: { id: AiDifficulty; en: string; th: string; descEn: st
     id: 'recruit',
     en: 'RECRUIT',
     th: 'ทหารใหม่',
-    descEn: 'Relaxed pacing: smaller enemy garrisons, direct frontal pushes',
-    descTh: 'จังหวะผ่อนคลาย: กองกำลังศัตรูขนาดเล็ก โจมตีแนวตรง',
+    descEn: 'Relaxed pacing (zero cheats): 3.0s AI cadence, direct frontal pushes',
+    descTh: 'จังหวะผ่อนคลาย (ไม่โกงทรัพยากร): รอบคิด 3.0 วินาที โจมตีแนวตรง',
   },
   {
     id: 'commander',
     en: 'COMMANDER',
     th: 'ผู้บัญชาการ',
-    descEn: 'Standard 1935 doctrine: combined-arms counters & flanking armor',
-    descTh: 'หลักนิยมมาตรฐาน 1935: ผสมเหล่าทัพและตีโอบปีกด้วยยานเกราะ',
+    descEn: 'Standard 1935 doctrine (zero cheats): scouting, base defense, counters & 3 upgrades',
+    descTh: 'หลักนิยมมาตรฐาน 1935 (ไม่โกง): ลาดตระเวน ป้องกันฐาน โต้กลับ และวิจัย 3 ขั้น',
   },
   {
     id: 'marshal',
     en: 'MARSHAL',
     th: 'จอมพล',
-    descEn: 'Relentless AI: full artillery/air support, flanking & tactical retreats',
-    descTh: 'AI เข้มข้น: ปืนใหญ่และกองบินเต็มรูปแบบ ตีโอบและถอนกำลังซ่อมบำรุง',
+    descEn: 'Relentless zero-cheat AI: 0.9s cadence, focus-fire, flanking, retreats, full upgrades & abilities',
+    descTh: 'AI ระดับจอมพล (ไม่โกง): รอบคิด 0.9 วินาที โฟกัสเป้า ตีโอบ ถอยซ่อม วิจัยครบ และใช้สกิล',
   },
+];
+
+const HEALTH_BAR_OPTIONS: { id: HealthBarMode; en: string; th: string }[] = [
+  { id: 'always', en: 'ALWAYS', th: 'แสดงตลอด' },
+  { id: 'damaged', en: 'DAMAGED', th: 'เฉพาะบาดเจ็บ' },
+  { id: 'selected', en: 'SELECTED', th: 'เฉพาะที่เลือก' },
 ];
 
 const HOTKEYS: { key: string; en: string; th: string }[] = [
   { key: 'WASD / ARROWS', en: 'Pan Tactical Camera (+ Middle-Drag)', th: 'เลื่อนกล้องในสนามรบ (+ ลากปุ่มกลาง)' },
   { key: 'SCROLL / PINCH', en: 'Zoom Map / Battlefield', th: 'ซูมเข้า-ออก' },
-  { key: 'RMB', en: 'Move / Disengage (or Attack Enemy)', th: 'เคลื่อนที่/ถอนตัว (หรือโจมตีเมื่อคลิกศัตรู)' },
+  { key: 'RMB', en: 'Move in Formation (or Attack Enemy)', th: 'เคลื่อนที่ตามขบวน (หรือโจมตีศัตรู)' },
   { key: 'Q / SHIFT+RMB', en: 'Attack-Move Formation', th: 'เคลื่อนที่พร้อมโจมตี (Attack-Move)' },
-  { key: 'X', en: 'Stop Selected Units', th: 'สั่งหยุดหน่วยที่เลือก' },
-  { key: 'R', en: 'Retreat to HQ (+Speed, Auto-Heal)', th: 'ถอยกลับฐาน HQ (+ความเร็ว, ฟื้นฟูพลัง)' },
-  { key: 'G', en: 'Hold Position (Fire Without Chasing)', th: 'ตรึงตำแหน่ง (ยิงในระยะโดยไม่ไล่ตาม)' },
+  { key: 'P / F', en: 'Patrol Route / Guard Ally or Zone', th: 'ลาดตระเวน (P) / คุ้มกันหน่วยหรือพื้นที่ (F)' },
+  { key: 'V', en: 'Cycle Formation (Line / Wedge / Col / Box)', th: 'เปลี่ยนรูปขบวน (แนว / ลิ่ม / แถวตอน / สี่เหลี่ยม)' },
+  { key: 'G / R / X', en: 'Hold Position / Retreat to HQ / Stop', th: 'ตรึงตำแหน่ง (G) / ถอยฐาน (R) / หยุด (X)' },
   { key: 'H', en: 'Focus Field Command HQ', th: 'กลับไปที่กองบัญชาการ HQ' },
-  { key: 'CTRL + 1..4', en: 'Assign Control Group', th: 'บันทึกกลุ่มควบคุมที่ 1–4' },
-  { key: '1..4 (2x)', en: 'Select Group (Double-Tap Focus)', th: 'เลือกกลุ่ม (กดซ้ำเพื่อเลื่อนกล้อง)' },
-  { key: 'SPACE / ESC', en: 'Pause / Cancel or Deselect', th: 'หยุดชั่วคราว / ยกเลิกคำสั่ง' },
+  { key: 'CTRL + 1..9', en: 'Assign Control Groups 1–9', th: 'บันทึกกลุ่มควบคุมที่ 1–9' },
+  { key: '1..9 (2x)', en: 'Select Group (Double-Tap Focus)', th: 'เลือกกลุ่ม (กดซ้ำเพื่อเลื่อนกล้อง)' },
+  { key: '- / +', en: 'Tactical Speed (0.5x / 1x / 1.5x / 2x)', th: 'ปรับความเร็วการรบ (0.5x–2x)' },
+  { key: 'F5 / F9', en: 'Quick-Save / Quick-Load Tactical Battle', th: 'บันทึกด่วน (F5) / โหลดด่วน (F9)' },
+  { key: 'SPACE / ESC', en: 'Pause Toggle / Cancel or Pause Menu', th: 'หยุดชั่วคราว / ยกเลิกหรือเปิดเมนูหยุดเกม' },
 ];
 
 export const SettingsDrawer: React.FC = () => {
@@ -78,6 +86,12 @@ export const SettingsDrawer: React.FC = () => {
     setAudioVolumes,
     muted,
     setMuted,
+    panSpeed,
+    setPanSpeed,
+    healthBarMode,
+    setHealthBarMode,
+    colorblindPalette,
+    setColorblindPalette,
   } = useGameStore();
 
   if (!settingsOpen) return null;
@@ -149,7 +163,7 @@ export const SettingsDrawer: React.FC = () => {
           <section className="border-t border-[#111111]/20 pt-5">
             <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#525252] mb-2">
               <Swords className="w-3.5 h-3.5 text-[#111111]" />
-              <span>{lang === 'th' ? '02 // ระดับความยาก AI' : '02 // AI DIFFICULTY'}</span>
+              <span>{lang === 'th' ? '02 // ระดับความยาก AI (ไม่โกงทรัพยากร)' : '02 // AI DIFFICULTY (ZERO-CHEAT)'}</span>
             </div>
             <div className="grid grid-cols-3 border-2 border-[#111111] divide-x-2 divide-[#111111]">
               {DIFFICULTY_OPTIONS.map((opt) => {
@@ -225,11 +239,88 @@ export const SettingsDrawer: React.FC = () => {
             </div>
           </section>
 
-          {/* 4. Modern RTS Hybrid Hotkeys */}
+          {/* 4. Accessibility & Tactical Display */}
+          <section className="border-t border-[#111111]/20 pt-5 space-y-3">
+            <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#525252]">
+              <Eye className="w-3.5 h-3.5 text-[#111111]" />
+              <span>{lang === 'th' ? '04 // การเข้าถึงและการแสดงผลสนามรบ' : '04 // ACCESSIBILITY & TACTICAL DISPLAY'}</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Camera Pan Speed */}
+              <div className="border border-[#111111] bg-[#F4F2EC] p-3">
+                <div className="flex justify-between items-center mb-1.5 font-mono-num text-[11px] font-bold">
+                  <span>{lang === 'th' ? 'ความเร็วเลื่อนกล้อง' : 'CAMERA PAN SPEED'}</span>
+                  <span className="text-[#1B3B6F]">{panSpeed.toFixed(1)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min={5}
+                  max={20}
+                  value={Math.round(panSpeed * 10)}
+                  onChange={(e) => setPanSpeed(Number(e.target.value) / 10)}
+                  className="w-full accent-[#111111] cursor-pointer"
+                  aria-label="Camera Pan Speed"
+                />
+              </div>
+
+              {/* Colorblind High-Contrast Team Palette */}
+              <div className="border border-[#111111] bg-[#F4F2EC] p-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-mono-num text-[11px] font-bold uppercase">
+                    {lang === 'th' ? 'โหมดตาบอดสี (คอนทราสต์สูง)' : 'COLORBLIND PALETTE'}
+                  </div>
+                  <div className="text-[10px] text-[#525252]">
+                    {lang === 'th' ? 'ฟ้าเทอร์ควอยซ์ vs ส้มสว่าง' : 'Teal Blue (#0EA5E9) vs Orange (#F97316)'}
+                  </div>
+                </div>
+                <button
+                  onClick={() => {
+                    audioService.playClick();
+                    setColorblindPalette(!colorblindPalette);
+                  }}
+                  aria-pressed={colorblindPalette}
+                  className={`px-3 py-1.5 border-2 border-[#111111] font-mono-num text-[10px] font-black uppercase cursor-pointer shrink-0 ${
+                    colorblindPalette ? 'bg-[#0EA5E9] text-[#FAFAF7]' : 'bg-[#FAFAF7] hover:bg-[#111111] hover:text-white'
+                  }`}
+                >
+                  {colorblindPalette ? (lang === 'th' ? 'เปิด' : 'ON') : (lang === 'th' ? 'ปิด' : 'OFF')}
+                </button>
+              </div>
+            </div>
+
+            {/* Health Bar Visibility */}
+            <div>
+              <div className="font-mono-num text-[10px] font-bold uppercase text-[#525252] mb-1.5">
+                {lang === 'th' ? 'การแสดงแถบพลังชีวิต (HP BARS)' : 'UNIT & BUILDING HEALTH BARS'}
+              </div>
+              <div className="grid grid-cols-3 border-2 border-[#111111] divide-x-2 divide-[#111111]">
+                {HEALTH_BAR_OPTIONS.map((opt) => {
+                  const active = healthBarMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        audioService.playClick();
+                        setHealthBarMode(opt.id);
+                      }}
+                      className={`py-2 font-mono-num text-[11px] font-black uppercase cursor-pointer transition-colors ${
+                        active ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#F4F2EC] hover:bg-[#E8E4DA]'
+                      }`}
+                    >
+                      {lang === 'th' ? opt.th : opt.en}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* 5. Modern RTS Hybrid Hotkeys */}
           <section className="border-t border-[#111111]/20 pt-5">
             <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-[0.14em] text-[#525252] mb-2.5">
               <Keyboard className="w-3.5 h-3.5 text-[#111111]" />
-              <span>{lang === 'th' ? '04 // คีย์ลัดการบัญชาการ (Modern RTS Hybrid)' : '04 // COMMAND HOTKEY REFERENCE (MODERN RTS HYBRID)'}</span>
+              <span>{lang === 'th' ? '05 // คีย์ลัดการบัญชาการ (Modern RTS Hybrid)' : '05 // COMMAND HOTKEY REFERENCE (MODERN RTS HYBRID)'}</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 border border-[#111111] divide-y sm:divide-y-0 bg-[#F4F2EC]">
               {HOTKEYS.map((hk) => (

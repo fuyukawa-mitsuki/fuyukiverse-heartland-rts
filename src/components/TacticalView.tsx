@@ -20,6 +20,16 @@ import {
   Radio,
   Fuel,
   Flame,
+  Compass,
+  Eye,
+  FlaskConical,
+  Save,
+  FolderOpen,
+  RotateCcw,
+  Trash2,
+  X,
+  CheckCircle2,
+  LayoutGrid,
 } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
 import {
@@ -35,6 +45,11 @@ import { useGameStore } from '../store/gameStore';
 import {
   BUILDING_BLUEPRINTS,
   BuildingKind,
+  ControlGroupNumber,
+  FIELD_UPGRADE_BLUEPRINTS,
+  FieldUpgradeId,
+  FormationKind,
+  TacticalSpeed,
   TacticalState,
   UNIT_BLUEPRINTS,
   UnitKind,
@@ -50,18 +65,23 @@ import {
   issueStopOrder,
   isUnitUnlocked,
   orderUnitsAttackTarget,
+  orderUnitsGuard,
   orderUnitsHoldPosition,
   orderUnitsMove,
+  orderUnitsPatrol,
   orderUnitsRetreat,
   placeBuilding,
   queueUnitProduction,
   selectControlGroup,
+  setTacticalFormation,
+  setTacticalSpeed,
+  startFieldUpgrade,
   summarizeSurvivingForce,
   tickTactical,
   triggerPlayerAtomicStrike,
   triggerPlayerGeneralAbility,
 } from '../engine/tactical/tacticalEngine';
-import { IsometricBattleRenderer } from '../renderers/IsometricBattleRenderer';
+import { ArmedOrderMode, IsometricBattleRenderer } from '../renderers/IsometricBattleRenderer';
 import { audioService } from '../services/audioService';
 import { AfterActionModal } from './AfterActionModal';
 import {
@@ -70,6 +90,16 @@ import {
   getNextMissionInCampaign,
 } from '../data/annihilationCampaigns';
 import { recordMissionVictory } from '../services/campaignProgressService';
+import {
+  deleteTacticalSave,
+  listTacticalSaves,
+  loadTacticalBattle,
+  MAX_TACTICAL_SLOTS,
+  quickLoadTacticalBattle,
+  quickSaveTacticalBattle,
+  saveTacticalBattle,
+  TacticalSaveSlotMeta,
+} from '../services/tacticalSaveService';
 
 const BUILDABLE_KINDS: BuildingKind[] = [
   'supply_depot',
@@ -77,6 +107,17 @@ const BUILDABLE_KINDS: BuildingKind[] = [
   'armor_foundry',
   'artillery_battery',
   'bunker',
+];
+
+const FORMATION_ORDER: FormationKind[] = ['line', 'wedge', 'column', 'box'];
+const SPEED_STEPS: TacticalSpeed[] = [0.5, 1, 1.5, 2];
+const FIELD_UPGRADE_IDS: FieldUpgradeId[] = [
+  'infantry_weapons',
+  'composite_armor',
+  'field_logistics',
+  'forward_optics',
+  'fire_control',
+  'field_fortifications',
 ];
 
 type TouchMode = 'select' | 'order' | 'pan';
@@ -90,6 +131,9 @@ export const TacticalView: React.FC = () => {
     muted,
     setMuted,
     quality,
+    panSpeed,
+    healthBarMode,
+    colorblindPalette,
     settingsOpen,
     setSettingsOpen,
     startSkirmishBattle,
@@ -106,15 +150,40 @@ export const TacticalView: React.FC = () => {
   const lastGroupTapRef = useRef<{ group: number; at: number }>({ group: 0, at: 0 });
   const fanfarePlayedRef = useRef(false);
   const pauseBeforeModalRef = useRef<boolean | null>(null);
+  const armedOrderRef = useRef<ArmedOrderMode>('none');
+  const colorblindRef = useRef<boolean>(colorblindPalette);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [touchMode, setTouchModeState] = useState<TouchMode>('select');
-  const [attackMoveArmed, setAttackMoveArmed] = useState(false);
+  const [armedOrderMode, setArmedOrderModeState] = useState<ArmedOrderMode>('none');
   const [mobileTab, setMobileTab] = useState<MobileDockTab>('cmd');
+  const [pauseMenuOpen, setPauseMenuOpen] = useState(false);
+  const [researchOpen, setResearchOpen] = useState(false);
   const [showRetreatConfirm, setConfirmRetreatOpen] = useState(false);
   const [showRetreatReport, setShowRetreatReport] = useState(false);
+  const [restartNonce, setRestartNonce] = useState(0);
+  const [savedSlots, setSavedSlots] = useState<TacticalSaveSlotMeta[]>(() => listTacticalSaves());
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [, setTick] = useState(0);
 
   const tTac = (key: string) => TACTICAL_I18N[lang][key] ?? TACTICAL_I18N.en[key] ?? key;
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMsg(null);
+      toastTimerRef.current = null;
+    }, 2400);
+  };
+
+  const setArmedOrderMode = (mode: ArmedOrderMode) => {
+    armedOrderRef.current = mode;
+    setArmedOrderModeState(mode);
+    rendererRef.current?.setArmedOrderMode(mode);
+  };
 
   const setTouchMode = (m: TouchMode) => {
     setTouchModeState(m);
@@ -122,19 +191,38 @@ export const TacticalView: React.FC = () => {
     audioService.playClick();
   };
 
-  // Sync live Graphics Quality changes from SettingsDrawer into PixiJS renderer
+  const refreshSavedSlots = () => {
+    setSavedSlots(listTacticalSaves());
+  };
+
+  // Sync live Graphics Quality & Accessibility Display Options into PixiJS renderer
   useEffect(() => {
     rendererRef.current?.setQuality(quality);
   }, [quality]);
 
-  // MED-13: Auto-pause simulation & block battle hotkeys whenever Settings or Retreat modals are open
-  const anyModalOpen = settingsOpen || showRetreatConfirm || showRetreatReport || Boolean(stateRef.current?.winner);
+  useEffect(() => {
+    colorblindRef.current = colorblindPalette;
+    rendererRef.current?.setDisplayOptions({
+      panSpeed,
+      healthBarMode,
+      colorblindPalette,
+    });
+  }, [panSpeed, healthBarMode, colorblindPalette]);
+
+  // MED-13: Auto-pause simulation & block battle hotkeys whenever Pause Menu, Settings, or Retreat modals are open
+  const anyModalOpen =
+    settingsOpen ||
+    pauseMenuOpen ||
+    showRetreatConfirm ||
+    showRetreatReport ||
+    Boolean(stateRef.current?.winner);
+
   useEffect(() => {
     const st = stateRef.current;
     rendererRef.current?.setHotkeysBlocked(anyModalOpen);
     if (!st || st.winner) return;
 
-    if (settingsOpen || showRetreatConfirm) {
+    if (settingsOpen || pauseMenuOpen || showRetreatConfirm) {
       if (pauseBeforeModalRef.current === null) {
         pauseBeforeModalRef.current = st.paused;
       }
@@ -145,7 +233,26 @@ export const TacticalView: React.FC = () => {
       pauseBeforeModalRef.current = null;
       setTick((t) => t + 1);
     }
-  }, [settingsOpen, showRetreatConfirm, showRetreatReport, anyModalOpen]);
+  }, [settingsOpen, pauseMenuOpen, showRetreatConfirm, showRetreatReport, anyModalOpen]);
+
+  const applyLoadedTacticalState = (loadedState: TacticalState) => {
+    stateRef.current = loadedState;
+    fanfarePlayedRef.current = Boolean(loadedState.winner);
+    pauseBeforeModalRef.current = null;
+    loadedState.paused = false;
+    setArmedOrderMode('none');
+    setPauseMenuOpen(false);
+    setResearchOpen(false);
+    setConfirmRetreatOpen(false);
+    setShowRetreatReport(false);
+    const hq = loadedState.buildings.find((b) => b.team === 'player' && b.kind === 'hq');
+    if (hq) {
+      rendererRef.current?.centerOnGrid(hq.gx + 1, hq.gy + 1);
+    }
+    audioService.playBuildComplete();
+    showToast(tTac('tactical.pause.loadedToast'));
+    setTick((t) => t + 1);
+  };
 
   useEffect(() => {
     const el = mountRef.current;
@@ -153,14 +260,26 @@ export const TacticalView: React.FC = () => {
 
     fanfarePlayedRef.current = false;
     pauseBeforeModalRef.current = null;
+    setPauseMenuOpen(false);
+    setResearchOpen(false);
     setConfirmRetreatOpen(false);
     setShowRetreatReport(false);
+    armedOrderRef.current = 'none';
+    setArmedOrderModeState('none');
 
     // Wire Audio 2.0 tactical music & biome ambient bed
     audioService.setMusicMode('tactical');
     audioService.setBiomeAmbience(activeTacticalConfig.biome);
 
-    const initial = createInitialTacticalState(activeTacticalConfig);
+    const storeSnapshot = useGameStore.getState();
+    let initial: TacticalState;
+    if (storeSnapshot.pendingLoadedTacticalState && restartNonce === 0) {
+      initial = storeSnapshot.pendingLoadedTacticalState;
+      storeSnapshot.clearPendingLoadedTacticalState();
+      initial.paused = false;
+    } else {
+      initial = createInitialTacticalState(activeTacticalConfig);
+    }
     stateRef.current = initial;
 
     const renderer = new IsometricBattleRenderer({
@@ -175,7 +294,7 @@ export const TacticalView: React.FC = () => {
       onRightClickGround: (gx, gy, attackMove) => {
         const st = stateRef.current;
         if (!st) return;
-        setAttackMoveArmed(false);
+        setArmedOrderMode('none');
         const selUnits = st.units.filter((u) => u.selected && u.team === 'player');
         if (selUnits.length > 0) {
           orderUnitsMove(
@@ -197,7 +316,7 @@ export const TacticalView: React.FC = () => {
       onRightClickEnemy: (entityId) => {
         const st = stateRef.current;
         if (!st) return;
-        setAttackMoveArmed(false);
+        setArmedOrderMode('none');
         const selUnits = st.units.filter((u) => u.selected && u.team === 'player');
         if (selUnits.length > 0) {
           orderUnitsAttackTarget(
@@ -206,6 +325,28 @@ export const TacticalView: React.FC = () => {
             entityId
           );
           audioService.playRadioAck();
+        }
+      },
+      onPatrolTargetClick: (gx, gy) => {
+        const st = stateRef.current;
+        if (!st) return;
+        setArmedOrderMode('none');
+        const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
+        if (selIds.length > 0) {
+          orderUnitsPatrol(st, selIds, gx, gy);
+          audioService.playRadioAck();
+          setTick((t) => t + 1);
+        }
+      },
+      onGuardTargetClick: (target) => {
+        const st = stateRef.current;
+        if (!st) return;
+        setArmedOrderMode('none');
+        const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
+        if (selIds.length > 0) {
+          orderUnitsGuard(st, selIds, target);
+          audioService.playRadioAck();
+          setTick((t) => t + 1);
         }
       },
       onPlaceBuildingClick: (gx, gy) => {
@@ -235,48 +376,98 @@ export const TacticalView: React.FC = () => {
     });
     rendererRef.current = renderer;
 
-    renderer.init(el, initial, useGameStore.getState().quality).then(() => {
+    renderer.init(el, initial, storeSnapshot.quality).then(() => {
+      const latestStore = useGameStore.getState();
+      renderer.setDisplayOptions({
+        panSpeed: latestStore.panSpeed,
+        healthBarMode: latestStore.healthBarMode,
+        colorblindPalette: latestStore.colorblindPalette,
+      });
       renderer.render(initial, 0.016);
     });
 
-    // Modern RTS Hybrid Hotkeys (CRIT-03):
+    // Modern RTS Hybrid Hotkeys (Complete AAA Control Suite):
     // WASD/Arrows pan camera (handled by renderer)
-    // Q = Attack-Move, X = Stop, R = Retreat to HQ, G = Hold Position, H = Focus HQ
-    // Ctrl+1..4 / 1..4 = Control Groups, Space = Pause, Esc = Cancel / Deselect
+    // Q = Attack-Move, P = Patrol, F = Guard, G = Hold Position, R = Retreat to HQ, X = Stop
+    // V = Cycle Formation (LINE/WEDGE/COLUMN/BOX), H = Focus HQ
+    // Ctrl+1..9 / 1..9 = Control Groups, -/+ = Tactical Speed (0.5x..2x)
+    // F5 = Quick-Save, F9 = Quick-Load, Space = Pause Toggle, Esc = Cancel / Pause Menu
     const onKeyDown = (e: KeyboardEvent) => {
       const st = stateRef.current;
       if (!st || st.winner) return;
-      const { settingsOpen: activeSettings } = useGameStore.getState();
-      if (settingsOpen || activeSettings) return;
+      const isSettingsOpen = useGameStore.getState().settingsOpen;
+      if (settingsOpen || isSettingsOpen) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       const key = e.key.toLowerCase();
 
-      // Allow Esc to close confirmation modal
-      if (key === 'escape') {
-        setConfirmRetreatOpen((prev) => {
-          if (prev) return false;
-          if (st.buildPlacementKind || st.abilityTargeting || st.atomicTargeting) {
-            st.buildPlacementKind = null;
-            st.abilityTargeting = false;
-            st.atomicTargeting = false;
-          } else {
-            for (const u of st.units) u.selected = false;
-            for (const b of st.buildings) b.selected = false;
-          }
-          setAttackMoveArmed(false);
-          renderer.setAttackMoveArmed(false);
-          setTick((t) => t + 1);
-          return false;
-        });
+      // Quick-Save [F5] & Quick-Load [F9] work even while Pause Menu is open
+      if (e.key === 'F5') {
+        e.preventDefault();
+        const res = quickSaveTacticalBattle(st);
+        refreshSavedSlots();
+        if (res.ok) {
+          audioService.playOrder();
+          showToast(TACTICAL_I18N[useGameStore.getState().lang]['tactical.pause.savedToast'] ?? 'BATTLE SAVED');
+        } else {
+          showToast(res.error ?? 'SAVE FAILED');
+        }
+        return;
+      }
+      if (e.key === 'F9') {
+        e.preventDefault();
+        const loaded = quickLoadTacticalBattle();
+        if (loaded) {
+          applyLoadedTacticalState(loaded.state);
+        }
         return;
       }
 
-      // Block all other battle hotkeys while Retreat modal is open
+      // Esc hierarchy: Retreat Confirm -> Research Drawer -> Pause Menu -> Cancel Armed/Targeting -> Deselect -> Open Pause Menu
+      if (key === 'escape') {
+        if (document.querySelector('[data-retreat-modal="true"]')) {
+          setConfirmRetreatOpen(false);
+          return;
+        }
+        if (document.querySelector('[data-research-modal="true"]')) {
+          setResearchOpen(false);
+          return;
+        }
+        if (document.querySelector('[data-pause-modal="true"]')) {
+          setPauseMenuOpen(false);
+          return;
+        }
+        if (
+          st.buildPlacementKind ||
+          st.abilityTargeting ||
+          st.atomicTargeting ||
+          armedOrderRef.current !== 'none'
+        ) {
+          st.buildPlacementKind = null;
+          st.abilityTargeting = false;
+          st.atomicTargeting = false;
+          setArmedOrderMode('none');
+          setTick((t) => t + 1);
+          return;
+        }
+        const hadSelection = st.units.some((u) => u.selected) || st.buildings.some((b) => b.selected);
+        if (hadSelection) {
+          for (const u of st.units) u.selected = false;
+          for (const b of st.buildings) b.selected = false;
+          setTick((t) => t + 1);
+          return;
+        }
+        refreshSavedSlots();
+        setPauseMenuOpen(true);
+        audioService.playClick();
+        return;
+      }
+
+      // Block all other battle hotkeys while any modal is open
       if (document.querySelector('[data-modal-open="true"]')) return;
 
-      if (key >= '1' && key <= '4') {
-        const grp = Number(key) as 1 | 2 | 3 | 4;
+      if (key >= '1' && key <= '9') {
+        const grp = Number(key) as ControlGroupNumber;
         if (e.ctrlKey || e.metaKey) {
           e.preventDefault();
           if (assignControlGroup(st, grp) > 0) {
@@ -301,22 +492,53 @@ export const TacticalView: React.FC = () => {
       if (key === 'q' && !e.ctrlKey && !e.metaKey) {
         const hasUnits = st.units.some((u) => u.selected && u.team === 'player');
         if (hasUnits) {
-          setAttackMoveArmed((prev) => {
-            const next = !prev;
-            renderer.setAttackMoveArmed(next);
-            return next;
-          });
+          const next: ArmedOrderMode = armedOrderRef.current === 'attack_move' ? 'none' : 'attack_move';
+          setArmedOrderMode(next);
           audioService.playClick();
         }
+      } else if (key === 'p' && !e.ctrlKey && !e.metaKey) {
+        const hasUnits = st.units.some((u) => u.selected && u.team === 'player');
+        if (hasUnits) {
+          const next: ArmedOrderMode = armedOrderRef.current === 'patrol' ? 'none' : 'patrol';
+          setArmedOrderMode(next);
+          audioService.playClick();
+        }
+      } else if (key === 'f' && !e.ctrlKey && !e.metaKey) {
+        const hasUnits = st.units.some((u) => u.selected && u.team === 'player');
+        if (hasUnits) {
+          const next: ArmedOrderMode = armedOrderRef.current === 'guard' ? 'none' : 'guard';
+          setArmedOrderMode(next);
+          audioService.playClick();
+        }
+      } else if (key === 'v' && !e.ctrlKey && !e.metaKey) {
+        const curIdx = FORMATION_ORDER.indexOf(st.formation ?? 'line');
+        const nextForm = FORMATION_ORDER[(curIdx + 1) % FORMATION_ORDER.length];
+        setTacticalFormation(st, nextForm);
+        audioService.playClick();
+        setTick((t) => t + 1);
+      } else if ((key === '-' || key === '_') && !e.ctrlKey && !e.metaKey) {
+        const curIdx = SPEED_STEPS.indexOf(st.gameSpeed ?? 1);
+        const nextSpd = SPEED_STEPS[Math.max(0, (curIdx < 0 ? 1 : curIdx) - 1)];
+        setTacticalSpeed(st, nextSpd);
+        audioService.playClick();
+        setTick((t) => t + 1);
+      } else if ((key === '=' || key === '+') && !e.ctrlKey && !e.metaKey) {
+        const curIdx = SPEED_STEPS.indexOf(st.gameSpeed ?? 1);
+        const nextSpd = SPEED_STEPS[Math.min(SPEED_STEPS.length - 1, (curIdx < 0 ? 1 : curIdx) + 1)];
+        setTacticalSpeed(st, nextSpd);
+        audioService.playClick();
+        setTick((t) => t + 1);
       } else if (key === 'x' && !e.ctrlKey && !e.metaKey) {
         const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
         if (selIds.length > 0) {
+          setArmedOrderMode('none');
           issueStopOrder(st, selIds);
           audioService.playRadioAck();
         }
       } else if (key === 'r' && !e.ctrlKey && !e.metaKey) {
         const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
         if (selIds.length > 0) {
+          setArmedOrderMode('none');
           orderUnitsRetreat(st, selIds);
           audioService.playRetreatWhistle();
           setTick((t) => t + 1);
@@ -324,6 +546,7 @@ export const TacticalView: React.FC = () => {
       } else if (key === 'g' && !e.ctrlKey && !e.metaKey) {
         const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
         if (selIds.length > 0) {
+          setArmedOrderMode('none');
           orderUnitsHoldPosition(st, selIds);
           audioService.playRadioAck();
           setTick((t) => t + 1);
@@ -365,6 +588,20 @@ export const TacticalView: React.FC = () => {
         if (ev.buildComplete) audioService.playBuildComplete();
         if (ev.unitReady) audioService.playUnitReady();
         if (ev.vetUp) audioService.playVeterancyUp();
+        if (ev.upgradeComplete) {
+          audioService.playVeterancyUp();
+          const lastUp = st.playerUpgrades[st.playerUpgrades.length - 1];
+          const upBp = lastUp ? FIELD_UPGRADE_BLUEPRINTS[lastUp] : null;
+          if (upBp) {
+            const curLang = useGameStore.getState().lang;
+            showToast(`${tText(upBp.name, curLang).toUpperCase()} — ${TACTICAL_I18N[curLang]['tactical.research.done']}`);
+          }
+        }
+        if (ev.enemyAbilityTriggered) {
+          audioService.playWarHorn();
+          const curLang = useGameStore.getState().lang;
+          showToast(curLang === 'th' ? 'เตือน: ศัตรูใช้ความสามารถแม่ทัพ!' : 'WARNING: HOSTILE COMMAND ABILITY!');
+        }
         audioService.setCombatIntensity(ev.combatIntensity);
 
         if (st.winner && !fanfarePlayedRef.current) {
@@ -386,8 +623,8 @@ export const TacticalView: React.FC = () => {
         if (hudAccum >= 0.14) {
           hudAccum = 0;
           const poly = renderer.getVisibleGridPolygon();
-          drawMinimap(minimapRef.current, st, poly);
-          drawMinimap(mobileMinimapRef.current, st, poly);
+          drawMinimap(minimapRef.current, st, poly, colorblindRef.current);
+          drawMinimap(mobileMinimapRef.current, st, poly, colorblindRef.current);
           setTick((t) => t + 1);
         }
       }
@@ -399,12 +636,16 @@ export const TacticalView: React.FC = () => {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       cancelAnimationFrame(rafId);
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
       renderer.destroy();
       rendererRef.current = null;
       audioService.setBiomeAmbience(null);
       audioService.setMusicMode(useGameStore.getState().strategic ? 'strategic' : 'homepage');
     };
-  }, [activeTacticalConfig]);
+  }, [activeTacticalConfig, restartNonce]);
 
   if (!activeTacticalConfig) return null;
   const st = stateRef.current;
@@ -435,6 +676,7 @@ export const TacticalView: React.FC = () => {
     if (!st) return;
     const ids = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
     if (ids.length > 0) {
+      setArmedOrderMode('none');
       issueStopOrder(st, ids);
       audioService.playRadioAck();
     }
@@ -444,6 +686,7 @@ export const TacticalView: React.FC = () => {
     if (!st) return;
     const ids = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
     if (ids.length > 0) {
+      setArmedOrderMode('none');
       orderUnitsHoldPosition(st, ids);
       audioService.playRadioAck();
       setTick((t) => t + 1);
@@ -454,13 +697,32 @@ export const TacticalView: React.FC = () => {
     if (!st) return;
     const ids = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
     if (ids.length > 0) {
+      setArmedOrderMode('none');
       orderUnitsRetreat(st, ids);
       audioService.playRetreatWhistle();
       setTick((t) => t + 1);
     }
   };
 
-  const handleControlGroupChip = (grp: 1 | 2 | 3 | 4) => {
+  const handleCycleFormation = () => {
+    if (!st) return;
+    const curIdx = FORMATION_ORDER.indexOf(st.formation ?? 'line');
+    const next = FORMATION_ORDER[(curIdx + 1) % FORMATION_ORDER.length];
+    setTacticalFormation(st, next);
+    audioService.playClick();
+    setTick((t) => t + 1);
+  };
+
+  const handleCycleSpeed = () => {
+    if (!st) return;
+    const curIdx = SPEED_STEPS.indexOf(st.gameSpeed ?? 1);
+    const next = SPEED_STEPS[(curIdx + 1) % SPEED_STEPS.length];
+    setTacticalSpeed(st, next);
+    audioService.playClick();
+    setTick((t) => t + 1);
+  };
+
+  const handleControlGroupChip = (grp: ControlGroupNumber) => {
     if (!st) return;
     const hasMembers = st.units.some((u) => u.team === 'player' && u.controlGroup === grp);
     const hasSelected = st.units.some((u) => u.team === 'player' && u.selected);
@@ -487,6 +749,7 @@ export const TacticalView: React.FC = () => {
     if (st.playerAbilityCooldown > 0 || st.playerMunitions < abilityMunitionsCost) return;
     st.buildPlacementKind = null;
     st.atomicTargeting = false;
+    setArmedOrderMode('none');
     if (
       playerDef.specialAbility.type === 'blitz_charge' ||
       playerDef.specialAbility.type === 'fortify_line' ||
@@ -506,9 +769,69 @@ export const TacticalView: React.FC = () => {
     if (!st || !st.config.playerAtomicUnlocked || st.playerAtomicUsed || st.pendingAtomicStrike) return;
     st.buildPlacementKind = null;
     st.abilityTargeting = false;
+    setArmedOrderMode('none');
     st.atomicTargeting = !st.atomicTargeting;
     audioService.playClick();
     setTick((t) => t + 1);
+  };
+
+  const handleStartUpgrade = (id: FieldUpgradeId) => {
+    if (!st) return;
+    if (startFieldUpgrade(st, 'player', id)) {
+      audioService.playOrder();
+      setTick((t) => t + 1);
+    }
+  };
+
+  const handleQuickSave = () => {
+    if (!st) return;
+    const res = quickSaveTacticalBattle(st);
+    refreshSavedSlots();
+    if (res.ok) {
+      audioService.playOrder();
+      showToast(tTac('tactical.pause.savedToast'));
+    } else {
+      showToast(res.error ?? 'SAVE FAILED');
+    }
+  };
+
+  const handleQuickLoad = () => {
+    const loaded = quickLoadTacticalBattle();
+    if (loaded) {
+      applyLoadedTacticalState(loaded.state);
+    }
+  };
+
+  const handleSaveSlot = (slotId: string) => {
+    if (!st) return;
+    const res = saveTacticalBattle(st, slotId);
+    refreshSavedSlots();
+    if (res.ok) {
+      audioService.playOrder();
+      showToast(tTac('tactical.pause.savedToast'));
+    } else {
+      showToast(res.error ?? 'SAVE FAILED');
+    }
+  };
+
+  const handleLoadSlot = (slotId: string) => {
+    const loaded = loadTacticalBattle(slotId);
+    if (loaded) {
+      applyLoadedTacticalState(loaded.state);
+    }
+  };
+
+  const handleDeleteSlot = (slotId: string) => {
+    if (deleteTacticalSave(slotId)) {
+      audioService.playClick();
+      refreshSavedSlots();
+    }
+  };
+
+  const handleRestartMatch = () => {
+    audioService.playOrder();
+    setPauseMenuOpen(false);
+    setRestartNonce((n) => n + 1);
   };
 
   const handleFinishBattle = (forcedRetreat = false) => {
@@ -545,6 +868,15 @@ export const TacticalView: React.FC = () => {
     if (!node) return tTac('tactical.techLocked');
     return `${tTac('tactical.techLocked')}: ${tText(node.name, lang)} (${node.id})`;
   };
+
+  // Show control groups 1..4 always + any populated groups 5..9 (tablet-safe width!)
+  const visibleControlGroups: ControlGroupNumber[] = st
+    ? ([1, 2, 3, 4, 5, 6, 7, 8, 9] as ControlGroupNumber[]).filter(
+        (g) => g <= 4 || st.units.some((u) => u.team === 'player' && u.controlGroup === g)
+      )
+    : [1, 2, 3, 4];
+
+  const quickSaveMeta = savedSlots.find((s) => s.id === 'quick') ?? null;
 
   return (
     <div className="h-[100dvh] w-full flex flex-col overflow-hidden bg-[#090d14] text-[#111111] select-none">
@@ -746,20 +1078,43 @@ export const TacticalView: React.FC = () => {
         <div className="flex items-stretch border-l-2 border-[#111111] shrink-0">
           {st && (
             <button
+              type="button"
+              data-testid="tactical-speed-btn"
+              onClick={handleCycleSpeed}
+              title="Game Speed (- / + to adjust)"
+              className={`px-2 border-r border-[#111111] font-mono-num text-[10px] font-black cursor-pointer transition-colors ${
+                (st.gameSpeed ?? 1) !== 1
+                  ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                  : 'bg-[#F4F2EC] hover:bg-[#111111] hover:text-white'
+              }`}
+            >
+              {st.gameSpeed ?? 1}×
+            </button>
+          )}
+          {st && (
+            <button
+              type="button"
+              data-testid="tactical-pause-btn"
               onClick={() => {
-                st.paused = !st.paused;
                 audioService.playClick();
-                setTick((t) => t + 1);
+                refreshSavedSlots();
+                setPauseMenuOpen((prev) => !prev);
               }}
-              className="px-2 md:px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
+              className={`px-2 md:px-2.5 border-r border-[#111111] cursor-pointer flex items-center gap-1 font-mono-num text-[10px] font-black uppercase ${
+                st.paused || pauseMenuOpen
+                  ? 'bg-[#111111] text-[#FAFAF7]'
+                  : 'hover:bg-[#111111] hover:text-white'
+              }`}
+              title="Pause & Save Menu (Esc) · Quick Pause (Space)"
               aria-label={st.paused ? 'Resume Battle' : 'Pause Battle'}
             >
-              {st.paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+              {st.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+              <span className="hidden md:inline">{st.paused ? 'PAUSED' : 'MENU'}</span>
             </button>
           )}
           <button
             onClick={toggleLang}
-            className="hidden sm:flex items-center px-2.5 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-white cursor-pointer"
+            className="hidden sm:flex items-center px-2 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-white cursor-pointer"
           >
             {lang === 'en' ? 'TH' : 'EN'}
           </button>
@@ -768,15 +1123,15 @@ export const TacticalView: React.FC = () => {
               audioService.playClick();
               setSettingsOpen(true);
             }}
-            className="px-2 md:px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer flex items-center"
-            title="Settings & Hotkeys"
+            className="px-2 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer flex items-center"
+            title="Settings & Accessibility"
             aria-label="Open Settings"
           >
             <Settings className="w-4 h-4" />
           </button>
           <button
             onClick={() => setMuted(audioService.toggleMute())}
-            className="hidden sm:flex items-center px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
+            className="hidden sm:flex items-center px-2 border-r border-[#111111] hover:bg-[#111111] hover:text-white cursor-pointer"
             aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
           >
             {muted ? <VolumeX className="w-4 h-4 text-[#D92B2B]" /> : <Volume2 className="w-4 h-4" />}
@@ -786,7 +1141,7 @@ export const TacticalView: React.FC = () => {
               audioService.playClick();
               setConfirmRetreatOpen(true);
             }}
-            className="px-2 md:px-3 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
+            className="px-2 md:px-2.5 bg-[#D92B2B] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{tText(UI_STRINGS.battle.retreat, lang)}</span>
@@ -798,96 +1153,211 @@ export const TacticalView: React.FC = () => {
       <div className="relative flex-1 min-h-0 w-full overflow-hidden">
         <div ref={mountRef} className="absolute inset-0 touch-none" />
 
+        {/* TRANSIENT SWISS TACTICAL NOTIFICATION TOAST */}
+        {toastMsg && (
+          <div
+            data-testid="tactical-toast"
+            className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30 px-4 py-1.5 border-2 border-[#111111] bg-[#111111] text-[#FAFAF7] font-mono-num text-[11px] font-black uppercase tracking-[0.12em] shadow-md"
+          >
+            {toastMsg}
+          </div>
+        )}
+
+        {/* ARMED TARGETING BANNER */}
+        {armedOrderMode !== 'none' && (
+          <div className="pointer-events-none absolute top-3 left-3 z-25 px-3 py-1 border-2 border-[#111111] bg-[#D92B2B] text-[#FAFAF7] font-mono-num text-[10px] font-black uppercase tracking-wider">
+            {armedOrderMode === 'patrol'
+              ? lang === 'th'
+                ? 'คลิกจุดปลายทางเพื่อลาดตระเวน (ESC ยกเลิก)'
+                : 'CLICK DESTINATION FOR PATROL ROUTE (ESC CANCEL)'
+              : armedOrderMode === 'guard'
+                ? lang === 'th'
+                  ? 'คลิกยูนิต/ฐาน/พื้นที่เพื่อคุ้มกัน (ESC ยกเลิก)'
+                  : 'CLICK ALLY OR GROUND TO GUARD (ESC CANCEL)'
+                : lang === 'th'
+                  ? 'คลิกจุดหมายเพื่อรุกโจมตี (ESC ยกเลิก)'
+                  : 'CLICK DESTINATION TO ATTACK-MOVE (ESC CANCEL)'}
+          </div>
+        )}
+
         {/* SWISS TOUCH-SCREEN & MODERN RTS HYBRID CONTROL STRIP */}
-        <div className="absolute bottom-2 left-2 right-2 z-20 flex items-center justify-between gap-2 pointer-events-none">
-          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+        <div className="absolute bottom-2 left-2 right-2 z-20 flex items-end justify-between gap-1.5 pointer-events-none">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1">
             <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
               <button
-                onClick={() => setTouchMode('select')}
-                className={`px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
-                  touchMode === 'select' && !attackMoveArmed ? 'bg-[#111111] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                type="button"
+                onClick={() => {
+                  setArmedOrderMode('none');
+                  setTouchMode('select');
+                }}
+                className={`px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                  touchMode === 'select' && armedOrderMode === 'none'
+                    ? 'bg-[#111111] text-[#FAFAF7]'
+                    : 'hover:bg-[#E8E4DA]'
                 }`}
               >
-                <MousePointer2 className="w-3.5 h-3.5" />
-                <span>{lang === 'th' ? 'เลือก' : 'SELECT'}</span>
+                <MousePointer2 className="w-3 h-3" />
+                <span>{lang === 'th' ? 'เลือก' : 'SEL'}</span>
               </button>
               <button
+                type="button"
+                data-testid="cmd-attack-move"
                 onClick={() => {
                   if (selectedUnits.length > 0) {
-                    setAttackMoveArmed((prev) => {
-                      const next = !prev;
-                      rendererRef.current?.setAttackMoveArmed(next);
-                      return next;
-                    });
+                    setArmedOrderMode(armedOrderMode === 'attack_move' ? 'none' : 'attack_move');
                     audioService.playClick();
                   } else {
                     setTouchMode('order');
                   }
                 }}
                 title="Attack-Move (Q or Shift+RMB)"
-                className={`px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
-                  touchMode === 'order' || attackMoveArmed ? 'bg-[#D92B2B] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                className={`px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                  touchMode === 'order' || armedOrderMode === 'attack_move'
+                    ? 'bg-[#D92B2B] text-[#FAFAF7]'
+                    : 'hover:bg-[#E8E4DA]'
                 }`}
               >
-                <Crosshair className="w-3.5 h-3.5" />
+                <Crosshair className="w-3 h-3" />
                 <span>{tTac('tactical.stance.attackMove')}</span>
               </button>
               <button
-                onClick={() => setTouchMode('pan')}
-                className={`px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
-                  touchMode === 'pan' ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                type="button"
+                data-testid="cmd-patrol"
+                disabled={selectedUnits.length === 0}
+                onClick={() => {
+                  setArmedOrderMode(armedOrderMode === 'patrol' ? 'none' : 'patrol');
+                  audioService.playClick();
+                }}
+                title="Patrol Route (P)"
+                className={`hidden sm:flex px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 disabled:opacity-35 cursor-pointer ${
+                  armedOrderMode === 'patrol'
+                    ? 'bg-[#0284C7] text-[#FAFAF7]'
+                    : 'bg-[#F4F2EC] hover:bg-[#0284C7] hover:text-white'
                 }`}
               >
-                <Hand className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{lang === 'th' ? 'เลื่อน' : 'PAN'}</span>
+                <Compass className="w-3 h-3" />
+                <span>{tTac('tactical.stance.patrol')}</span>
               </button>
               <button
-                onClick={handleSelectAllUnits}
-                className="px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
+                type="button"
+                data-testid="cmd-guard"
+                disabled={selectedUnits.length === 0}
+                onClick={() => {
+                  setArmedOrderMode(armedOrderMode === 'guard' ? 'none' : 'guard');
+                  audioService.playClick();
+                }}
+                title="Guard Area or Ally (F)"
+                className={`hidden sm:flex px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 disabled:opacity-35 cursor-pointer ${
+                  armedOrderMode === 'guard'
+                    ? 'bg-[#15803D] text-[#FAFAF7]'
+                    : 'bg-[#F4F2EC] hover:bg-[#15803D] hover:text-white'
+                }`}
               >
-                <Users className="w-3.5 h-3.5" />
-                <span>ALL</span>
+                <Eye className="w-3 h-3" />
+                <span>{tTac('tactical.stance.guard')}</span>
               </button>
               <button
+                type="button"
                 onClick={handleHoldSelected}
                 disabled={selectedUnits.length === 0}
-                className="hidden sm:flex px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#1B3B6F] hover:text-white disabled:opacity-35 cursor-pointer"
+                className="hidden sm:flex px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#1B3B6F] hover:text-white disabled:opacity-35 cursor-pointer"
                 title="Hold Position (G)"
               >
                 <Shield className="w-3 h-3" />
                 <span>{tTac('tactical.stance.hold')}</span>
               </button>
               <button
+                type="button"
                 onClick={handleRetreatSelected}
                 disabled={selectedUnits.length === 0}
-                className="hidden sm:flex px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#D92B2B] hover:text-white disabled:opacity-35 cursor-pointer"
+                className="hidden md:flex px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#D92B2B] hover:text-white disabled:opacity-35 cursor-pointer"
                 title="Retreat Selected Squads to HQ (R)"
               >
                 <Undo2 className="w-3 h-3" />
                 <span>{tTac('tactical.stance.retreat')}</span>
               </button>
               <button
+                type="button"
                 onClick={handleStopSelected}
                 disabled={selectedUnits.length === 0}
-                className="hidden md:flex px-2 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-35 cursor-pointer"
+                className="hidden xl:flex px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-35 cursor-pointer"
                 title="Stop Selected Units (X)"
               >
                 <Square className="w-3 h-3" />
                 <span>{tTac('tactical.stance.stop')}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setTouchMode('pan')}
+                className={`px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer ${
+                  touchMode === 'pan' ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'hover:bg-[#E8E4DA]'
+                }`}
+                title="Pan Mode"
+              >
+                <Hand className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={handleSelectAllUnits}
+                className="px-1.5 py-1.5 font-mono-num text-[10px] font-bold uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-white cursor-pointer"
+                title="Select All Friendly Units"
+              >
+                <Users className="w-3 h-3" />
+                <span>ALL</span>
+              </button>
             </div>
 
-            {/* Control Group Chips [1]..[4] */}
+            {/* Formation Cycle & Field Doctrine Research Strip */}
+            {st && (
+              <div className="flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+                <button
+                  type="button"
+                  data-testid="cmd-formation"
+                  onClick={handleCycleFormation}
+                  title="Cycle Formation (V): LINE / WEDGE / COLUMN / BOX"
+                  className="px-2 py-1.5 font-mono-num text-[10px] font-black uppercase flex items-center gap-1 bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+                >
+                  <LayoutGrid className="w-3 h-3 text-[#1B3B6F]" />
+                  <span>{tTac(`tactical.formation.${st.formation ?? 'line'}`)}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="cmd-research"
+                  onClick={() => {
+                    audioService.playClick();
+                    setResearchOpen((prev) => !prev);
+                  }}
+                  title={tTac('tactical.research.title')}
+                  className={`px-2 py-1.5 font-mono-num text-[10px] font-black uppercase flex items-center gap-1 cursor-pointer transition-colors ${
+                    researchOpen
+                      ? 'bg-[#111111] text-[#FAFAF7]'
+                      : st.playerActiveUpgrade
+                        ? 'bg-[#F59E0B] text-[#111111]'
+                        : 'bg-[#FAFAF7] hover:bg-[#1B3B6F] hover:text-[#FAFAF7]'
+                  }`}
+                >
+                  <FlaskConical className="w-3 h-3" />
+                  <span>
+                    {st.playerActiveUpgrade
+                      ? `${Math.ceil(st.playerActiveUpgrade.remainingSec)}S`
+                      : `${tTac('tactical.research.btn')} ${st.playerUpgrades.length}/6`}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Control Group Chips [1]..[4] + populated [5]..[9] */}
             {st && (
               <div className="hidden lg:flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
-                {([1, 2, 3, 4] as const).map((grp) => {
+                {visibleControlGroups.map((grp) => {
                   const count = st.units.filter((u) => u.team === 'player' && u.controlGroup === grp).length;
                   return (
                     <button
                       key={grp}
+                      type="button"
                       onClick={() => handleControlGroupChip(grp)}
                       title={`Control Group ${grp} (Ctrl+${grp} to assign, ${grp} to select)`}
-                      className={`px-2 py-1.5 font-mono-num text-[10px] font-black cursor-pointer ${
+                      className={`px-1.5 py-1.5 font-mono-num text-[10px] font-black cursor-pointer ${
                         count > 0 ? 'bg-[#1B3B6F] text-[#FAFAF7]' : 'bg-[#F4F2EC] text-[#525252] hover:bg-[#111111] hover:text-white'
                       }`}
                     >
@@ -899,17 +1369,19 @@ export const TacticalView: React.FC = () => {
             )}
           </div>
 
-          <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7]">
+          <div className="pointer-events-auto flex border-2 border-[#111111] divide-x divide-[#111111] bg-[#FAFAF7] shrink-0">
             <button
+              type="button"
               onClick={() => rendererRef.current?.zoomBy(1.2)}
-              className="w-8 h-8 md:w-9 md:h-9 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+              className="w-8 h-8 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
               aria-label="Zoom In"
             >
               <Plus className="w-4 h-4" />
             </button>
             <button
+              type="button"
               onClick={() => rendererRef.current?.zoomBy(0.84)}
-              className="w-8 h-8 md:w-9 md:h-9 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
+              className="w-8 h-8 flex items-center justify-center hover:bg-[#111111] hover:text-white cursor-pointer"
               aria-label="Zoom Out"
             >
               <Minus className="w-4 h-4" />
@@ -1329,10 +1801,291 @@ export const TacticalView: React.FC = () => {
         </footer>
       )}
 
+      {/* FIELD DOCTRINE RESEARCH MODAL (6 IN-MATCH UPGRADES) */}
+      {researchOpen && st && !st.winner && (
+        <div
+          data-research-modal="true"
+          className="fixed inset-0 z-35 bg-[#111111]/60 flex items-center justify-center p-3"
+          onClick={() => setResearchOpen(false)}
+        >
+          <div
+            data-testid="tactical-research-modal"
+            className="w-full max-w-2xl bg-[#FAFAF7] border-2 border-[#111111] text-[#111111] max-h-[85dvh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#111111] text-[#FAFAF7] px-4 py-2.5 border-b-2 border-[#111111] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <FlaskConical className="w-4 h-4 text-[#F59E0B]" />
+                <span className="font-display text-xs sm:text-sm font-black uppercase tracking-wider">
+                  {tTac('tactical.research.title')}
+                </span>
+              </div>
+              <div className="flex items-center gap-3 font-mono-num text-[10px]">
+                <span className="text-[#FDE68A] font-black">{Math.floor(st.playerMunitions)} AMMO</span>
+                <span className="text-[#5EEAD4] font-black">{Math.floor(st.playerFuel)} FUEL</span>
+                <button
+                  type="button"
+                  onClick={() => setResearchOpen(false)}
+                  className="p-1 hover:bg-[#D92B2B] cursor-pointer"
+                  aria-label="Close Research"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {FIELD_UPGRADE_IDS.map((uid) => {
+                const bp = FIELD_UPGRADE_BLUEPRINTS[uid];
+                const isDone = st.playerUpgrades.includes(uid);
+                const isActive = st.playerActiveUpgrade?.upgradeId === uid;
+                const anyActive = Boolean(st.playerActiveUpgrade);
+                const affordable =
+                  st.playerMunitions >= bp.munitionsCost && st.playerFuel >= bp.fuelCost;
+                const disabled = isDone || anyActive || !affordable;
+                const pct = isActive && st.playerActiveUpgrade
+                  ? Math.round(
+                      ((st.playerActiveUpgrade.totalSec - st.playerActiveUpgrade.remainingSec) /
+                        Math.max(1, st.playerActiveUpgrade.totalSec)) *
+                        100
+                    )
+                  : 0;
+                return (
+                  <button
+                    key={uid}
+                    type="button"
+                    data-testid={`research-upgrade-${uid}`}
+                    disabled={disabled}
+                    onClick={() => handleStartUpgrade(uid)}
+                    className={`p-3 border-2 border-[#111111] text-left transition-colors flex flex-col justify-between gap-2 ${
+                      isDone
+                        ? 'bg-[#DCFCE7] border-[#15803D] cursor-default'
+                        : isActive
+                          ? 'bg-[#FEF3C7] border-[#D97706] cursor-default'
+                          : disabled
+                            ? 'bg-[#F4F2EC] opacity-50 cursor-not-allowed'
+                            : 'bg-[#FAFAF7] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-xs font-black uppercase">
+                          {tText(bp.name, lang)}
+                        </span>
+                        {isDone ? (
+                          <span className="font-mono-num text-[9px] font-black uppercase text-[#15803D] flex items-center gap-0.5">
+                            <CheckCircle2 className="w-3 h-3" />
+                            {tTac('tactical.research.done')}
+                          </span>
+                        ) : isActive && st.playerActiveUpgrade ? (
+                          <span className="font-mono-num text-[9px] font-black uppercase text-[#B45309]">
+                            {tTac('tactical.research.active')} {Math.ceil(st.playerActiveUpgrade.remainingSec)}S
+                          </span>
+                        ) : (
+                          <span className="font-mono-num text-[9px] font-black opacity-80">
+                            {bp.researchTimeSec}S
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] opacity-85 mt-1 leading-snug">
+                        {tText(bp.summary, lang)}
+                      </p>
+                    </div>
+
+                    {isActive ? (
+                      <div className="w-full h-2 border border-[#111111] bg-[#FAFAF7]">
+                        <div className="h-full bg-[#D97706]" style={{ width: `${pct}%` }} />
+                      </div>
+                    ) : !isDone ? (
+                      <div className="flex items-center gap-2 font-mono-num text-[10px] font-black">
+                        {bp.munitionsCost > 0 && (
+                          <span className="px-1.5 py-0.5 bg-[#FEF3C7] text-[#92400E] border border-[#111111]">
+                            {bp.munitionsCost} AMMO
+                          </span>
+                        )}
+                        {bp.fuelCost > 0 && (
+                          <span className="px-1.5 py-0.5 bg-[#CCFBF1] text-[#115E59] border border-[#111111]">
+                            {bp.fuelCost} FUEL
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SWISS-EDITORIAL TACTICAL PAUSE & 5-SLOT SAVE/LOAD MENU */}
+      {pauseMenuOpen && st && !st.winner && (
+        <div
+          data-modal-open="true"
+          data-pause-modal="true"
+          className="fixed inset-0 z-40 bg-[#111111]/70 flex items-center justify-center p-3"
+          onClick={() => setPauseMenuOpen(false)}
+        >
+          <div
+            data-testid="tactical-pause-modal"
+            className="w-full max-w-xl bg-[#FAFAF7] border-2 border-[#111111] text-[#111111] max-h-[90dvh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#111111] text-[#FAFAF7] px-4 py-3 border-b-2 border-[#111111] flex items-center justify-between">
+              <div className="font-display text-sm font-black uppercase tracking-wider">
+                {tTac('tactical.pause.title')}
+              </div>
+              <button
+                type="button"
+                onClick={() => setPauseMenuOpen(false)}
+                className="p-1 hover:bg-[#D92B2B] cursor-pointer"
+                aria-label="Close Pause Menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {/* Primary Actions Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  data-testid="pause-resume-btn"
+                  onClick={() => {
+                    audioService.playClick();
+                    setPauseMenuOpen(false);
+                  }}
+                  className="py-2.5 px-3 border-2 border-[#111111] bg-[#1B3B6F] hover:bg-[#111111] text-[#FAFAF7] font-mono-num text-[11px] font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{tTac('tactical.pause.resume')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pause-quicksave-btn"
+                  onClick={handleQuickSave}
+                  className="py-2.5 px-3 border-2 border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-[11px] font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{tTac('tactical.pause.quickSave')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pause-quickload-btn"
+                  disabled={!quickSaveMeta}
+                  onClick={handleQuickLoad}
+                  className="py-2.5 px-3 border-2 border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] disabled:opacity-35 font-mono-num text-[11px] font-black uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{tTac('tactical.pause.quickLoad')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pause-restart-btn"
+                  onClick={handleRestartMatch}
+                  className="py-2 px-3 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-[10px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{tTac('tactical.pause.restart')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioService.playClick();
+                    setPauseMenuOpen(false);
+                    setSettingsOpen(true);
+                  }}
+                  className="py-2 px-3 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-[10px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span>{lang === 'th' ? 'ตั้งค่า' : 'SETTINGS'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioService.playClick();
+                    setPauseMenuOpen(false);
+                    setConfirmRetreatOpen(true);
+                  }}
+                  className="py-2 px-3 border border-[#111111] bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-mono-num text-[10px] font-bold uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{tText(UI_STRINGS.battle.retreat, lang)}</span>
+                </button>
+              </div>
+
+              {/* 5 Named Tactical Save Slots */}
+              <div className="border-t-2 border-[#111111] pt-3">
+                <div className="font-mono-num text-[10px] font-black uppercase tracking-[0.14em] text-[#525252] mb-2">
+                  {tTac('tactical.pause.saveSlots')}
+                </div>
+                <div className="border-2 border-[#111111] divide-y divide-[#111111] bg-[#F4F2EC]">
+                  {Array.from({ length: MAX_TACTICAL_SLOTS }, (_, i) => {
+                    const slotId = `slot_${i + 1}`;
+                    const meta = savedSlots.find((s) => s.id === slotId) ?? null;
+                    return (
+                      <div
+                        key={slotId}
+                        className="px-3 py-2 flex items-center justify-between gap-2 bg-[#FAFAF7]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-mono-num text-[10px] font-black uppercase flex items-center gap-1.5">
+                            <span className="px-1 py-0.5 bg-[#111111] text-[#FAFAF7]">0{i + 1}</span>
+                            <span className="truncate">
+                              {meta ? meta.name : tTac('tactical.pause.emptySlot')}
+                            </span>
+                          </div>
+                          {meta && (
+                            <div className="font-mono-num text-[9px] text-[#525252] truncate mt-0.5">
+                              {lang === 'th' ? meta.provinceNameTh : meta.provinceNameEn} ·{' '}
+                              {new Date(meta.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            data-testid={`tactical-save-${slotId}`}
+                            onClick={() => handleSaveSlot(slotId)}
+                            className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-[10px] font-black uppercase cursor-pointer"
+                          >
+                            {tTac('tactical.pause.saveHere')}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`tactical-load-${slotId}`}
+                            disabled={!meta}
+                            onClick={() => handleLoadSlot(slotId)}
+                            className="px-2 py-1 border border-[#111111] bg-[#1B3B6F] hover:bg-[#111111] text-[#FAFAF7] disabled:opacity-30 font-mono-num text-[10px] font-black uppercase cursor-pointer"
+                          >
+                            {tTac('tactical.pause.loadHere')}
+                          </button>
+                          {meta && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSlot(slotId)}
+                              className="p-1 border border-[#111111] bg-[#FAFAF7] hover:bg-[#D92B2B] hover:text-[#FAFAF7] cursor-pointer"
+                              aria-label={`Delete ${slotId}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* HIGH-10: EXPLICIT TACTICAL RETREAT CONFIRMATION MODAL */}
       {showRetreatConfirm && st && !st.winner && (
         <div
           data-modal-open="true"
+          data-retreat-modal="true"
           className="fixed inset-0 z-40 bg-[#111111]/70 flex items-center justify-center p-4"
           onClick={() => setConfirmRetreatOpen(false)}
         >
@@ -1450,11 +2203,16 @@ export const TacticalView: React.FC = () => {
 function drawMinimap(
   canvas: HTMLCanvasElement | null,
   st: TacticalState,
-  viewPoly: Point2D[] | null
+  viewPoly: Point2D[] | null,
+  colorblindPalette = false
 ): void {
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
+  const playerBldColor = colorblindPalette ? '#0EA5E9' : '#60A5FA';
+  const enemyColor = colorblindPalette ? '#F97316' : '#D92B2B';
+  const playerUnitColor = colorblindPalette ? '#38BDF8' : '#FAFAF7';
 
   const w = canvas.width;
   const h = canvas.height;
@@ -1504,20 +2262,20 @@ function drawMinimap(
     ctx.fillStyle = fill;
     ctx.fillRect(px - 2.2, py - 2.2, 4.4, 4.4);
     if (sec.owner) {
-      ctx.strokeStyle = sec.owner === 'player' ? '#E0F2FE' : '#EF4444';
+      ctx.strokeStyle = sec.owner === 'player' ? '#E0F2FE' : enemyColor;
       ctx.lineWidth = 1.1;
       ctx.strokeRect(px - 3, py - 3, 6, 6);
     }
   }
 
   for (const vp of st.victoryPoints) {
-    ctx.fillStyle = vp.owner === 'player' ? '#38BDF8' : vp.owner === 'enemy' ? '#D92B2B' : '#F4F2EC';
+    ctx.fillStyle = vp.owner === 'player' ? '#38BDF8' : vp.owner === 'enemy' ? enemyColor : '#F4F2EC';
     ctx.fillRect(vp.gx * sx - 2.5, vp.gy * sy - 2.5, 5, 5);
   }
 
   for (const b of st.buildings) {
     if (b.team === 'enemy' && st.cipherRevealTimer <= 0 && st.fog[b.gy * st.width + b.gx] === 0) continue;
-    ctx.fillStyle = b.team === 'player' ? '#60A5FA' : '#D92B2B';
+    ctx.fillStyle = b.team === 'player' ? playerBldColor : enemyColor;
     ctx.fillRect(b.gx * sx - 2, b.gy * sy - 2, 5, 5);
   }
 
@@ -1525,7 +2283,7 @@ function drawMinimap(
     const gx = Math.max(0, Math.min(st.width - 1, Math.round(u.x)));
     const gy = Math.max(0, Math.min(st.height - 1, Math.round(u.y)));
     if (u.team === 'enemy' && st.cipherRevealTimer <= 0 && st.fog[gy * st.width + gx] < 2) continue;
-    ctx.fillStyle = u.team === 'player' ? '#FAFAF7' : '#D92B2B';
+    ctx.fillStyle = u.team === 'player' ? playerUnitColor : enemyColor;
     ctx.fillRect(u.x * sx - 1.5, u.y * sy - 1.5, 3, 3);
   }
 

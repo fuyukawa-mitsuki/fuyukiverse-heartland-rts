@@ -9,7 +9,7 @@ import {
   resolveFactionArtSet,
 } from '../data/factionSprites';
 import { BiomeType } from '../data/worldMap';
-import type { GraphicsQuality } from '../store/gameStore';
+import type { GraphicsQuality, HealthBarMode } from '../store/gameStore';
 import {
   gridToIso,
   HALF_TILE_H,
@@ -27,6 +27,8 @@ import {
 } from '../engine/tactical/tacticalTypes';
 import { canPlaceBuilding, getBuildingCenter } from '../engine/tactical/tacticalEngine';
 
+export type ArmedOrderMode = 'none' | 'attack_move' | 'patrol' | 'guard';
+
 export interface IsometricRendererCallbacks {
   onSelectEntities: (unitIds: string[], buildingId: string | null) => void;
   onRightClickGround: (gx: number, gy: number, attackMove: boolean) => void;
@@ -34,6 +36,8 @@ export interface IsometricRendererCallbacks {
   onPlaceBuildingClick: (gx: number, gy: number) => void;
   onAbilityTargetClick: (gx: number, gy: number) => void;
   onAtomicTargetClick?: (gx: number, gy: number) => void;
+  onPatrolTargetClick?: (gx: number, gy: number) => void;
+  onGuardTargetClick?: (target: { entityId?: string; x: number; y: number }) => void;
 }
 
 interface BiomeTheme {
@@ -289,9 +293,12 @@ export class IsometricBattleRenderer {
   private camScale = 0.92;
 
   private quality: GraphicsQuality = 'high';
+  private panSpeed = 1.0;
+  private healthBarMode: HealthBarMode = 'always';
+  private colorblindPalette = false;
   private weatherParticles: WeatherParticle[] = [];
   private touchMode: 'select' | 'order' | 'pan' = 'select';
-  private attackMoveArmed = false;
+  private armedOrderMode: ArmedOrderMode = 'none';
   private activePointers = new Map<number, { x: number; y: number }>();
   private pinchStartDist = 0;
   private pinchStartScale = 1;
@@ -408,6 +415,16 @@ export class IsometricBattleRenderer {
     }
   }
 
+  public setDisplayOptions(opts: {
+    panSpeed?: number;
+    healthBarMode?: HealthBarMode;
+    colorblindPalette?: boolean;
+  }): void {
+    if (typeof opts.panSpeed === 'number') this.panSpeed = Math.max(0.5, Math.min(2.0, opts.panSpeed));
+    if (opts.healthBarMode) this.healthBarMode = opts.healthBarMode;
+    if (typeof opts.colorblindPalette === 'boolean') this.colorblindPalette = opts.colorblindPalette;
+  }
+
   public setHotkeysBlocked(blocked: boolean): void {
     this.hotkeysBlocked = blocked;
     if (blocked) {
@@ -417,11 +434,15 @@ export class IsometricBattleRenderer {
     }
   }
 
-  public setAttackMoveArmed(armed: boolean): void {
-    this.attackMoveArmed = armed;
+  public setArmedOrderMode(mode: ArmedOrderMode): void {
+    this.armedOrderMode = mode;
     if (this.initialized && this.app.canvas) {
-      this.app.canvas.style.cursor = armed ? 'crosshair' : 'default';
+      this.app.canvas.style.cursor = mode !== 'none' ? 'crosshair' : 'default';
     }
+  }
+
+  public setAttackMoveArmed(armed: boolean): void {
+    this.setArmedOrderMode(armed ? 'attack_move' : 'none');
   }
 
   private clampCamera(): void {
@@ -1175,9 +1196,44 @@ export class IsometricBattleRenderer {
         return;
       }
 
+      const dispatchArmedOrder = (gx: number, gy: number): boolean => {
+        if (this.armedOrderMode === 'none') return false;
+        const mode = this.armedOrderMode;
+        this.armedOrderMode = 'none';
+        canvas.style.cursor = 'default';
+        if (mode === 'patrol') {
+          this.callbacks.onPatrolTargetClick?.(gx, gy);
+          return true;
+        }
+        if (mode === 'guard') {
+          const st = this.latestState;
+          let entityId: string | undefined;
+          if (st) {
+            const allyUnit = st.units.find(
+              (u) => u.team === 'player' && u.hp > 0 && !u.dead && Math.hypot(u.x - gx, u.y - gy) <= 1.4
+            );
+            if (allyUnit) {
+              entityId = allyUnit.id;
+            } else {
+              const allyBld = st.buildings.find((b) => {
+                if (b.team !== 'player' || b.hp <= 0) return false;
+                const bc = getBuildingCenter(b);
+                const fp = BUILDING_BLUEPRINTS[b.kind].footprint * 0.5 + 0.6;
+                return Math.hypot(bc.x - gx, bc.y - gy) <= fp;
+              });
+              if (allyBld) entityId = allyBld.id;
+            }
+          }
+          this.callbacks.onGuardTargetClick?.({ entityId, x: gx, y: gy });
+          return true;
+        }
+        this.handleOrderClick(gx, gy, true);
+        return true;
+      };
+
       // RMB: Clean Move/Disengage (or Shift+RMB = Attack-Move, or Attack on enemy)
       if (e.pointerType === 'mouse' && e.button === 2) {
-        this.attackMoveArmed = false;
+        this.armedOrderMode = 'none';
         canvas.style.cursor = 'default';
         this.handleOrderClick(grid.x, grid.y, e.shiftKey);
         return;
@@ -1202,8 +1258,11 @@ export class IsometricBattleRenderer {
           this.worldStart = { x: this.camX, y: this.camY };
           return;
         }
-        if (this.touchMode === 'order' || this.attackMoveArmed) {
-          this.attackMoveArmed = false;
+        if (this.armedOrderMode !== 'none') {
+          dispatchArmedOrder(grid.x, grid.y);
+          return;
+        }
+        if (this.touchMode === 'order') {
           this.handleOrderClick(grid.x, grid.y, true);
           return;
         }
@@ -1223,10 +1282,8 @@ export class IsometricBattleRenderer {
         this.callbacks.onAbilityTargetClick(grid.x, grid.y);
         return;
       }
-      if (this.attackMoveArmed) {
-        this.attackMoveArmed = false;
-        canvas.style.cursor = 'default';
-        this.handleOrderClick(grid.x, grid.y, true);
+      if (this.armedOrderMode !== 'none') {
+        dispatchArmedOrder(grid.x, grid.y);
         return;
       }
 
@@ -1511,7 +1568,7 @@ export class IsometricBattleRenderer {
       if (this.keysDown.has('a') || this.keysDown.has('arrowleft')) ix += 1;
       if (this.keysDown.has('d') || this.keysDown.has('arrowright')) ix -= 1;
 
-      const maxSpeed = 760; // px/sec
+      const maxSpeed = 760 * this.panSpeed; // px/sec scaled by Accessibility Pan Speed
       if (ix !== 0 || iy !== 0) {
         const len = Math.hypot(ix, iy);
         const targetVx = (ix / len) * maxSpeed;
@@ -1563,17 +1620,22 @@ export class IsometricBattleRenderer {
       }
     }
 
-    // 2. Selected Unit Order Arrows, Weapon Range Rings & Production Rally Lines
+    const teamPlayerHex = this.colorblindPalette ? 0x0ea5e9 : 0x38bdf8;
+    const teamEnemyHex = this.colorblindPalette ? 0xf97316 : 0xef4444;
+    const hpPlayerHex = this.colorblindPalette ? 0x0ea5e9 : 0x22c55e;
+    const hpEnemyHex = this.colorblindPalette ? 0xf97316 : 0xef4444;
+
+    // 2. Selected Unit Order Arrows, Patrol Routes, Guard Tethers, Weapon Range Rings & Rally Lines
     this.orderLayer.clear();
     for (const b of state.buildings) {
       if (!b.selected || b.team !== 'player' || BUILDING_BLUEPRINTS[b.kind].trainableUnits.length === 0) continue;
       const bc = getBuildingCenter(b);
       const from = gridToIso(bc.x, bc.y);
       const to = gridToIso(b.rallyPoint.x, b.rallyPoint.y);
-      this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: 0x38bdf8, width: 2, alpha: 0.75 });
-      this.orderLayer.circle(to.x, to.y, 5).fill({ color: 0x38bdf8, alpha: 0.85 });
+      this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: teamPlayerHex, width: 2, alpha: 0.75 });
+      this.orderLayer.circle(to.x, to.y, 5).fill({ color: teamPlayerHex, alpha: 0.85 });
       this.orderLayer.moveTo(to.x, to.y).lineTo(to.x, to.y - 16).stroke({ color: 0xfafaf7, width: 1.6 });
-      this.orderLayer.poly([to.x, to.y - 16, to.x + 11, to.y - 12, to.x, to.y - 8]).fill(0x38bdf8);
+      this.orderLayer.poly([to.x, to.y - 16, to.x + 11, to.y - 12, to.x, to.y - 8]).fill(teamPlayerHex);
     }
     for (const u of state.units) {
       if (!u.selected || u.team !== 'player' || u.hp <= 0) continue;
@@ -1582,14 +1644,26 @@ export class IsometricBattleRenderer {
       const range = UNIT_BLUEPRINTS[u.kind].range;
       this.orderLayer
         .ellipse(from.x, from.y, range * HALF_TILE_W * 0.95, range * HALF_TILE_H * 0.95)
-        .stroke({ color: u.stance === 'hold' ? 0x38bdf8 : 0xfef08a, width: 1.2, alpha: 0.28 });
+        .stroke({ color: u.stance === 'hold' ? teamPlayerHex : 0xfef08a, width: 1.2, alpha: 0.28 });
 
-      const dest = u.path.length > 0 ? u.path[u.path.length - 1] : null;
-      if (dest) {
-        const to = gridToIso(dest.x, dest.y);
-        const lineCol = u.stance === 'retreat' ? 0xf59e0b : u.attackMoveTarget ? 0xef4444 : 0x38bdf8;
-        this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: lineCol, width: 1.5, alpha: 0.6 });
-        this.orderLayer.circle(to.x, to.y, 4).stroke({ color: lineCol, width: 1.5, alpha: 0.85 });
+      if (u.stance === 'patrol' && u.patrolOrigin && u.patrolTarget) {
+        const pA = gridToIso(u.patrolOrigin.x, u.patrolOrigin.y);
+        const pB = gridToIso(u.patrolTarget.x, u.patrolTarget.y);
+        this.orderLayer.moveTo(pA.x, pA.y).lineTo(pB.x, pB.y).stroke({ color: 0x14b8a6, width: 2, alpha: 0.75 });
+        this.orderLayer.poly([pA.x, pA.y - 5, pA.x + 5, pA.y, pA.x, pA.y + 5, pA.x - 5, pA.y]).fill({ color: 0x14b8a6, alpha: 0.85 });
+        this.orderLayer.poly([pB.x, pB.y - 5, pB.x + 5, pB.y, pB.x, pB.y + 5, pB.x - 5, pB.y]).fill({ color: 0x14b8a6, alpha: 0.85 });
+      } else if (u.stance === 'guard' && u.guardAnchor) {
+        const gIso = gridToIso(u.guardAnchor.x, u.guardAnchor.y);
+        this.orderLayer.moveTo(from.x, from.y).lineTo(gIso.x, gIso.y).stroke({ color: 0xf59e0b, width: 1.8, alpha: 0.75 });
+        this.orderLayer.ellipse(gIso.x, gIso.y, 18, 9).stroke({ color: 0xf59e0b, width: 1.6, alpha: 0.8 });
+      } else {
+        const dest = u.path.length > 0 ? u.path[u.path.length - 1] : null;
+        if (dest) {
+          const to = gridToIso(dest.x, dest.y);
+          const lineCol = u.stance === 'retreat' ? 0xf59e0b : u.attackMoveTarget ? teamEnemyHex : teamPlayerHex;
+          this.orderLayer.moveTo(from.x, from.y).lineTo(to.x, to.y).stroke({ color: lineCol, width: 1.5, alpha: 0.6 });
+          this.orderLayer.circle(to.x, to.y, 4).stroke({ color: lineCol, width: 1.5, alpha: 0.85 });
+        }
       }
     }
 
@@ -1877,13 +1951,21 @@ export class IsometricBattleRenderer {
         }
       }
 
-      // Faction pennant + crisp Swiss health / build bar
+      // Faction pennant + crisp Swiss health / build bar (respects healthBarMode & colorblindPalette)
       const barY = b.kind === 'hq' ? -68 : b.kind === 'bunker' || b.kind === 'supply_depot' ? -44 : -60;
       const hpPct = Math.max(0, b.hp / b.maxHp);
+      const showBldBar =
+        this.healthBarMode === 'always' ||
+        b.selected ||
+        b.buildProgress < 1 ||
+        b.queue.length > 0 ||
+        (this.healthBarMode === 'damaged' && hpPct < 0.995);
       node.hudG.clear();
-      node.hudG.rect(-28, barY, 8, 6).fill(col).stroke({ color: 0x111111, width: 1 });
-      node.hudG.rect(-18, barY, 44, 6).fill(0x111111);
-      node.hudG.rect(-17, barY + 1, 42 * hpPct, 4).fill(b.team === 'player' ? 0x22c55e : 0xef4444);
+      if (showBldBar) {
+        node.hudG.rect(-28, barY, 8, 6).fill(col).stroke({ color: 0x111111, width: 1 });
+        node.hudG.rect(-18, barY, 44, 6).fill(0x111111);
+        node.hudG.rect(-17, barY + 1, 42 * hpPct, 4).fill(b.team === 'player' ? hpPlayerHex : hpEnemyHex);
+      }
 
       if (b.buildProgress < 1) {
         node.hudG.rect(-18, barY + 8, 44, 4).fill(0x111111);
@@ -1892,7 +1974,7 @@ export class IsometricBattleRenderer {
         const q = b.queue[0];
         const prog = 1 - q.remainingSec / q.totalSec;
         node.hudG.rect(-18, barY + 8, 44, 4).fill(0x111111);
-        node.hudG.rect(-17, barY + 9, 42 * prog, 2).fill(0x38bdf8);
+        node.hudG.rect(-17, barY + 9, 42 * prog, 2).fill(teamPlayerHex);
       }
     }
     for (const [id, node] of this.buildingNodes) {
@@ -1917,7 +1999,13 @@ export class IsometricBattleRenderer {
       if (!visible) continue;
 
       const iso = gridToIso(u.x, u.y);
-      const col = u.team === 'player' ? playerColor : enemyColor;
+      const col = this.colorblindPalette
+        ? u.team === 'player'
+          ? teamPlayerHex
+          : teamEnemyHex
+        : u.team === 'player'
+          ? playerColor
+          : enemyColor;
       const isAir = u.kind === 'air_recon';
 
       const isMoving = u.path.length > 0;
@@ -1941,9 +2029,17 @@ export class IsometricBattleRenderer {
       // Subtle faction ground ring
       node.baseG.ellipse(0, 3, shadowRx - 2, (shadowRx - 2) * 0.48).stroke({ color: col, width: 1.4, alpha: 0.55 });
       if (u.selected) {
+        const selCol =
+          u.stance === 'hold'
+            ? teamPlayerHex
+            : u.stance === 'patrol'
+              ? 0x14b8a6
+              : u.stance === 'guard' || u.stance === 'retreat'
+                ? 0xf59e0b
+                : 0xfef08a;
         node.baseG
           .ellipse(0, 2, shadowRx + 5, (shadowRx + 5) * 0.52)
-          .stroke({ color: u.stance === 'hold' ? 0x38bdf8 : u.stance === 'retreat' ? 0xf59e0b : 0xfef08a, width: 2.3 });
+          .stroke({ color: selCol, width: 2.3 });
       }
 
       const targetW =
@@ -1989,10 +2085,16 @@ export class IsometricBattleRenderer {
       // Faction pennant, Health bar, Suppression bar & Cover Shield
       const barY = isAir ? -56 : u.kind === 'medium_tank' || u.kind === 'artillery' ? -40 : -34;
       const hpPct = Math.max(0, u.hp / u.maxHp);
+      const showUnitBar =
+        this.healthBarMode === 'always' ||
+        u.selected ||
+        (this.healthBarMode === 'damaged' && hpPct < 0.995);
       node.hudG.clear();
-      node.hudG.rect(-19, barY, 6, 5).fill(col).stroke({ color: 0x111111, width: 1 });
-      node.hudG.rect(-12, barY, 30, 5).fill(0x111111);
-      node.hudG.rect(-11, barY + 1, 28 * hpPct, 3).fill(u.team === 'player' ? 0x22c55e : 0xef4444);
+      if (showUnitBar) {
+        node.hudG.rect(-19, barY, 6, 5).fill(col).stroke({ color: 0x111111, width: 1 });
+        node.hudG.rect(-12, barY, 30, 5).fill(0x111111);
+        node.hudG.rect(-11, barY + 1, 28 * hpPct, 3).fill(u.team === 'player' ? hpPlayerHex : hpEnemyHex);
+      }
 
       if (u.suppression >= 30) {
         node.hudG.rect(-12, barY + 6, 30, 3).fill(0x111111);
@@ -2013,6 +2115,8 @@ export class IsometricBattleRenderer {
       if (u.team === 'player' && u.controlGroup) labelParts.push(`[${u.controlGroup}]`);
       if (u.stance === 'hold') labelParts.push('HLD');
       else if (u.stance === 'retreat') labelParts.push('RET');
+      else if (u.stance === 'patrol') labelParts.push('PTR');
+      else if (u.stance === 'guard') labelParts.push('GRD');
       if (u.vetRank > 0) labelParts.push('★'.repeat(u.vetRank));
       const badgeStr = labelParts.join(' ');
       if (badgeStr.length > 0) {

@@ -12,6 +12,7 @@ import {
 import { getFactionCombatModifiers } from '../engine/strategic/autoResolve';
 import type {
   TacticalBattleConfig as BaseTacticalBattleConfig,
+  TacticalState,
   UnitKind,
 } from '../engine/tactical/tacticalTypes';
 import type { StrategicMapMode } from '../renderers/StrategicMapRenderer';
@@ -27,6 +28,7 @@ export type Screen =
 export type ScreenMode = Screen;
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type AiDifficulty = 'recruit' | 'commander' | 'marshal';
+export type HealthBarMode = 'always' | 'damaged' | 'selected';
 export type TacticalMapPreset =
   | 'standard'
   | 'river_crossing'
@@ -111,6 +113,9 @@ interface PersistedSettings {
   muted: boolean;
   lang: Language;
   aiDifficulty: AiDifficulty;
+  panSpeed: number;
+  healthBarMode: HealthBarMode;
+  colorblindPalette: boolean;
 }
 
 function detectDefaultQuality(): GraphicsQuality {
@@ -126,6 +131,9 @@ function loadSettings(): PersistedSettings {
     muted: false,
     lang: 'en',
     aiDifficulty: 'commander',
+    panSpeed: 1.0,
+    healthBarMode: 'always',
+    colorblindPalette: false,
   };
   if (typeof window === 'undefined') return fallback;
   try {
@@ -149,10 +157,21 @@ function loadSettings(): PersistedSettings {
       parsed.aiDifficulty === 'marshal'
         ? parsed.aiDifficulty
         : fallback.aiDifficulty;
+    const panSpeed =
+      typeof parsed.panSpeed === 'number' && Number.isFinite(parsed.panSpeed)
+        ? Math.max(0.5, Math.min(2.0, parsed.panSpeed))
+        : fallback.panSpeed;
+    const healthBarMode: HealthBarMode =
+      parsed.healthBarMode === 'always' ||
+      parsed.healthBarMode === 'damaged' ||
+      parsed.healthBarMode === 'selected'
+        ? parsed.healthBarMode
+        : fallback.healthBarMode;
+    const colorblindPalette = Boolean(parsed.colorblindPalette);
 
     audioService.setVolumes(volumes);
     audioService.setMuted(muted);
-    return { quality, volumes, muted, lang, aiDifficulty };
+    return { quality, volumes, muted, lang, aiDifficulty, panSpeed, healthBarMode, colorblindPalette };
   } catch {
     return fallback;
   }
@@ -222,6 +241,9 @@ export interface GameStore {
   muted: boolean;
   quality: GraphicsQuality;
   aiDifficulty: AiDifficulty;
+  panSpeed: number;
+  healthBarMode: HealthBarMode;
+  colorblindPalette: boolean;
   volumes: AudioVolumes;
   settingsOpen: boolean;
   fieldManualOpen: boolean;
@@ -232,6 +254,7 @@ export interface GameStore {
   selectedArmyId: string | null;
   mapMode: StrategicMapMode;
   activeTacticalConfig: TacticalBattleConfig | null;
+  pendingLoadedTacticalState: TacticalState | null;
   annihilationHubTab: AnnihilationHubTab;
   /** Monotonic revision counter to trigger React HUD refreshes on mutable sim ticks */
   rev: number;
@@ -241,6 +264,9 @@ export interface GameStore {
   setMuted: (muted: boolean) => void;
   setQuality: (quality: GraphicsQuality) => void;
   setAiDifficulty: (difficulty: AiDifficulty) => void;
+  setPanSpeed: (speed: number) => void;
+  setHealthBarMode: (mode: HealthBarMode) => void;
+  setColorblindPalette: (enabled: boolean) => void;
   setAudioVolumes: (volumes: Partial<AudioVolumes>) => void;
   setSettingsOpen: (open: boolean) => void;
   setFieldManualOpen: (open: boolean) => void;
@@ -267,6 +293,8 @@ export interface GameStore {
     dispatch?: DispatchTransition
   ) => void;
   startQuickFlashpoint: (preset: QuickFlashpointPreset) => void;
+  resumeSavedTacticalBattle: (savedState: TacticalState) => void;
+  clearPendingLoadedTacticalState: () => void;
   applyTacticalResult: (result: TacticalResultPayload) => void;
   exitTacticalToStrategic: () => void;
   returnToAnnihilationHub: (tab?: AnnihilationHubTab) => void;
@@ -281,6 +309,9 @@ export const useGameStore = create<GameStore>((set, get) => {
       muted: overrides?.muted ?? cur.muted,
       lang: overrides?.lang ?? cur.lang,
       aiDifficulty: overrides?.aiDifficulty ?? cur.aiDifficulty,
+      panSpeed: overrides?.panSpeed ?? cur.panSpeed,
+      healthBarMode: overrides?.healthBarMode ?? cur.healthBarMode,
+      colorblindPalette: overrides?.colorblindPalette ?? cur.colorblindPalette,
     });
   };
 
@@ -290,6 +321,9 @@ export const useGameStore = create<GameStore>((set, get) => {
     muted: initialSettings.muted,
     quality: initialSettings.quality,
     aiDifficulty: initialSettings.aiDifficulty,
+    panSpeed: initialSettings.panSpeed,
+    healthBarMode: initialSettings.healthBarMode,
+    colorblindPalette: initialSettings.colorblindPalette,
     volumes: initialSettings.volumes,
     settingsOpen: false,
     fieldManualOpen: false,
@@ -300,6 +334,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     selectedArmyId: null,
     mapMode: 'political',
     activeTacticalConfig: null,
+    pendingLoadedTacticalState: null,
     annihilationHubTab: 'campaign',
     rev: 0,
 
@@ -325,6 +360,19 @@ export const useGameStore = create<GameStore>((set, get) => {
       persistCurrentSettings({ aiDifficulty });
       set({ aiDifficulty });
     },
+    setPanSpeed: (rawSpeed) => {
+      const panSpeed = Math.max(0.5, Math.min(2.0, Math.round(rawSpeed * 10) / 10));
+      persistCurrentSettings({ panSpeed });
+      set({ panSpeed });
+    },
+    setHealthBarMode: (healthBarMode) => {
+      persistCurrentSettings({ healthBarMode });
+      set({ healthBarMode });
+    },
+    setColorblindPalette: (colorblindPalette) => {
+      persistCurrentSettings({ colorblindPalette });
+      set({ colorblindPalette });
+    },
     setAudioVolumes: (partial) => {
       const nextVolumes: AudioVolumes = {
         ...get().volumes,
@@ -338,6 +386,15 @@ export const useGameStore = create<GameStore>((set, get) => {
     setFieldManualOpen: (open) => set({ fieldManualOpen: open }),
     clearDispatchTransition: () => set({ dispatchTransition: null }),
     setAnnihilationHubTab: (annihilationHubTab) => set({ annihilationHubTab }),
+    resumeSavedTacticalBattle: (savedState) => {
+      set((s) => ({
+        pendingLoadedTacticalState: savedState,
+        activeTacticalConfig: { ...savedState.config },
+        screen: 'tactical',
+        rev: s.rev + 1,
+      }));
+    },
+    clearPendingLoadedTacticalState: () => set({ pendingLoadedTacticalState: null }),
 
     goToScreen: (screen) => set({ screen }),
 

@@ -4,8 +4,13 @@ import { generateIsometricMap } from './mapGenerator';
 import {
   BUILDING_BLUEPRINTS,
   BuildingKind,
+  ControlGroupNumber,
+  FIELD_UPGRADE_BLUEPRINTS,
+  FieldUpgradeId,
+  FormationKind,
   TacticalBattleConfig,
   TacticalBuilding,
+  TacticalSpeed,
   TacticalState,
   TacticalTeam,
   TacticalTickEvents,
@@ -22,6 +27,54 @@ function normalizeAngle(angle: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
   while (a < -Math.PI) a += Math.PI * 2;
   return a;
+}
+
+export function hasFieldUpgrade(state: TacticalState, team: TacticalTeam, upgradeId: FieldUpgradeId): boolean {
+  const list = team === 'player' ? state.playerUpgrades : state.enemyUpgrades;
+  return Array.isArray(list) && list.includes(upgradeId);
+}
+
+export function getUnitEffectiveVision(state: TacticalState, team: TacticalTeam, kind: UnitKind): number {
+  const base = UNIT_BLUEPRINTS[kind].vision;
+  const cfgBonus = team === 'player' ? (state.config.playerVisionBonus ?? 0) : (state.config.enemyVisionBonus ?? 0);
+  const opticsBonus = hasFieldUpgrade(state, team, 'forward_optics') ? 2 : 0;
+  return base + cfgBonus + opticsBonus;
+}
+
+export function getUnitEffectiveRange(state: TacticalState, team: TacticalTeam, kind: UnitKind): number {
+  const base = UNIT_BLUEPRINTS[kind].range;
+  if ((kind === 'anti_tank' || kind === 'artillery') && hasFieldUpgrade(state, team, 'forward_optics')) {
+    return base * 1.15;
+  }
+  return base;
+}
+
+export function rebuildWalkabilityCache(state: TacticalState): Uint8Array {
+  const total = state.width * state.height;
+  let cache = state.walkabilityCache;
+  if (!cache || cache.length !== total) {
+    cache = new Uint8Array(total);
+    state.walkabilityCache = cache;
+  }
+  for (let i = 0; i < total; i++) {
+    const tile = state.tiles[i];
+    cache[i] = tile === 'rock' || tile === 'water' ? 0 : 1;
+  }
+  for (const b of state.buildings) {
+    if (b.hp <= 0) continue;
+    const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
+    for (let dy = 0; dy < fp; dy++) {
+      const ty = b.gy + dy;
+      if (ty < 0 || ty >= state.height) continue;
+      for (let dx = 0; dx < fp; dx++) {
+        const tx = b.gx + dx;
+        if (tx < 0 || tx >= state.width) continue;
+        cache[ty * state.width + tx] = 0;
+      }
+    }
+  }
+  state.walkabilityDirty = false;
+  return cache;
 }
 
 export function getBuildingCenter(b: TacticalBuilding): Point2D {
@@ -43,10 +96,16 @@ export function isTileWalkable(
   buildingsOverride?: TacticalBuilding[]
 ): boolean {
   if (gx < 0 || gx >= state.width || gy < 0 || gy >= state.height) return false;
+  if (!buildingsOverride) {
+    const cache =
+      !state.walkabilityCache || state.walkabilityDirty || state.walkabilityCache.length !== state.width * state.height
+        ? rebuildWalkabilityCache(state)
+        : state.walkabilityCache;
+    return cache[gy * state.width + gx] === 1;
+  }
   const tile = state.tiles[gy * state.width + gx];
   if (tile === 'rock' || tile === 'water') return false;
-  const blds = buildingsOverride ?? state.buildings;
-  for (const b of blds) {
+  for (const b of buildingsOverride) {
     if (b.hp <= 0) continue;
     const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
     if (gx >= b.gx && gx < b.gx + fp && gy >= b.gy && gy < b.gy + fp) {
@@ -134,9 +193,10 @@ export function isEntityVisibleToTeam(
 
   // Enemy vision check (prevents AI/enemy units from blind-firing outside their sight)
   const visionBonus = state.config.enemyVisionBonus ?? 0;
+  const opticsBonus = hasFieldUpgrade(state, 'enemy', 'forward_optics') ? 2 : 0;
   for (const u of state.units) {
     if (u.team !== 'enemy' || u.hp <= 0 || u.dead) continue;
-    const vis = UNIT_BLUEPRINTS[u.kind].vision + visionBonus;
+    const vis = UNIT_BLUEPRINTS[u.kind].vision + visionBonus + opticsBonus;
     if (Math.hypot(u.x - x, u.y - y) <= vis) return true;
   }
   for (const b of state.buildings) {
@@ -470,6 +530,8 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     fogVersion: 0,
     elapsedSec: 0,
     paused: false,
+    gameSpeed: 1,
+    formation: 'line',
     playerRequisition: config.playerStartingReq ?? 320 + reqBonus,
     enemyRequisition: config.enemyStartingReq ?? 300 + reqBonus,
     playerMunitions: 80 + Math.round(reqBonus * 0.25),
@@ -486,16 +548,38 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
       munitions: (hqBp.munitionsPerSec ?? 0.35) * enemyMotorMult,
       fuel: (hqBp.fuelPerSec ?? 0.2) * enemyMotorMult,
     },
+    playerUpgrades: [],
+    enemyUpgrades: [],
+    playerActiveUpgrade: null,
+    enemyActiveUpgrade: null,
     playerTickets: startTickets,
     enemyTickets: startTickets,
     maxPlayerTickets: startTickets,
     maxEnemyTickets: startTickets,
     playerAbilityCooldown: 5,
     playerBlitzTimer: 0,
+    enemyAbilityCooldown: 18,
+    enemyBlitzTimer: 0,
     cipherRevealTimer: 0,
     playerAtomicUsed: false,
     atomicTargeting: false,
     pendingAtomicStrike: null,
+    enemyMemory: {
+      lastSeenPlayerPos: null,
+      observedPlayerKinds: {
+        infantry: 0,
+        anti_tank: 0,
+        mechanized: 0,
+        medium_tank: 0,
+        artillery: 0,
+        air_recon: 0,
+      },
+      underAttackPos: null,
+      underAttackTimer: 0,
+      scoutCursor: 0,
+      nextThinkSec:
+        config.aiDifficulty === 'recruit' ? 3.0 : config.aiDifficulty === 'marshal' ? 0.9 : 1.5,
+    },
     units,
     buildings,
     victoryPoints: usesVictoryTowers ? map.victoryPoints : [],
@@ -520,13 +604,55 @@ export function createInitialTacticalState(config: TacticalBattleConfig): Tactic
     abilityTargeting: false,
     winner: null,
     nextId,
+    walkabilityDirty: true,
   };
 
+  rebuildWalkabilityCache(state);
   for (const u of state.units) {
     u.inCover = UNIT_BLUEPRINTS[u.kind].armorClass !== 'air' && isTileCover(state, u.x, u.y);
   }
   updateFogOfWar(state);
   return state;
+}
+
+export function setTacticalFormation(state: TacticalState, formation: FormationKind): void {
+  state.formation = formation;
+}
+
+export function setTacticalSpeed(state: TacticalState, speed: TacticalSpeed): void {
+  state.gameSpeed = speed;
+}
+
+export function startFieldUpgrade(
+  state: TacticalState,
+  team: TacticalTeam,
+  upgradeId: FieldUpgradeId
+): boolean {
+  const bp = FIELD_UPGRADE_BLUEPRINTS[upgradeId];
+  if (!bp) return false;
+  const completed = team === 'player' ? state.playerUpgrades : state.enemyUpgrades;
+  const active = team === 'player' ? state.playerActiveUpgrade : state.enemyActiveUpgrade;
+  if (completed.includes(upgradeId) || active !== null) return false;
+
+  const hasReadyHQ = state.buildings.some(
+    (b) => b.team === team && b.kind === 'hq' && b.hp > 0 && b.buildProgress >= 1
+  );
+  if (!hasReadyHQ) return false;
+
+  if (!canAffordCost(state, team, 0, bp.munitionsCost, bp.fuelCost)) return false;
+  deductCost(state, team, 0, bp.munitionsCost, bp.fuelCost);
+
+  const research = {
+    upgradeId,
+    remainingSec: bp.researchTimeSec,
+    totalSec: bp.researchTimeSec,
+  };
+  if (team === 'player') {
+    state.playerActiveUpgrade = research;
+  } else {
+    state.enemyActiveUpgrade = research;
+  }
+  return true;
 }
 
 export function placeBuilding(
@@ -540,6 +666,8 @@ export function placeBuilding(
   const bp = BUILDING_BLUEPRINTS[kind];
   deductCost(state, team, bp.cost, bp.munitionsCost, bp.fuelCost);
 
+  const fortMult = hasFieldUpgrade(state, team, 'field_fortifications') ? 1.35 : 1.0;
+  const maxHp = Math.round(bp.maxHp * fortMult);
   const factionId = team === 'player' ? state.config.playerFaction : state.config.enemyFaction;
   state.buildings.push({
     id: `bld_${state.nextId++}`,
@@ -548,8 +676,8 @@ export function placeBuilding(
     kind,
     gx,
     gy,
-    hp: Math.round(bp.maxHp * 0.25),
-    maxHp: bp.maxHp,
+    hp: Math.round(maxHp * 0.25),
+    maxHp,
     cooldown: 0,
     queue: [],
     rallyPoint: {
@@ -560,6 +688,7 @@ export function placeBuilding(
     buildProgress: 0.05,
   });
 
+  state.walkabilityDirty = true;
   if (team === 'player') {
     state.buildPlacementKind = null;
   }
@@ -589,33 +718,265 @@ export function queueUnitProduction(state: TacticalState, buildingId: string, un
   return true;
 }
 
+const FORMATION_ROLE_RANK: Record<UnitKind, number> = {
+  medium_tank: 0,
+  mechanized: 1,
+  infantry: 2,
+  anti_tank: 3,
+  artillery: 4,
+  air_recon: 5,
+};
+
+/**
+ * Computes heading-aligned tactical formation destination coordinates for a squad.
+ * Heavy armor leads front ranks; infantry forms the middle; AT & artillery trail safely behind.
+ */
+export function computeFormationSlots(
+  state: TacticalState,
+  units: TacticalUnit[],
+  targetX: number,
+  targetY: number,
+  formation: FormationKind
+): Map<string, Point2D> {
+  const slots = new Map<string, Point2D>();
+  const tx = Math.max(1, Math.min(state.width - 2, targetX));
+  const ty = Math.max(1, Math.min(state.height - 2, targetY));
+
+  if (units.length === 0) return slots;
+  if (units.length === 1) {
+    slots.set(units[0].id, { x: tx, y: ty });
+    return slots;
+  }
+
+  let cx = 0;
+  let cy = 0;
+  for (const u of units) {
+    cx += u.x;
+    cy += u.y;
+  }
+  cx /= units.length;
+  cy /= units.length;
+
+  let fwdX = tx - cx;
+  let fwdY = ty - cy;
+  const fLen = Math.hypot(fwdX, fwdY);
+  if (fLen < 0.01) {
+    fwdX = 0.7071;
+    fwdY = -0.7071;
+  } else {
+    fwdX /= fLen;
+    fwdY /= fLen;
+  }
+  const rightX = -fwdY;
+  const rightY = fwdX;
+
+  const sorted = [...units].sort((a, b) => FORMATION_ROLE_RANK[a.kind] - FORMATION_ROLE_RANK[b.kind]);
+  const n = sorted.length;
+  const spacing = 1.25;
+
+  for (let i = 0; i < n; i++) {
+    const u = sorted[i];
+    let localRight = 0;
+    let localFwd = 0;
+
+    if (formation === 'line') {
+      const cols = Math.min(6, Math.max(2, Math.ceil(n / 2)));
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      const rowCount = Math.min(cols, n - row * cols);
+      localRight = (col - (rowCount - 1) / 2) * spacing;
+      localFwd = (0.5 - row) * spacing;
+    } else if (formation === 'wedge') {
+      if (i === 0) {
+        localRight = 0;
+        localFwd = spacing * 0.9;
+      } else {
+        const rank = Math.ceil(i / 2);
+        const side = i % 2 === 1 ? -1 : 1;
+        localRight = side * rank * spacing * 0.85;
+        localFwd = (0.9 - rank * 0.9) * spacing;
+      }
+    } else if (formation === 'column') {
+      const cols = 2;
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      localRight = (col - 0.5) * spacing * 0.95;
+      localFwd = (1 - row) * spacing * 0.95;
+    } else {
+      // 'box' perimeter/grid formation
+      const cols = Math.ceil(Math.sqrt(n));
+      const rows = Math.ceil(n / cols);
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      localRight = (col - (cols - 1) / 2) * spacing;
+      localFwd = ((rows - 1) / 2 - row) * spacing;
+    }
+
+    const rawX = Math.max(1, Math.min(state.width - 2, tx + rightX * localRight + fwdX * localFwd));
+    const rawY = Math.max(1, Math.min(state.height - 2, ty + rightY * localRight + fwdY * localFwd));
+    const isAir = UNIT_BLUEPRINTS[u.kind].armorClass === 'air';
+
+    if (isAir || isTileWalkable(state, Math.round(rawX), Math.round(rawY))) {
+      slots.set(u.id, { x: rawX, y: rawY });
+    } else {
+      const safe = findSafeSpawnPoint(state, rawX, rawY, false);
+      slots.set(u.id, safe);
+    }
+  }
+
+  return slots;
+}
+
 export function orderUnitsMove(
   state: TacticalState,
   unitIds: string[],
   targetX: number,
   targetY: number,
-  attackMove = true
+  attackMove = true,
+  formationOverride?: FormationKind
 ): void {
-  const tx = Math.max(1, Math.min(state.width - 2, targetX));
-  const ty = Math.max(1, Math.min(state.height - 2, targetY));
+  const activeUnits = unitIds
+    .map((uid) => state.units.find((unit) => unit.id === uid && unit.hp > 0 && !unit.dead))
+    .filter((u): u is TacticalUnit => Boolean(u));
+  if (activeUnits.length === 0) return;
 
-  unitIds.forEach((uid, idx) => {
-    const u = state.units.find((unit) => unit.id === uid && unit.hp > 0 && !unit.dead);
-    if (!u) return;
-    const angle = (idx / Math.max(1, unitIds.length)) * Math.PI * 2;
-    const spread = unitIds.length > 1 ? 0.9 : 0;
-    const gx = Math.max(1, Math.min(state.width - 2, tx + Math.cos(angle) * spread));
-    const gy = Math.max(1, Math.min(state.height - 2, ty + Math.sin(angle) * spread));
+  const formation = formationOverride ?? state.formation ?? 'line';
+  const slots = computeFormationSlots(state, activeUnits, targetX, targetY, formation);
+
+  for (const u of activeUnits) {
+    const dest = slots.get(u.id) ?? {
+      x: Math.max(1, Math.min(state.width - 2, targetX)),
+      y: Math.max(1, Math.min(state.height - 2, targetY)),
+    };
 
     u.stance = 'normal';
     u.targetEntityId = null;
-    u.attackMoveTarget = attackMove ? { x: gx, y: gy } : null;
+    u.patrolOrigin = null;
+    u.patrolTarget = null;
+    u.guardEntityId = null;
+    u.guardAnchor = null;
+    u.attackMoveTarget = attackMove ? { x: dest.x, y: dest.y } : null;
+
     if (UNIT_BLUEPRINTS[u.kind].armorClass === 'air') {
-      u.path = [{ x: gx, y: gy }];
+      u.path = [{ x: dest.x, y: dest.y }];
     } else {
-      u.path = findGridPath(u.x, u.y, gx, gy, state.width, state.height, (x, y) => isTileWalkable(state, x, y));
+      u.path = findGridPath(u.x, u.y, dest.x, dest.y, state.width, state.height, (x, y) => isTileWalkable(state, x, y));
     }
-  });
+  }
+}
+
+export function orderUnitsPatrol(
+  state: TacticalState,
+  unitIds: string[],
+  targetX: number,
+  targetY: number
+): number {
+  const activeUnits = unitIds
+    .map((uid) => state.units.find((unit) => unit.id === uid && unit.hp > 0 && !unit.dead))
+    .filter((u): u is TacticalUnit => Boolean(u));
+  if (activeUnits.length === 0) return 0;
+
+  const slots = computeFormationSlots(state, activeUnits, targetX, targetY, state.formation ?? 'line');
+  let count = 0;
+
+  for (const u of activeUnits) {
+    const dest = slots.get(u.id) ?? {
+      x: Math.max(1, Math.min(state.width - 2, targetX)),
+      y: Math.max(1, Math.min(state.height - 2, targetY)),
+    };
+    u.stance = 'patrol';
+    u.targetEntityId = null;
+    u.guardEntityId = null;
+    u.guardAnchor = null;
+    u.patrolOrigin = { x: u.x, y: u.y };
+    u.patrolTarget = { x: dest.x, y: dest.y };
+    u.patrolLeg = 'to_target';
+    u.attackMoveTarget = { x: dest.x, y: dest.y };
+
+    if (UNIT_BLUEPRINTS[u.kind].armorClass === 'air') {
+      u.path = [{ x: dest.x, y: dest.y }];
+    } else {
+      u.path = findGridPath(u.x, u.y, dest.x, dest.y, state.width, state.height, (x, y) => isTileWalkable(state, x, y));
+    }
+    count++;
+    state.floatingCallouts.push({
+      id: `fc_${state.nextId++}`,
+      x: u.x,
+      y: u.y,
+      text: 'PATROL',
+      color: 0x14b8a6,
+      life: 0.9,
+      maxLife: 0.9,
+    });
+  }
+  return count;
+}
+
+export function orderUnitsGuard(
+  state: TacticalState,
+  unitIds: string[],
+  target: { entityId?: string; x?: number; y?: number }
+): number {
+  const activeUnits = unitIds
+    .map((uid) => state.units.find((unit) => unit.id === uid && unit.hp > 0 && !unit.dead))
+    .filter((u): u is TacticalUnit => Boolean(u));
+  if (activeUnits.length === 0) return 0;
+
+  let anchor: Point2D | null = null;
+  let entityId: string | null = null;
+
+  if (target.entityId) {
+    const tu = state.units.find((u) => u.id === target.entityId && u.hp > 0 && !u.dead);
+    if (tu) {
+      entityId = tu.id;
+      anchor = { x: tu.x, y: tu.y };
+    } else {
+      const tb = state.buildings.find((b) => b.id === target.entityId && b.hp > 0);
+      if (tb) {
+        entityId = tb.id;
+        anchor = getBuildingCenter(tb);
+      }
+    }
+  }
+  if (!anchor && typeof target.x === 'number' && typeof target.y === 'number') {
+    anchor = {
+      x: Math.max(1, Math.min(state.width - 2, target.x)),
+      y: Math.max(1, Math.min(state.height - 2, target.y)),
+    };
+  }
+  if (!anchor) return 0;
+
+  const slots = computeFormationSlots(state, activeUnits, anchor.x, anchor.y, 'box');
+  let count = 0;
+
+  for (const u of activeUnits) {
+    if (entityId === u.id) continue;
+    const dest = slots.get(u.id) ?? anchor;
+    u.stance = 'guard';
+    u.targetEntityId = null;
+    u.patrolOrigin = null;
+    u.patrolTarget = null;
+    u.guardEntityId = entityId;
+    u.guardAnchor = { x: anchor.x, y: anchor.y };
+    u.attackMoveTarget = { x: dest.x, y: dest.y };
+
+    if (UNIT_BLUEPRINTS[u.kind].armorClass === 'air') {
+      u.path = [{ x: dest.x, y: dest.y }];
+    } else {
+      u.path = findGridPath(u.x, u.y, dest.x, dest.y, state.width, state.height, (x, y) => isTileWalkable(state, x, y));
+    }
+    count++;
+    state.floatingCallouts.push({
+      id: `fc_${state.nextId++}`,
+      x: u.x,
+      y: u.y,
+      text: 'GUARD',
+      color: 0xf59e0b,
+      life: 0.9,
+      maxLife: 0.9,
+    });
+  }
+  return count;
 }
 
 export function issueStopOrder(state: TacticalState, unitIds: string[]): void {
@@ -626,6 +987,10 @@ export function issueStopOrder(state: TacticalState, unitIds: string[]): void {
     u.path = [];
     u.targetEntityId = null;
     u.attackMoveTarget = null;
+    u.patrolOrigin = null;
+    u.patrolTarget = null;
+    u.guardEntityId = null;
+    u.guardAnchor = null;
   }
 }
 
@@ -638,6 +1003,10 @@ export function orderUnitsHoldPosition(state: TacticalState, unitIds: string[], 
     u.path = [];
     u.targetEntityId = null;
     u.attackMoveTarget = null;
+    u.patrolOrigin = null;
+    u.patrolTarget = null;
+    u.guardEntityId = null;
+    u.guardAnchor = null;
     count++;
     state.floatingCallouts.push({
       id: `fc_${state.nextId++}`,
@@ -682,6 +1051,10 @@ export function orderUnitsRetreat(state: TacticalState, unitIds: string[]): numb
     u.stance = 'retreat';
     u.targetEntityId = null;
     u.attackMoveTarget = null;
+    u.patrolOrigin = null;
+    u.patrolTarget = null;
+    u.guardEntityId = null;
+    u.guardAnchor = null;
     u.suppression = 0;
 
     if (UNIT_BLUEPRINTS[u.kind].armorClass === 'air') {
@@ -706,7 +1079,7 @@ export function orderUnitsRetreat(state: TacticalState, unitIds: string[]): numb
   return count;
 }
 
-export function assignControlGroup(state: TacticalState, group: 1 | 2 | 3 | 4): number {
+export function assignControlGroup(state: TacticalState, group: ControlGroupNumber): number {
   const selected = state.units.filter((u) => u.team === 'player' && u.selected && u.hp > 0 && !u.dead);
   if (selected.length === 0) return 0;
   for (const u of state.units) {
@@ -720,7 +1093,10 @@ export function assignControlGroup(state: TacticalState, group: 1 | 2 | 3 | 4): 
   return selected.length;
 }
 
-export function selectControlGroup(state: TacticalState, group: 1 | 2 | 3 | 4): { count: number; centroid: Point2D | null } {
+export function selectControlGroup(
+  state: TacticalState,
+  group: ControlGroupNumber
+): { count: number; centroid: Point2D | null } {
   const members = state.units.filter((u) => u.team === 'player' && u.controlGroup === group && u.hp > 0 && !u.dead);
   if (members.length === 0) return { count: 0, centroid: null };
   for (const b of state.buildings) b.selected = false;
@@ -739,7 +1115,13 @@ export function orderUnitsAttackTarget(state: TacticalState, unitIds: string[], 
   for (const uid of unitIds) {
     const u = state.units.find((unit) => unit.id === uid && unit.hp > 0 && !unit.dead);
     if (!u) continue;
-    if (u.stance === 'retreat') u.stance = 'normal';
+    if (u.stance === 'retreat' || u.stance === 'patrol' || u.stance === 'guard') {
+      u.stance = 'normal';
+    }
+    u.patrolOrigin = null;
+    u.patrolTarget = null;
+    u.guardEntityId = null;
+    u.guardAnchor = null;
     u.targetEntityId = targetEntityId;
     u.attackMoveTarget = null;
     u.path = [];
@@ -747,19 +1129,45 @@ export function orderUnitsAttackTarget(state: TacticalState, unitIds: string[], 
   }
 }
 
-export function triggerPlayerGeneralAbility(state: TacticalState, targetX: number, targetY: number): boolean {
-  if (state.playerAbilityCooldown > 0) return false;
-  const munitionsCost = getGeneralAbilityMunitionsCost(state.config.playerFaction);
-  if (state.playerMunitions < munitionsCost) return false;
-  const fac = FACTIONS[state.config.playerFaction];
+export function triggerTeamGeneralAbility(
+  state: TacticalState,
+  team: TacticalTeam,
+  targetX: number,
+  targetY: number
+): boolean {
+  const cooldown = team === 'player' ? state.playerAbilityCooldown : state.enemyAbilityCooldown;
+  if (cooldown > 0) return false;
+
+  const factionId = team === 'player' ? state.config.playerFaction : state.config.enemyFaction;
+  const munitionsCost = getGeneralAbilityMunitionsCost(factionId);
+  const currentMunitions = team === 'player' ? state.playerMunitions : state.enemyMunitions;
+  if (currentMunitions < munitionsCost) return false;
+
+  const fac = FACTIONS[factionId];
   const ab = fac.specialAbility;
-  state.playerMunitions = Math.max(0, state.playerMunitions - munitionsCost);
-  state.playerAbilityCooldown = ab.cooldownSec;
-  state.abilityTargeting = false;
+  const cdMult = hasFieldUpgrade(state, team, 'fire_control') ? 0.85 : 1.0;
+
+  deductCost(state, team, 0, munitionsCost, 0);
+  if (team === 'player') {
+    state.playerAbilityCooldown = Math.round(ab.cooldownSec * cdMult);
+    state.abilityTargeting = false;
+  } else {
+    state.enemyAbilityCooldown = Math.round(ab.cooldownSec * cdMult);
+  }
+
+  const enemyTeam: TacticalTeam = team === 'player' ? 'enemy' : 'player';
 
   if (ab.type === 'cipher_reveal') {
-    state.cipherRevealTimer = 14;
-    updateFogOfWar(state);
+    if (team === 'player') {
+      state.cipherRevealTimer = 14;
+      updateFogOfWar(state);
+    } else {
+      // Enemy decrypts player movements & focuses last known player centroid
+      const pUnits = state.units.filter((u) => u.team === 'player' && u.hp > 0 && !u.dead);
+      if (pUnits.length > 0) {
+        state.enemyMemory.lastSeenPlayerPos = { x: pUnits[0].x, y: pUnits[0].y };
+      }
+    }
     state.particles.push({
       id: `pt_${state.nextId++}`,
       x: targetX,
@@ -768,15 +1176,15 @@ export function triggerPlayerGeneralAbility(state: TacticalState, targetX: numbe
       maxRadius: 10,
       life: 1.2,
       maxLife: 1.2,
-      color: 0x38bdf8,
+      color: team === 'player' ? 0x38bdf8 : 0xef4444,
       isShockwave: true,
     });
     state.floatingCallouts.push({
       id: `fc_${state.nextId++}`,
       x: targetX,
       y: targetY,
-      text: 'CIPHER RECON',
-      color: 0x38bdf8,
+      text: team === 'player' ? 'CIPHER RECON' : 'ENEMY RECON!',
+      color: team === 'player' ? 0x38bdf8 : 0xef4444,
       life: 1.6,
       maxLife: 1.6,
     });
@@ -784,9 +1192,10 @@ export function triggerPlayerGeneralAbility(state: TacticalState, targetX: numbe
   }
 
   if (ab.type === 'blitz_charge') {
-    state.playerBlitzTimer = 12;
+    if (team === 'player') state.playerBlitzTimer = 12;
+    else state.enemyBlitzTimer = 12;
     for (const u of state.units) {
-      if (u.team === 'player') u.suppression = 0;
+      if (u.team === team) u.suppression = 0;
     }
     state.particles.push({
       id: `pt_${state.nextId++}`,
@@ -799,12 +1208,21 @@ export function triggerPlayerGeneralAbility(state: TacticalState, targetX: numbe
       color: 0xf59e0b,
       isShockwave: true,
     });
+    state.floatingCallouts.push({
+      id: `fc_${state.nextId++}`,
+      x: targetX,
+      y: targetY,
+      text: team === 'player' ? 'BLITZ CHARGE!' : 'ENEMY BLITZ!',
+      color: 0xf59e0b,
+      life: 1.4,
+      maxLife: 1.4,
+    });
     return true;
   }
 
   if (ab.type === 'fortify_line') {
     for (const u of state.units) {
-      if (u.team === 'player' && u.hp > 0 && !u.dead) {
+      if (u.team === team && u.hp > 0 && !u.dead) {
         u.hp = Math.min(u.maxHp, u.hp + u.maxHp * 0.45);
         u.suppression = 0;
       }
@@ -820,33 +1238,58 @@ export function triggerPlayerGeneralAbility(state: TacticalState, targetX: numbe
       color: 0x38bdf8,
       isShockwave: true,
     });
+    state.floatingCallouts.push({
+      id: `fc_${state.nextId++}`,
+      x: targetX,
+      y: targetY,
+      text: team === 'player' ? 'FORTIFY LINE!' : 'ENEMY FORTIFY!',
+      color: 0x38bdf8,
+      life: 1.4,
+      maxLife: 1.4,
+    });
     return true;
   }
 
   // artillery_barrage or air_strike -> AoE damage + suppression + craters + heavy screen shake
   const radius = ab.type === 'air_strike' ? 4.2 : 4.8;
-  const dmg = ab.type === 'air_strike' ? 145 : 120;
+  const baseDmg = ab.type === 'air_strike' ? 145 : 120;
+  const dmg = baseDmg * (hasFieldUpgrade(state, team, 'fire_control') ? 1.15 : 1.0);
 
   for (const u of state.units) {
-    if (u.team === 'enemy' && u.hp > 0 && !u.dead && Math.hypot(u.x - targetX, u.y - targetY) <= radius) {
+    if (u.team === enemyTeam && u.hp > 0 && !u.dead && Math.hypot(u.x - targetX, u.y - targetY) <= radius) {
       const dealt = u.inCover ? dmg * 0.7 : dmg;
       u.hp -= dealt;
       if (u.hp <= 0) u.dead = true;
-      state.metrics.damageDealt += dealt;
+      if (team === 'player') state.metrics.damageDealt += dealt;
       u.suppression = Math.min(100, u.suppression + 65);
     }
   }
   for (const b of state.buildings) {
     const bc = getBuildingCenter(b);
     const bHalf = BUILDING_BLUEPRINTS[b.kind].footprint * 0.5;
-    if (b.team === 'enemy' && b.hp > 0 && Math.hypot(bc.x - targetX, bc.y - targetY) <= radius + bHalf) {
+    if (b.team === enemyTeam && b.hp > 0 && Math.hypot(bc.x - targetX, bc.y - targetY) <= radius + bHalf) {
       const dealt = dmg * 1.25;
       b.hp -= dealt;
-      state.metrics.damageDealt += dealt;
+      if (team === 'player') {
+        state.metrics.damageDealt += dealt;
+        state.enemyMemory.underAttackPos = bc;
+        state.enemyMemory.underAttackTimer = 10;
+      }
     }
   }
 
   state.cameraShake = Math.min(14, state.cameraShake + 11);
+  if (team === 'enemy') {
+    state.floatingCallouts.push({
+      id: `fc_${state.nextId++}`,
+      x: targetX,
+      y: targetY,
+      text: ab.type === 'air_strike' ? 'ENEMY AIR STRIKE!' : 'ENEMY BARRAGE!',
+      color: 0xef4444,
+      life: 1.8,
+      maxLife: 1.8,
+    });
+  }
   for (let i = 0; i < 5; i++) {
     const ox = Math.cos(i * 1.3) * radius * 0.45;
     const oy = Math.sin(i * 1.3) * radius * 0.45;
@@ -864,6 +1307,10 @@ export function triggerPlayerGeneralAbility(state: TacticalState, targetX: numbe
     });
   }
   return true;
+}
+
+export function triggerPlayerGeneralAbility(state: TacticalState, targetX: number, targetY: number): boolean {
+  return triggerTeamGeneralAbility(state, 'player', targetX, targetY);
 }
 
 /**
@@ -909,6 +1356,7 @@ export function updateFogOfWar(state: TacticalState): void {
   }
 
   const visionBonus = state.config.playerVisionBonus ?? 0;
+  const opticsBonus = hasFieldUpgrade(state, 'player', 'forward_optics') ? 2 : 0;
 
   const reveal = (cx: number, cy: number, radius: number) => {
     const r = radius + visionBonus;
@@ -930,7 +1378,7 @@ export function updateFogOfWar(state: TacticalState): void {
 
   for (const u of state.units) {
     if (u.team === 'player' && u.hp > 0 && !u.dead) {
-      reveal(u.x, u.y, UNIT_BLUEPRINTS[u.kind].vision);
+      reveal(u.x, u.y, UNIT_BLUEPRINTS[u.kind].vision + opticsBonus);
     }
   }
   for (const b of state.buildings) {
@@ -961,6 +1409,81 @@ function isSupplyDepotOnResourceNode(state: TacticalState, b: TacticalBuilding):
   return false;
 }
 
+// Reusable uniform spatial hash grid (cellSize = 4 tiles) for O(1) neighbor queries in large battles
+const SPATIAL_CELL_SIZE = 4;
+const _spatialBuckets: TacticalUnit[][] = [];
+let _spatialCols = 0;
+let _spatialRows = 0;
+
+function rebuildSpatialGrid(state: TacticalState): void {
+  const cols = Math.ceil(state.width / SPATIAL_CELL_SIZE);
+  const rows = Math.ceil(state.height / SPATIAL_CELL_SIZE);
+  const total = cols * rows;
+  _spatialCols = cols;
+  _spatialRows = rows;
+  while (_spatialBuckets.length < total) {
+    _spatialBuckets.push([]);
+  }
+  for (let i = 0; i < total; i++) {
+    _spatialBuckets[i].length = 0;
+  }
+  for (let i = 0; i < state.units.length; i++) {
+    const u = state.units[i];
+    if (u.hp <= 0 || u.dead) continue;
+    const cx = Math.max(0, Math.min(cols - 1, Math.floor(u.x / SPATIAL_CELL_SIZE)));
+    const cy = Math.max(0, Math.min(rows - 1, Math.floor(u.y / SPATIAL_CELL_SIZE)));
+    _spatialBuckets[cy * cols + cx].push(u);
+  }
+}
+
+function completeFieldUpgrade(
+  state: TacticalState,
+  team: TacticalTeam,
+  upgradeId: FieldUpgradeId,
+  events: TacticalTickEvents
+): void {
+  const list = team === 'player' ? state.playerUpgrades : state.enemyUpgrades;
+  if (!list.includes(upgradeId)) {
+    list.push(upgradeId);
+  }
+  if (team === 'player') {
+    events.upgradeComplete = true;
+    const hq = state.buildings.find((b) => b.team === 'player' && b.kind === 'hq' && b.hp > 0);
+    const pos = hq ? getBuildingCenter(hq) : { x: 6, y: 33 };
+    state.floatingCallouts.push({
+      id: `fc_${state.nextId++}`,
+      x: pos.x,
+      y: pos.y,
+      text: `UPGRADE: ${FIELD_UPGRADE_BLUEPRINTS[upgradeId].name.en.toUpperCase()}`,
+      color: 0x38bdf8,
+      life: 2.0,
+      maxLife: 2.0,
+    });
+  }
+
+  if (upgradeId === 'composite_armor') {
+    for (const u of state.units) {
+      if (u.team !== team || u.hp <= 0 || u.dead) continue;
+      if (u.kind === 'medium_tank' || u.kind === 'mechanized') {
+        const oldMax = u.maxHp;
+        const newMax = Math.round(oldMax * 1.22);
+        u.maxHp = newMax;
+        u.hp = Math.min(newMax, u.hp + (newMax - oldMax));
+      }
+    }
+  } else if (upgradeId === 'field_fortifications') {
+    for (const b of state.buildings) {
+      if (b.team !== team || b.hp <= 0) continue;
+      const oldMax = b.maxHp;
+      const newMax = Math.round(oldMax * 1.35);
+      b.maxHp = newMax;
+      b.hp = Math.min(newMax, b.hp + (newMax - oldMax));
+    }
+  } else if (upgradeId === 'forward_optics' && team === 'player') {
+    updateFogOfWar(state);
+  }
+}
+
 export function tickTactical(state: TacticalState, dt: number): TacticalTickEvents {
   const events: TacticalTickEvents = {
     firedSfx: false,
@@ -971,6 +1494,8 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     unitReady: false,
     buildComplete: false,
     vetUp: false,
+    upgradeComplete: false,
+    enemyAbilityTriggered: false,
     flankHit: false,
     vpCaptured: [],
     sectorCaptured: [],
@@ -979,17 +1504,57 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
   };
   if (state.paused || state.winner || dt <= 0) return events;
 
-  const step = Math.min(0.1, dt);
+  const speed = state.gameSpeed ?? 1;
+  const scaledDt = Math.min(0.25, dt * speed);
+  const maxSub = 0.05;
+  let remaining = scaledDt;
+
+  while (remaining > 1e-6 && !state.winner) {
+    const step = remaining > maxSub ? maxSub : remaining;
+    remaining -= step;
+    stepTacticalSingle(state, step, events);
+  }
+
+  return events;
+}
+
+function stepTacticalSingle(state: TacticalState, step: number, events: TacticalTickEvents): void {
   state.elapsedSec += step;
   if (state.playerAbilityCooldown > 0) state.playerAbilityCooldown = Math.max(0, state.playerAbilityCooldown - step);
+  if (state.enemyAbilityCooldown > 0) state.enemyAbilityCooldown = Math.max(0, state.enemyAbilityCooldown - step);
   if (state.playerBlitzTimer > 0) state.playerBlitzTimer = Math.max(0, state.playerBlitzTimer - step);
+  if (state.enemyBlitzTimer > 0) state.enemyBlitzTimer = Math.max(0, state.enemyBlitzTimer - step);
   if (state.cameraShake > 0) state.cameraShake = Math.max(0, state.cameraShake - 24 * step);
+  if (state.enemyMemory && state.enemyMemory.underAttackTimer > 0) {
+    state.enemyMemory.underAttackTimer = Math.max(0, state.enemyMemory.underAttackTimer - step);
+    if (state.enemyMemory.underAttackTimer === 0) {
+      state.enemyMemory.underAttackPos = null;
+    }
+  }
 
   if (state.cipherRevealTimer > 0) {
     const prev = state.cipherRevealTimer;
     state.cipherRevealTimer = Math.max(0, state.cipherRevealTimer - step);
     if (prev > 0 && state.cipherRevealTimer === 0) {
       updateFogOfWar(state);
+    }
+  }
+
+  // Advance active Field Doctrine Research per team
+  if (state.playerActiveUpgrade) {
+    state.playerActiveUpgrade.remainingSec -= step;
+    if (state.playerActiveUpgrade.remainingSec <= 0) {
+      const doneId = state.playerActiveUpgrade.upgradeId;
+      state.playerActiveUpgrade = null;
+      completeFieldUpgrade(state, 'player', doneId, events);
+    }
+  }
+  if (state.enemyActiveUpgrade) {
+    state.enemyActiveUpgrade.remainingSec -= step;
+    if (state.enemyActiveUpgrade.remainingSec <= 0) {
+      const doneId = state.enemyActiveUpgrade.upgradeId;
+      state.enemyActiveUpgrade = null;
+      completeFieldUpgrade(state, 'enemy', doneId, events);
     }
   }
 
@@ -1022,7 +1587,13 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
           const falloff = 1 - (d / (blastRadius + 1)) * 0.35;
           const dealt = bldDmg * falloff;
           b.hp -= dealt;
-          if (strike.team === 'player') state.metrics.damageDealt += dealt;
+          if (strike.team === 'player') {
+            state.metrics.damageDealt += dealt;
+            if (state.enemyMemory) {
+              state.enemyMemory.underAttackPos = bc;
+              state.enemyMemory.underAttackTimer = 12;
+            }
+          }
         }
       }
 
@@ -1059,8 +1630,13 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
 
   const pMotorMult = state.config.playerReqIncomeMult ?? 1.0;
   const eMotorMult = state.config.enemyReqIncomeMult ?? 1.0;
+  const pLogisticsMult = hasFieldUpgrade(state, 'player', 'field_logistics') ? 1.18 : 1.0;
+  const eLogisticsMult = hasFieldUpgrade(state, 'enemy', 'field_logistics') ? 1.18 : 1.0;
   const pRate = { manpower: 0, munitions: 0, fuel: 0 };
   const eRate = { manpower: 0, munitions: 0, fuel: 0 };
+
+  // Build spatial grid once per sub-step for fast unit targeting & separation
+  rebuildSpatialGrid(state);
 
   // 1. Building construction scaffolding, minimal base trickle, production queues & turrets
   for (const b of state.buildings) {
@@ -1069,9 +1645,10 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
 
     if (b.buildProgress < 1) {
       const prev = b.buildProgress;
-      const buildDuration = b.kind === 'bunker' || b.kind === 'supply_depot' ? 4.2 : 5.5;
-      b.buildProgress = Math.min(1, b.buildProgress + step / buildDuration);
-      const hpGain = (b.buildProgress - prev) * bp.maxHp * 0.75;
+      const baseBuildDuration = b.kind === 'bunker' || b.kind === 'supply_depot' ? 4.2 : 5.5;
+      const buildSpeedMult = hasFieldUpgrade(state, b.team, 'field_fortifications') ? 1.3 : 1.0;
+      b.buildProgress = Math.min(1, b.buildProgress + (step * buildSpeedMult) / baseBuildDuration);
+      const hpGain = (b.buildProgress - prev) * b.maxHp * 0.75;
       b.hp = Math.min(b.maxHp, b.hp + hpGain);
       if (b.buildProgress >= 1 && b.team === 'player') {
         events.buildComplete = true;
@@ -1108,6 +1685,12 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
           bc.y + (b.team === 'player' ? -1.8 : 1.8),
           ubp.armorClass === 'air'
         );
+        const armorHpMult =
+          (current.unitKind === 'medium_tank' || current.unitKind === 'mechanized') &&
+          hasFieldUpgrade(state, b.team, 'composite_armor')
+            ? 1.22
+            : 1.0;
+        const unitMaxHp = Math.round(ubp.maxHp * armorHpMult);
         const newUnit: TacticalUnit = {
           id: `unit_${state.nextId++}`,
           team: b.team,
@@ -1115,8 +1698,8 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
           kind: current.unitKind,
           x: safe.x,
           y: safe.y,
-          hp: ubp.maxHp,
-          maxHp: ubp.maxHp,
+          hp: unitMaxHp,
+          maxHp: unitMaxHp,
           cooldown: 0,
           path: [],
           targetEntityId: null,
@@ -1158,6 +1741,8 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
           b.cooldown = bp.attackCooldown;
           events.firedSfx = true;
           events.firedKinds.push('bunker');
+          const bunkerDpsMult =
+            b.kind === 'bunker' && hasFieldUpgrade(state, b.team, 'field_fortifications') ? 1.25 : 1.0;
           const angle = Math.atan2(enemyUnit.y - bc.y, enemyUnit.x - bc.x);
           state.muzzleFlashes.push({
             id: `mf_${state.nextId++}`,
@@ -1180,7 +1765,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
             targetX: enemyUnit.x,
             targetY: enemyUnit.y,
             speed: 15,
-            damage: bp.attackDamage,
+            damage: bp.attackDamage * bunkerDpsMult,
             splashRadius: 0.45,
             suppressionAmount: 24,
             color: b.team === 'player' ? 0xfbbf24 : 0xf87171,
@@ -1246,7 +1831,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       if (hasCache) sec.cachedByTeam = sec.owner;
 
       const cacheMult = hasCache ? 1.65 : 1.0;
-      const motorMult = sec.owner === 'player' ? pMotorMult : eMotorMult;
+      const motorMult = sec.owner === 'player' ? pMotorMult * pLogisticsMult : eMotorMult * eLogisticsMult;
       const targetRate = sec.owner === 'player' ? pRate : eRate;
       targetRate.manpower += sec.manpowerPerSec * cacheMult * motorMult;
       targetRate.munitions += sec.munitionsPerSec * cacheMult * motorMult;
@@ -1340,6 +1925,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     if (u.hp <= 0 || u.dead) continue;
     const bp = UNIT_BLUEPRINTS[u.kind];
     const isAir = bp.armorClass === 'air';
+    const effectiveRange = getUnitEffectiveRange(state, u.team, u.kind);
     u.cooldown = Math.max(0, u.cooldown - step);
     u.recoilTimer = Math.max(0, u.recoilTimer - step);
     if (u.repathCooldown && u.repathCooldown > 0) {
@@ -1377,7 +1963,11 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     const isSuppressed =
       (u.kind === 'infantry' || u.kind === 'anti_tank') && u.suppression >= 50;
     const suppressionSpeedMult = isSuppressed ? 0.55 : 1.0; // -45% movement
-    const suppressionRofMult = isSuppressed ? 1.43 : 1.0; // -30% fire rate
+    const infWeaponsRofMult =
+      (u.kind === 'infantry' || u.kind === 'anti_tank') && hasFieldUpgrade(state, u.team, 'infantry_weapons')
+        ? 0.8
+        : 1.0;
+    const suppressionRofMult = (isSuppressed ? 1.43 : 1.0) * infWeaponsRofMult;
 
     // Terrain speed modifiers (river_ford slows ground units, roads/bridges boost)
     const curGx = Math.max(0, Math.min(state.width - 1, Math.round(u.x)));
@@ -1392,16 +1982,22 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
           : 1.0;
 
     const vetDmgMult = 1 + u.vetRank * 0.1;
+    const teamBlitzActive = u.team === 'player' ? state.playerBlitzTimer > 0 : state.enemyBlitzTimer > 0;
+    const fireControlMult =
+      (u.kind === 'artillery' || u.kind === 'air_recon') && hasFieldUpgrade(state, u.team, 'fire_control')
+        ? 1.22
+        : 1.0;
     const retreatSpeedMult = u.stance === 'retreat' ? 1.35 : 1.0;
     const speedMult =
-      (u.team === 'player' && state.playerBlitzTimer > 0 ? 1.45 : 1.0) *
+      (teamBlitzActive ? 1.45 : 1.0) *
       suppressionSpeedMult *
       terrainSpeedMult *
       retreatSpeedMult;
     const atkMult =
-      (u.team === 'player'
-        ? state.config.playerAttackMult * (state.playerBlitzTimer > 0 ? 1.3 : 1.0)
-        : state.config.enemyAttackMult) * vetDmgMult;
+      (u.team === 'player' ? state.config.playerAttackMult : state.config.enemyAttackMult) *
+      (teamBlitzActive ? 1.3 : 1.0) *
+      vetDmgMult *
+      fireControlMult;
 
     // Retreating units ignore combat and sprint straight along path to HQ
     if (u.stance === 'retreat') {
@@ -1427,6 +2023,35 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       continue;
     }
 
+    // Keep Guard anchor synchronized with guarded friendly unit/building
+    if (u.stance === 'guard') {
+      if (u.guardEntityId) {
+        const gUnit = state.units.find((e) => e.id === u.guardEntityId && e.hp > 0 && !e.dead);
+        if (gUnit) {
+          u.guardAnchor = { x: gUnit.x, y: gUnit.y };
+        } else {
+          const gBld = state.buildings.find((b) => b.id === u.guardEntityId && b.hp > 0);
+          if (gBld) {
+            u.guardAnchor = getBuildingCenter(gBld);
+          } else {
+            u.guardEntityId = null;
+          }
+        }
+      }
+      if (u.guardAnchor && Math.hypot(u.x - u.guardAnchor.x, u.y - u.guardAnchor.y) > 5.8) {
+        // Exceeded guard leash — disengage and return to protect guarded asset
+        u.targetEntityId = null;
+        u.attackMoveTarget = { ...u.guardAnchor };
+        if (u.path.length === 0) {
+          u.path = isAir
+            ? [{ ...u.guardAnchor }]
+            : findGridPath(u.x, u.y, u.guardAnchor.x, u.guardAnchor.y, state.width, state.height, (x, y) =>
+                isTileWalkable(state, x, y)
+              );
+        }
+      }
+    }
+
     // Acquire or validate target
     let targetPos: Point2D | null = null;
     let targetKind: 'unit' | 'building' | null = null;
@@ -1437,10 +2062,14 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       if (tu) {
         const dist = Math.hypot(tu.x - u.x, tu.y - u.y);
         const visible = isEntityVisibleToTeam(state, u.team, tu.x, tu.y, false);
-        // HIGH-09: drop unrevealed fogged units; MED-02: drop out-of-leash targets on attack-move or hold
-        const outOfHoldRange = u.stance === 'hold' && dist > bp.range;
-        const outOfLeash = u.attackMoveTarget !== null && dist > bp.range + 4.5;
-        if (!visible || outOfHoldRange || outOfLeash) {
+        const outOfHoldRange = u.stance === 'hold' && dist > effectiveRange;
+        const outOfGuardRange =
+          u.stance === 'guard' &&
+          u.guardAnchor !== null &&
+          u.guardAnchor !== undefined &&
+          Math.hypot(tu.x - u.guardAnchor.x, tu.y - u.guardAnchor.y) > effectiveRange + 4.5;
+        const outOfLeash = u.attackMoveTarget !== null && dist > effectiveRange + 4.5;
+        if (!visible || outOfHoldRange || outOfGuardRange || outOfLeash) {
           u.targetEntityId = null;
         } else {
           targetPos = { x: tu.x, y: tu.y };
@@ -1452,7 +2081,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
           const bc = getBuildingCenter(tb);
           const bHalf = BUILDING_BLUEPRINTS[tb.kind].footprint * 0.5;
           const dist = Math.hypot(bc.x - u.x, bc.y - u.y);
-          const outOfHoldRange = u.stance === 'hold' && dist > bp.range + bHalf;
+          const outOfHoldRange = u.stance === 'hold' && dist > effectiveRange + bHalf;
           if (outOfHoldRange) {
             u.targetEntityId = null;
           } else {
@@ -1466,33 +2095,69 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       }
     }
 
-    // Auto-acquire nearby VISIBLE enemy if idle, holding position, or attack-moving (HIGH-09)
-    if (!targetPos && (u.path.length === 0 || u.attackMoveTarget !== null || u.stance === 'hold')) {
-      let bestDist = u.stance === 'hold' ? bp.range : bp.range + 2.5;
+    // Auto-acquire nearby VISIBLE enemy via spatial hash grid (threat-weighted scoring!)
+    if (
+      !targetPos &&
+      (u.path.length === 0 ||
+        u.attackMoveTarget !== null ||
+        u.stance === 'hold' ||
+        u.stance === 'patrol' ||
+        u.stance === 'guard')
+    ) {
+      const scanRadius = u.stance === 'hold' ? effectiveRange : effectiveRange + 2.5;
+      let bestScore = Infinity;
       let bestId: string | null = null;
       let bestP: Point2D | null = null;
       let bestK: 'unit' | 'building' | null = null;
       let bestExtra = 0;
 
-      for (const other of state.units) {
-        if (other.team === u.team || other.hp <= 0 || other.dead) continue;
-        const d = Math.hypot(other.x - u.x, other.y - u.y);
-        if (d < bestDist && isEntityVisibleToTeam(state, u.team, other.x, other.y, false)) {
-          bestDist = d;
-          bestId = other.id;
-          bestP = { x: other.x, y: other.y };
-          bestK = 'unit';
-          bestExtra = 0;
+      const minCx = Math.max(0, Math.floor((u.x - scanRadius) / SPATIAL_CELL_SIZE));
+      const maxCx = Math.min(_spatialCols - 1, Math.floor((u.x + scanRadius) / SPATIAL_CELL_SIZE));
+      const minCy = Math.max(0, Math.floor((u.y - scanRadius) / SPATIAL_CELL_SIZE));
+      const maxCy = Math.min(_spatialRows - 1, Math.floor((u.y + scanRadius) / SPATIAL_CELL_SIZE));
+
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const bucket = _spatialBuckets[cy * _spatialCols + cx];
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const other = bucket[bi];
+            if (other.team === u.team || other.hp <= 0 || other.dead) continue;
+            const d = Math.hypot(other.x - u.x, other.y - u.y);
+            if (d >= scanRadius) continue;
+            if (
+              u.stance === 'guard' &&
+              u.guardAnchor &&
+              Math.hypot(other.x - u.guardAnchor.x, other.y - u.guardAnchor.y) > effectiveRange + 4.5
+            ) {
+              continue;
+            }
+            if (!isEntityVisibleToTeam(state, u.team, other.x, other.y, false)) continue;
+
+            // Threat-weighted target score: favor counter-matchups & wounded threats slightly
+            const obp = UNIT_BLUEPRINTS[other.kind];
+            const counterBonus = bp.bonusVs && bp.bonusVs === obp.armorClass ? -1.4 : 0;
+            const woundedBonus = other.hp / other.maxHp < 0.4 ? -0.6 : 0;
+            const score = d + counterBonus + woundedBonus;
+            if (score < bestScore) {
+              bestScore = score;
+              bestId = other.id;
+              bestP = { x: other.x, y: other.y };
+              bestK = 'unit';
+              bestExtra = 0;
+            }
+          }
         }
       }
+
       if (!bestId) {
+        let bestBldDist = scanRadius;
         for (const b of state.buildings) {
           if (b.team === u.team || b.hp <= 0) continue;
           const bc = getBuildingCenter(b);
           const bHalf = BUILDING_BLUEPRINTS[b.kind].footprint * 0.5;
           const d = Math.hypot(bc.x - u.x, bc.y - u.y) - bHalf;
-          if (d < bestDist && isEntityVisibleToTeam(state, u.team, bc.x, bc.y, true)) {
-            bestDist = d;
+          if (d < bestBldDist && isEntityVisibleToTeam(state, u.team, bc.x, bc.y, true)) {
+            bestBldDist = d;
             bestId = b.id;
             bestP = bc;
             bestK = 'building';
@@ -1509,7 +2174,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     }
 
     // Fire if in range
-    if (targetPos && Math.hypot(targetPos.x - u.x, targetPos.y - u.y) <= bp.range + targetBuildingExtraRange) {
+    if (targetPos && Math.hypot(targetPos.x - u.x, targetPos.y - u.y) <= effectiveRange + targetBuildingExtraRange) {
       activeEngagements++;
       if (u.cooldown <= 0) {
         u.facing = Math.atan2(targetPos.y - u.y, targetPos.x - u.x);
@@ -1518,7 +2183,7 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
         events.firedSfx = true;
         events.firedKinds.push(u.kind);
 
-        const suppAmt =
+        const baseSupp =
           u.kind === 'mechanized'
             ? 24
             : u.kind === 'artillery'
@@ -1528,6 +2193,10 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
                 : u.kind === 'infantry'
                   ? 10
                   : 8;
+        const suppAmt =
+          (u.kind === 'infantry' || u.kind === 'anti_tank') && hasFieldUpgrade(state, u.team, 'infantry_weapons')
+            ? Math.round(baseSupp * 1.25)
+            : baseSupp;
 
         state.muzzleFlashes.push({
           id: `mf_${state.nextId++}`,
@@ -1568,8 +2237,35 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
       continue;
     }
 
-    // MED-02: Attack-move resumes toward destination after clearing enemies
-    if (!targetPos && u.attackMoveTarget && u.path.length === 0) {
+    // Patrol leg looping when clear of targets
+    if (!targetPos && u.stance === 'patrol' && u.patrolOrigin && u.patrolTarget && u.path.length === 0) {
+      const activeDest = u.patrolLeg === 'to_origin' ? u.patrolOrigin : u.patrolTarget;
+      const distToLeg = Math.hypot(activeDest.x - u.x, activeDest.y - u.y);
+      if (distToLeg <= 1.4) {
+        u.patrolLeg = u.patrolLeg === 'to_origin' ? 'to_target' : 'to_origin';
+      }
+      const nextDest = u.patrolLeg === 'to_origin' ? u.patrolOrigin : u.patrolTarget;
+      u.attackMoveTarget = { ...nextDest };
+      if (isAir) {
+        u.path = [{ ...nextDest }];
+      } else {
+        u.path = findGridPath(u.x, u.y, nextDest.x, nextDest.y, state.width, state.height, (x, y) =>
+          isTileWalkable(state, x, y)
+        );
+      }
+    } else if (!targetPos && u.stance === 'guard' && u.guardAnchor && u.path.length === 0) {
+      // Guard unit stays within 2.2 tiles of guarded friendly entity or anchor
+      const distToAnchor = Math.hypot(u.guardAnchor.x - u.x, u.guardAnchor.y - u.y);
+      if (distToAnchor > 2.2) {
+        u.attackMoveTarget = { ...u.guardAnchor };
+        u.path = isAir
+          ? [{ ...u.guardAnchor }]
+          : findGridPath(u.x, u.y, u.guardAnchor.x, u.guardAnchor.y, state.width, state.height, (x, y) =>
+              isTileWalkable(state, x, y)
+            );
+      }
+    } else if (!targetPos && u.attackMoveTarget && u.path.length === 0) {
+      // MED-02: Attack-move resumes toward destination after clearing enemies
       const distToGoal = Math.hypot(u.attackMoveTarget.x - u.x, u.attackMoveTarget.y - u.y);
       if (distToGoal > 1.2) {
         if (isAir) {
@@ -1670,7 +2366,8 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     }
   }
 
-  // MED-01: Soft unit separation steering force so squads don't stack into a single pixel blob
+  // MED-01 + M5: Spatial-hash soft unit separation steering (O(N) local neighbor lookup)
+  rebuildSpatialGrid(state);
   const minSep = 0.72;
   const sepStrength = 1.65;
   for (let i = 0; i < state.units.length; i++) {
@@ -1680,26 +2377,36 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     let pushX = 0;
     let pushY = 0;
 
-    for (let j = 0; j < state.units.length; j++) {
-      if (i === j) continue;
-      const b = state.units[j];
-      if (b.hp <= 0 || b.dead) continue;
-      const bAir = UNIT_BLUEPRINTS[b.kind].armorClass === 'air';
-      if (aAir !== bAir) continue;
+    const acx = Math.max(0, Math.min(_spatialCols - 1, Math.floor(a.x / SPATIAL_CELL_SIZE)));
+    const acy = Math.max(0, Math.min(_spatialRows - 1, Math.floor(a.y / SPATIAL_CELL_SIZE)));
+    const minCx = Math.max(0, acx - 1);
+    const maxCx = Math.min(_spatialCols - 1, acx + 1);
+    const minCy = Math.max(0, acy - 1);
+    const maxCy = Math.min(_spatialRows - 1, acy + 1);
 
-      const dx = a.x - b.x;
-      const dy = a.y - b.y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < minSep) {
-        if (dist < 0.001) {
-          // Deterministic tie-breaker when overlapping at exact same point
-          const angle = ((i * 2.39996) % (Math.PI * 2));
-          pushX += Math.cos(angle) * minSep;
-          pushY += Math.sin(angle) * minSep;
-        } else {
-          const factor = (minSep - dist) / minSep;
-          pushX += (dx / dist) * factor;
-          pushY += (dy / dist) * factor;
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const bucket = _spatialBuckets[cy * _spatialCols + cx];
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const b = bucket[bi];
+          if (a === b || b.hp <= 0 || b.dead) continue;
+          const bAir = UNIT_BLUEPRINTS[b.kind].armorClass === 'air';
+          if (aAir !== bAir) continue;
+
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist < minSep) {
+            if (dist < 0.001) {
+              const angle = (i * 2.39996) % (Math.PI * 2);
+              pushX += Math.cos(angle) * minSep;
+              pushY += Math.sin(angle) * minSep;
+            } else {
+              const factor = (minSep - dist) / minSep;
+              pushX += (dx / dist) * factor;
+              pushY += (dy / dist) * factor;
+            }
+          }
         }
       }
     }
@@ -1855,7 +2562,13 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
             const dealt = (p.damage * bonus) / Math.max(0.5, defMult);
             const prevHp = b.hp;
             b.hp -= dealt;
-            if (p.team === 'player') state.metrics.damageDealt += dealt;
+            if (p.team === 'player') {
+              state.metrics.damageDealt += dealt;
+              if (b.team === 'enemy' && state.enemyMemory) {
+                state.enemyMemory.underAttackPos = bc;
+                state.enemyMemory.underAttackTimer = 10;
+              }
+            }
             if (shooter && shooter.hp > 0 && !shooter.dead) {
               const razed = prevHp > 0 && b.hp <= 0;
               const promoted = awardUnitXp(state, shooter, dealt * 0.35 + (razed ? 90 : 0));
@@ -1949,28 +2662,46 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     events.explosionSfx = true;
     state.units = state.units.filter((u) => u.hp > 0 && !u.dead);
     state.buildings = state.buildings.filter((b) => b.hp > 0);
+    if (deadBuildings.length > 0) {
+      state.walkabilityDirty = true;
+    }
   }
 
-  // Tick particles, muzzle flashes, floating callouts, tread tracks
-  state.particles = state.particles
-    .map((pt) => ({
-      ...pt,
-      life: pt.life - step,
-      radius: pt.maxRadius * (1 - Math.max(0, pt.life - step) / pt.maxLife),
-    }))
-    .filter((pt) => pt.life > 0);
+  // In-place compaction of particles, muzzle flashes, floating callouts, tread tracks (zero extra GC arrays)
+  let writeIdx = 0;
+  for (let i = 0; i < state.particles.length; i++) {
+    const pt = state.particles[i];
+    pt.life -= step;
+    if (pt.life > 0) {
+      pt.radius = pt.maxRadius * (1 - pt.life / pt.maxLife);
+      state.particles[writeIdx++] = pt;
+    }
+  }
+  state.particles.length = writeIdx;
 
-  state.muzzleFlashes = state.muzzleFlashes
-    .map((mf) => ({ ...mf, life: mf.life - step }))
-    .filter((mf) => mf.life > 0);
+  writeIdx = 0;
+  for (let i = 0; i < state.muzzleFlashes.length; i++) {
+    const mf = state.muzzleFlashes[i];
+    mf.life -= step;
+    if (mf.life > 0) state.muzzleFlashes[writeIdx++] = mf;
+  }
+  state.muzzleFlashes.length = writeIdx;
 
-  state.floatingCallouts = state.floatingCallouts
-    .map((fc) => ({ ...fc, life: fc.life - step }))
-    .filter((fc) => fc.life > 0);
+  writeIdx = 0;
+  for (let i = 0; i < state.floatingCallouts.length; i++) {
+    const fc = state.floatingCallouts[i];
+    fc.life -= step;
+    if (fc.life > 0) state.floatingCallouts[writeIdx++] = fc;
+  }
+  state.floatingCallouts.length = writeIdx;
 
-  state.treadTracks = state.treadTracks
-    .map((tr) => ({ ...tr, alpha: tr.alpha - step * 0.04 }))
-    .filter((tr) => tr.alpha > 0.02);
+  writeIdx = 0;
+  for (let i = 0; i < state.treadTracks.length; i++) {
+    const tr = state.treadTracks[i];
+    tr.alpha -= step * 0.04;
+    if (tr.alpha > 0.02) state.treadTracks[writeIdx++] = tr;
+  }
+  state.treadTracks.length = writeIdx;
 
   // HIGH-09: Update Fog of War every 0.2s
   state.fogUpdateAccum += step;
@@ -1979,9 +2710,30 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     updateFogOfWar(state);
   }
 
-  // 6. Run Enemy Tactical AI every ~1.5s
-  if (Math.floor(state.elapsedSec / 1.5) > Math.floor((state.elapsedSec - step) / 1.5)) {
+  // 6. Run Zero-Cheat Enemy Tactical AI on difficulty-scaled cadence (Recruit 3.0s / Commander 1.5s / Marshal 0.9s)
+  const aiInterval =
+    state.config.aiDifficulty === 'recruit'
+      ? 3.0
+      : state.config.aiDifficulty === 'marshal'
+        ? 0.9
+        : 1.5;
+  if (!state.enemyMemory) {
+    state.enemyMemory = {
+      lastSeenPlayerPos: null,
+      observedPlayerKinds: { infantry: 0, anti_tank: 0, mechanized: 0, medium_tank: 0, artillery: 0, air_recon: 0 },
+      underAttackPos: null,
+      underAttackTimer: 0,
+      scoutCursor: 0,
+      nextThinkSec: aiInterval,
+    };
+  }
+  if (state.elapsedSec >= state.enemyMemory.nextThinkSec) {
+    state.enemyMemory.nextThinkSec = state.elapsedSec + aiInterval;
+    const prevEnemyCd = state.enemyAbilityCooldown;
     runTacticalAI(state);
+    if (state.enemyAbilityCooldown > prevEnemyCd) {
+      events.enemyAbilityTriggered = true;
+    }
   }
 
   // 7. Victory / Defeat checks per state.victoryMode
@@ -2053,8 +2805,10 @@ export function tickTactical(state: TacticalState, dt: number): TacticalTickEven
     }
   }
 
-  events.combatIntensity = Math.min(1, (activeEngagements + state.projectiles.length * 0.4) / 8);
-  return events;
+  events.combatIntensity = Math.max(
+    events.combatIntensity,
+    Math.min(1, (activeEngagements + state.projectiles.length * 0.4) / 8)
+  );
 }
 
 export function summarizeSurvivingForce(state: TacticalState, team: TacticalTeam) {
