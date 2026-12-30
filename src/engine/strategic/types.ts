@@ -21,6 +21,10 @@ export interface ProvinceState {
   baseIndustry: number;
   baseManpower: number;
   baseOil: number;
+  /** Non-core occupation resistance (0..100; 0/omitted on core territory) */
+  resistance?: number;
+  /** Non-core occupation compliance (0..100; raises non-core yield and lowers resistance target) */
+  compliance?: number;
 }
 
 export type TheaterStance = 'garrison' | 'defend' | 'advance';
@@ -89,6 +93,11 @@ export interface FactionUpkeepReport {
   overCapRatio: number;
   inDeficit: boolean;
   oilDeficit: boolean;
+  /** Daily IC/MP overhead spent policing occupied non-core provinces */
+  garrisonIc?: number;
+  garrisonMp?: number;
+  occupiedNonCoreCount?: number;
+  avgResistance?: number;
 }
 
 export interface FactionNetIncome {
@@ -145,7 +154,7 @@ export interface NewsEntry {
   day: number;
   textEn: string;
   textTh: string;
-  type: 'info' | 'war' | 'battle' | 'tech' | 'diplomacy' | 'crisis' | 'economy';
+  type: 'info' | 'war' | 'battle' | 'tech' | 'diplomacy' | 'crisis' | 'economy' | 'partisan';
 }
 
 export interface CampaignOutcome {

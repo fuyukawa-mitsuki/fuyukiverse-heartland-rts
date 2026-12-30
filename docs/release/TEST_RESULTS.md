@@ -10,10 +10,10 @@
 | Suite | Command | Files | Tests | Result | Duration |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | TypeScript Typecheck | `npm run typecheck` | All `src/` | — | **PASS (0 errors)** | ~3.0s |
-| Production Bundle Build | `npm run build` | 2,403 modules | — | **PASS (`index` = 182.58 kB)** | 6.61s |
-| Unit & Benchmark Suite | `npx vitest run` | 18 / 18 | **106 / 106** | **PASS** | 10.99s |
-| 4-Tier E2E Suite | `npx vitest run --config tests/e2e/vitest.e2e.config.ts` | 18 / 18 | **92 / 92** | **PASS** | 5.72s |
-| **TOTAL AUTOMATED** | — | **36 / 36** | **198 / 198** | **100% PASS** | **16.71s** |
+| Production Bundle Build | `npm run build` | 2,403 modules | — | **PASS (`index` = 183.19 kB)** | 7.45s |
+| Unit & Benchmark Suite | `npx vitest run` | 19 / 19 | **110 / 110** | **PASS** | 12.54s |
+| 4-Tier E2E Suite | `npx vitest run --config tests/e2e/vitest.e2e.config.ts` | 18 / 18 | **92 / 92** | **PASS** | 5.62s |
+| **TOTAL AUTOMATED** | — | **37 / 37** | **202 / 202** | **100% PASS** | **18.16s** |
 
 ---
 

@@ -163,8 +163,30 @@ export function estimateBattleOdds(
 
   const naval = computeCoastalNavalSupport(attackerArmy.factionId, defenderFaction, provinceId);
 
+  const coreOwner = provinceId ? PROVINCE_BY_ID.get(provinceId)?.owner ?? null : null;
+  const provState = provinceId ? state.provinces[provinceId] : undefined;
+  const isDefenderCore = !coreOwner || defenderFaction === coreOwner;
+  const isAttackerLiberatingCore = Boolean(
+    coreOwner && attackerArmy.factionId === coreOwner && !isDefenderCore
+  );
+  const provResistance = !isDefenderCore
+    ? Math.max(0, Math.min(100, provState?.resistance ?? 0))
+    : 0;
+
+  // Undefended homelands rally territorial militia; occupied high-resistance non-core zones crumble easily
+  const isDefenderCapital = Boolean(provinceId && FACTIONS[defenderFaction]?.capitalId === provinceId);
+  const undefendedGarrison = !provinceId
+    ? 22
+    : isDefenderCore
+      ? isDefenderCapital
+        ? 36
+        : 26
+      : Math.max(8, Math.round(18 - provResistance * 0.1));
+
   const atkBase = computeArmyBasePower(attackerArmy, Boolean(atkUpkeep?.oilDeficit));
-  let defBase = defenderArmy ? computeArmyBasePower(defenderArmy, Boolean(defUpkeep?.oilDeficit)) : 22;
+  let defBase = defenderArmy
+    ? computeArmyBasePower(defenderArmy, Boolean(defUpkeep?.oilDeficit))
+    : undefendedGarrison;
   // Allied/secondary defenders contribute supporting firepower
   for (const extra of extraDefenderArmies) {
     if (extra.id === defenderArmy?.id) continue;
@@ -176,15 +198,32 @@ export function estimateBattleOdds(
 
   const fortMult = 1 + fortLevel * 0.16;
   const biomeMult = BIOME_DEFENSE_MOD[biome] ?? 1.0;
+  // Local partisans aid core liberators (+18%) and sabotage foreign occupiers (up to -25%)
+  const partisanAtkMult = isAttackerLiberatingCore ? 1.18 : 1.0;
+  const partisanDefMult = !isDefenderCore ? Math.max(0.75, 1 - (provResistance / 100) * 0.25) : 1.0;
 
   const attackerPower = Math.max(
     1,
-    Math.round(atkBase * atkMods.attackMult * atkSupplyMult * atkDeficitMult * (1 + naval.attackerNavalBonus))
+    Math.round(
+      atkBase *
+        atkMods.attackMult *
+        atkSupplyMult *
+        atkDeficitMult *
+        partisanAtkMult *
+        (1 + naval.attackerNavalBonus)
+    )
   );
   const defenderPower = Math.max(
     1,
     Math.round(
-      defBase * defMods.defenseMult * defSupplyMult * defDeficitMult * fortMult * biomeMult * (1 + naval.defenderNavalBonus)
+      defBase *
+        defMods.defenseMult *
+        defSupplyMult *
+        defDeficitMult *
+        partisanDefMult *
+        fortMult *
+        biomeMult *
+        (1 + naval.defenderNavalBonus)
     )
   );
 

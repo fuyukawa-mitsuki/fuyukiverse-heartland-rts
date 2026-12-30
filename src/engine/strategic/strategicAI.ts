@@ -12,8 +12,11 @@ import {
   demobilizeSurplusBrigades,
   ensureFactionCommandStructure,
   getArmyTotalBrigades,
+  getProvinceCoreOwner,
   getRelation,
+  isProvinceCore,
   orderArmyMove,
+  pacifyProvince,
   performDiplomacyAction,
   recruitBrigade,
   recruitDivision,
@@ -111,11 +114,17 @@ function runAutonomousBotDiplomacy(
     const fa = state.factions[a];
     const fb = state.factions[b];
     if (!fa || !fb) continue;
-    const aExhausted = (fa.stability ?? 80) < 40 || (fa.deficitDays ?? 0) >= 10;
-    const bExhausted = (fb.stability ?? 80) < 40 || (fb.deficitDays ?? 0) >= 10;
+    const aExhausted =
+      (fa.stability ?? 80) < 40 ||
+      (fa.deficitDays ?? 0) >= 10 ||
+      (fa.lastUpkeep?.avgResistance ?? 0) >= 52;
+    const bExhausted =
+      (fb.stability ?? 80) < 40 ||
+      (fb.deficitDays ?? 0) >= 10 ||
+      (fb.lastUpkeep?.avgResistance ?? 0) >= 52;
     const staleLongWar = duration >= 360 && ((fa.lastUpkeep?.inDeficit ?? false) || (fb.lastUpkeep?.inDeficit ?? false));
 
-    if ((aExhausted && bExhausted) || staleLongWar || (duration >= 240 && (aExhausted || bExhausted))) {
+    if ((aExhausted && bExhausted) || staleLongWar || (duration >= 220 && (aExhausted || bExhausted))) {
       // Ensure exhausted actor can afford ceasefire PP so bankrupt bots don't lock in zombie wars
       const actor = aExhausted ? a : b;
       const target = actor === a ? b : a;
@@ -201,9 +210,16 @@ function runAutonomousBotDiplomacy(
       const fac = state.factions[fid];
       const def = FACTIONS[fid];
       if (!fac || !def) continue;
-      if ((ownedByFaction.get(fid)?.length ?? 0) < 2) continue;
+      const ownedCount = ownedByFaction.get(fid)?.length ?? 0;
+      if (ownedCount < 2) continue;
       if ((warCount.get(fid) ?? 0) >= 2) continue;
       if (fac.resources.politicalPower < 30 || (fac.stability ?? 80) < 55 || fac.lastUpkeep?.inDeficit) {
+        continue;
+      }
+      // Overextension guard: consolidate restless non-core conquests before starting new wars
+      const nonCoreCount = fac.lastUpkeep?.occupiedNonCoreCount ?? 0;
+      const avgRes = fac.lastUpkeep?.avgResistance ?? 0;
+      if (avgRes >= 38 || (nonCoreCount > 8 && nonCoreCount > ownedCount * 0.55)) {
         continue;
       }
 
@@ -356,6 +372,16 @@ export function runStrategicAI(
       if (nextTech) startResearch(state, fid, nextTech.id);
     }
 
+    // Military Police pacification sweep on restless non-core provinces when holding spare PP & MP
+    if (!upkeep.inDeficit && fac.resources.politicalPower >= 45 && fac.resources.manpower >= 60) {
+      const restlessProv = ownedProvs.find(
+        (p) => !isProvinceCore(p) && (p.resistance ?? 0) >= 48
+      );
+      if (restlessProv) {
+        pacifyProvince(state, fid, restlessProv.id);
+      }
+    }
+
     const frontProvs = frontlineByFaction.get(fid) ?? [];
     const atWar = frontProvs.length > 0;
 
@@ -474,8 +500,12 @@ export function runStrategicAI(
       }
     }
 
-    // Score adjacent hostile provinces: prioritize enemy capitals, undefended/weak borders, and low forts
+    // Score adjacent hostile provinces: favor pocket-closing, core liberation, cohesive frontlines & avoid snaking/reckless ocean hops
     const myStr = armyStrength(army);
+    const facDef = FACTIONS[army.factionId];
+    const isNavalCapable =
+      facDef?.tier === 'great_power' || (facDef?.military.navyVessels ?? 0) >= 15;
+    const landNeighborSet = new Set(tpl.neighbors);
     let bestHostileId: string | null = null;
     let bestScore = -Infinity;
 
@@ -483,6 +513,7 @@ export function runStrategicAI(
       const np = state.provinces[nid];
       if (!np || getRelation(state, army.factionId, np.owner) !== 'war') continue;
 
+      const isSeaHop = !landNeighborSet.has(nid);
       const defenders = (armiesByProvince.get(nid) ?? []).filter(
         (d) => d.factionId === np.owner || getRelation(state, d.factionId, np.owner) === 'ally'
       );
@@ -490,14 +521,38 @@ export function runStrategicAI(
 
       if (myStr < profile.minAttackStrength && defenders.length > 0) continue;
       if (myStr / Math.max(1, defStr) < profile.minOddsRatio && defenders.length > 0) continue;
+      if (isSeaHop && !isNavalCapable && (myStr < 5 || myStr / Math.max(1, defStr) < 1.6)) continue;
+
+      const npTpl = PROVINCE_BY_ID.get(nid);
+      const totalLand = npTpl?.neighbors.length ?? 0;
+      let friendlyLand = 0;
+      if (npTpl) {
+        for (const n2 of npTpl.neighbors) {
+          const p2 = state.provinces[n2];
+          if (p2 && (p2.owner === army.factionId || getRelation(state, army.factionId, p2.owner) === 'ally')) {
+            friendlyLand++;
+          }
+        }
+      }
 
       const isCapital = FACTIONS[np.owner]?.capitalId === nid;
+      const pocketBonus = totalLand > 0 && friendlyLand / totalLand >= 0.75 ? 22 : 0;
+      const cohesionBonus = friendlyLand * 5;
+      const snakePenalty = friendlyLand <= 1 && totalLand >= 3 && !isCapital ? -12 : 0;
+      const coreBonus = getProvinceCoreOwner(nid) === army.factionId ? 10 : 0;
+      const seaPenalty = isSeaHop ? (isNavalCapable ? -4 : -18) : 0;
+
       const score =
-        (myStr - defStr) * 2 +
-        (isCapital ? 25 : 0) +
+        (myStr - defStr) * 1.8 +
+        (isCapital ? 24 : 0) +
         np.vp * 2 +
-        (defenders.length === 0 ? 8 : 0) -
-        np.forts * 2.5;
+        (defenders.length === 0 ? 5 : 0) -
+        np.forts * 2.5 +
+        pocketBonus +
+        cohesionBonus +
+        snakePenalty +
+        coreBonus +
+        seaPenalty;
 
       if (score > bestScore) {
         bestScore = score;
@@ -510,7 +565,7 @@ export function runStrategicAI(
       continue;
     }
 
-    // Redeploy idle interior armies toward active frontline provinces via multi-hop BFS
+    // Redeploy idle interior armies toward active frontline provinces or restless non-core garrisons
     if (profile.redeployInterior) {
       const frontProvs = frontlineByFaction.get(army.factionId);
       if (frontProvs && frontProvs.length > 0 && !frontProvs.some((p) => p.id === army.provinceId)) {
@@ -519,6 +574,17 @@ export function runStrategicAI(
           frontProvs[Math.floor(state.day + getArmyTotalBrigades(army)) % frontProvs.length];
         if (targetFront) {
           orderArmyMove(state, army.id, targetFront.id);
+        }
+      } else if (!frontProvs || frontProvs.length === 0) {
+        const myOwned = ownedByFaction.get(army.factionId) ?? [];
+        const unrestTarget = myOwned.find(
+          (p) =>
+            !isProvinceCore(p) &&
+            (p.resistance ?? 0) >= 45 &&
+            !(armiesByProvince.get(p.id)?.some((a) => a.factionId === army.factionId))
+        );
+        if (unrestTarget && unrestTarget.id !== army.provinceId) {
+          orderArmyMove(state, army.id, unrestTarget.id);
         }
       }
     }

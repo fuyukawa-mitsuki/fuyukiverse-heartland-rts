@@ -38,6 +38,7 @@ const VALID_NEWS_TYPES: ReadonlySet<string> = new Set([
   'diplomacy',
   'crisis',
   'economy',
+  'partisan',
 ]);
 
 export interface SaveSlot {
@@ -205,10 +206,15 @@ function packProvincesV2(provinces: Record<string, ProvinceState>): CompactProvi
       lastPrefix = '';
     }
 
+    const resVal = typeof p.resistance === 'number' && p.resistance > 0 ? Math.round(p.resistance) : 0;
+    const cmpVal = typeof p.compliance === 'number' && p.compliance > 0 ? Math.round(p.compliance) : 0;
+
     const tail =
-      p.factories !== 0 || p.forts !== 0 || p.hasAirbase
-        ? `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0}`
-        : '';
+      resVal > 0 || cmpVal > 0
+        ? `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0},${resVal},${cmpVal}`
+        : p.factories !== 0 || p.forts !== 0 || p.hasAirbase
+          ? `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0}`
+          : '';
 
     entries.push(
       `${idTok},${oIdx.toString(36)},${bIdx},${p.vp},${p.baseIndustry},${p.baseManpower},${p.baseOil}${tail}`
@@ -263,6 +269,8 @@ function unpackProvincesV2(packed: unknown): Record<string, ProvinceState> | nul
     const factories = parts.length > 7 ? Number(parts[7]) : 0;
     const forts = parts.length > 8 ? Number(parts[8]) : 0;
     const hasAirbase = parts.length > 9 ? parts[9] === '1' : false;
+    const resistance = parts.length > 10 ? Number(parts[10]) : 0;
+    const compliance = parts.length > 11 ? Number(parts[11]) : 0;
 
     if (
       !Number.isFinite(vp) ||
@@ -275,7 +283,7 @@ function unpackProvincesV2(packed: unknown): Record<string, ProvinceState> | nul
       return null;
     }
 
-    result[id] = {
+    const prov: ProvinceState = {
       id,
       owner,
       biome: biome as BiomeType,
@@ -287,6 +295,13 @@ function unpackProvincesV2(packed: unknown): Record<string, ProvinceState> | nul
       baseManpower,
       baseOil,
     };
+    if (Number.isFinite(resistance) && resistance > 0) {
+      prov.resistance = Math.min(100, Math.max(0, resistance));
+    }
+    if (Number.isFinite(compliance) && compliance > 0) {
+      prov.compliance = Math.min(100, Math.max(0, compliance));
+    }
+    result[id] = prov;
   }
 
   return Object.keys(result).length > 0 ? result : null;
@@ -503,7 +518,7 @@ function validateProvincesMap(raw: unknown): Record<string, ProvinceState> | nul
     const baseManpower = isFiniteNum(val.baseManpower) ? val.baseManpower : 1;
     const baseOil = isFiniteNum(val.baseOil) ? val.baseOil : 1;
 
-    provinces[id] = {
+    const prov: ProvinceState = {
       id,
       owner,
       biome: biome as BiomeType,
@@ -515,6 +530,13 @@ function validateProvincesMap(raw: unknown): Record<string, ProvinceState> | nul
       baseManpower,
       baseOil,
     };
+    if (isFiniteNum(val.resistance) && val.resistance > 0) {
+      prov.resistance = Math.min(100, Math.max(0, val.resistance));
+    }
+    if (isFiniteNum(val.compliance) && val.compliance > 0) {
+      prov.compliance = Math.min(100, Math.max(0, val.compliance));
+    }
+    provinces[id] = prov;
   }
   return provinces;
 }

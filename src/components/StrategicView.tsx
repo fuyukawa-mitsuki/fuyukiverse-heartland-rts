@@ -50,14 +50,19 @@ import {
   getArmyTotalBrigades,
   getFactionDailyIncome,
   getLendLeaseCooldownRemaining,
+  getProvinceCoreOwner,
+  getProvinceExtractionRates,
   getRelation,
+  isProvinceCore,
   mergeArmies,
   orderArmyMove,
+  pacifyProvince,
   performDiplomacyAction,
   recruitBrigade,
   recruitDivision,
   reinforceArmy,
   resolveEventChoice,
+  returnCoreProvince,
   sanitizeAndMigrateStrategicState,
   splitArmy,
   startResearch,
@@ -434,6 +439,7 @@ export const StrategicView: React.FC = () => {
     { id: 'bloc', label: tText(UI_STRINGS.mapModes.bloc, lang) },
     { id: 'resource', label: tText(UI_STRINGS.mapModes.resource, lang) },
     { id: 'supply', label: sText('mapModeSupply', lang) },
+    { id: 'resistance', label: lang === 'th' ? 'การต่อต้าน' : 'RESIST' },
   ];
 
   const playerArmies = strategic.armies.filter((a) => a.factionId === strategic.playerFaction);
@@ -1265,6 +1271,93 @@ export const StrategicView: React.FC = () => {
               </div>
             </div>
 
+            {/* Core Territory vs Foreign Occupation Resistance & Compliance Dossier */}
+            {(() => {
+              const coreId = getProvinceCoreOwner(selectedProv.id);
+              const core = isProvinceCore(selectedProv);
+              const ext = getProvinceExtractionRates(selectedProv);
+              const resVal = Math.round(selectedProv.resistance ?? 0);
+              const cmpVal = Math.round(selectedProv.compliance ?? 0);
+              if (core) {
+                return (
+                  <div className="px-2.5 py-1.5 border border-[#111111]/30 bg-[#F4F2EC] flex items-center justify-between font-mono-num text-[9px] font-bold uppercase">
+                    <span className="text-[#1B3B6F]">
+                      {lang === 'th' ? 'ดินแดนหลัก (CORE)' : 'CORE TERRITORY'}
+                    </span>
+                    <span className="text-[#525252]">100% IC / MP</span>
+                  </div>
+                );
+              }
+              const coreName = coreId && FACTIONS[coreId] ? tText(FACTIONS[coreId].shortName, lang) : coreId ?? '?';
+              const isMine = selectedProv.owner === strategic.playerFaction;
+              const canPacify =
+                isMine &&
+                playerFac.resources.politicalPower >= 15 &&
+                playerFac.resources.manpower >= 20 &&
+                (resVal > 5 || cmpVal < 95);
+              return (
+                <div className="border-2 border-[#D92B2B] bg-[#FFF5F5] p-2.5 space-y-2 font-mono-num">
+                  <div className="flex items-center justify-between gap-2 text-[9px] font-black uppercase">
+                    <span className="text-[#D92B2B] truncate">
+                      {lang === 'th' ? `ยึดครอง (แกนหลัก: ${coreName})` : `OCCUPIED • CORE: ${coreName}`}
+                    </span>
+                    <span className="text-[#111111] shrink-0">
+                      IC {Math.round(ext.icMult * 100)}% • MP {Math.round(ext.mpMult * 100)}%
+                    </span>
+                  </div>
+                  <div className="space-y-1 text-[9px]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#D92B2B] uppercase">
+                        {lang === 'th' ? 'การต่อต้าน' : 'RESISTANCE'}
+                      </span>
+                      <span className="font-black text-[#D92B2B]">{resVal}%</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-[#111111]/15">
+                      <div className="h-full bg-[#D92B2B]" style={{ width: `${Math.min(100, resVal)}%` }} />
+                    </div>
+                    <div className="flex items-center justify-between pt-0.5">
+                      <span className="font-bold text-[#1B3B6F] uppercase">
+                        {lang === 'th' ? 'ความร่วมมือ' : 'COMPLIANCE'}
+                      </span>
+                      <span className="font-black text-[#1B3B6F]">{cmpVal}%</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-[#111111]/15">
+                      <div className="h-full bg-[#1B3B6F]" style={{ width: `${Math.min(100, cmpVal)}%` }} />
+                    </div>
+                  </div>
+                  {isMine && (
+                    <div className="grid grid-cols-2 gap-1 pt-0.5">
+                      <button
+                        disabled={!canPacify}
+                        onClick={() => {
+                          if (pacifyProvince(strategic, strategic.playerFaction, selectedProv.id)) {
+                            audioService.playOrder();
+                            bumpRev();
+                          }
+                        }}
+                        title="15 PP + 20 MP: -25% Resistance, +10% Compliance"
+                        className="py-1.5 border border-[#111111] bg-[#111111] hover:bg-[#1B3B6F] disabled:opacity-30 text-white text-[9px] font-bold uppercase cursor-pointer"
+                      >
+                        {lang === 'th' ? 'ปราบกบฏ (15PP)' : 'PACIFY (15PP)'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (returnCoreProvince(strategic, strategic.playerFaction, selectedProv.id)) {
+                            audioService.playClick();
+                            bumpRev();
+                          }
+                        }}
+                        title="Return occupied province to its canonical 1935 core nation (+10 PP)"
+                        className="py-1.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#D92B2B] hover:text-white text-[#111111] text-[9px] font-bold uppercase cursor-pointer"
+                      >
+                        {lang === 'th' ? 'คืนดินแดน (+10PP)' : 'RETURN CORE'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {selectedProv.owner === strategic.playerFaction && (
               <div className="space-y-1.5">
                 <div className="grid grid-cols-3 gap-1">
@@ -1626,19 +1719,23 @@ export const StrategicView: React.FC = () => {
               const badgeStyle =
                 n.type === 'war'
                   ? 'bg-[#D92B2B] text-white'
-                  : n.type === 'crisis'
-                    ? 'bg-[#B86B00] text-white'
-                    : n.type === 'diplomacy'
-                      ? 'bg-[#1B3B6F] text-white'
-                      : n.type === 'economy'
-                        ? 'bg-[#475569] text-white'
-                        : 'bg-[#111111] text-[#FAFAF7]';
+                  : n.type === 'partisan'
+                    ? 'bg-[#991B1B] text-white'
+                    : n.type === 'crisis'
+                      ? 'bg-[#B86B00] text-white'
+                      : n.type === 'diplomacy'
+                        ? 'bg-[#1B3B6F] text-white'
+                        : n.type === 'economy'
+                          ? 'bg-[#475569] text-white'
+                          : 'bg-[#111111] text-[#FAFAF7]';
               const badgeLabel =
                 n.type === 'diplomacy'
                   ? 'DIPLO'
                   : n.type === 'economy'
                     ? 'ECON'
-                    : n.type.toUpperCase();
+                    : n.type === 'partisan'
+                      ? 'REVOLT'
+                      : n.type.toUpperCase();
               return (
                 <div key={n.id} className="text-[11px] leading-snug border-b border-[#111111]/15 pb-1 last:border-none">
                   <span className={`font-mono-num text-[8px] font-black px-1 py-0.5 mr-1 uppercase ${badgeStyle}`}>
@@ -1703,12 +1800,14 @@ export const StrategicView: React.FC = () => {
         if (!hp || !hTpl) return null;
         const ownerDef = FACTIONS[hp.owner];
         const blocId = strategic.factions[hp.owner]?.blocId ?? 'NON_ALIGNED';
+        const coreId = getProvinceCoreOwner(hp.id);
+        const isNonCore = Boolean(coreId && hp.owner !== coreId);
         return (
           <div
             className="hidden md:block fixed z-30 pointer-events-none border-2 border-[#111111] bg-[#FAFAF7] px-2.5 py-2 text-[#111111] max-w-[240px]"
             style={{
               left: Math.min(window.innerWidth - 255, hoverTip.x + 16),
-              top: Math.min(window.innerHeight - 110, hoverTip.y + 16),
+              top: Math.min(window.innerHeight - 125, hoverTip.y + 16),
             }}
           >
             <div className="flex items-center justify-between gap-2 border-b border-[#111111]/20 pb-1">
@@ -1734,6 +1833,11 @@ export const StrategicView: React.FC = () => {
             <div className="font-mono-num text-[9px] font-bold mt-0.5 text-[#1B3B6F]">
               FAC:{hp.factories} • FRT:{hp.forts} • IC:{hp.baseIndustry}
             </div>
+            {isNonCore && (
+              <div className="font-mono-num text-[9px] font-black mt-0.5 text-[#D92B2B] uppercase">
+                OCCUPIED • CORE:{coreId} • RES:{Math.round(hp.resistance ?? 0)}%
+              </div>
+            )}
           </div>
         );
       })()}

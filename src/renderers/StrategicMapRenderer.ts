@@ -18,9 +18,9 @@ import {
 } from '../data/geoProjection';
 import { Language } from '../data/i18n';
 import { StrategicState } from '../engine/strategic/types';
-import { computeFactionSupplyMap, getRelation } from '../engine/strategic/strategicEngine';
+import { computeFactionSupplyMap, getRelation, isProvinceCore } from '../engine/strategic/strategicEngine';
 
-export type StrategicMapMode = 'political' | 'bloc' | 'resource' | 'supply';
+export type StrategicMapMode = 'political' | 'bloc' | 'resource' | 'supply' | 'resistance';
 
 export interface StrategicRendererCallbacks {
   onSelectProvince: (provinceId: string) => void;
@@ -124,6 +124,7 @@ export class StrategicMapRenderer {
   private lastOwnerHash = -1;
   private lastBlocHash = -1;
   private lastWarHash = -1;
+  private lastResHash = -1;
   private lastMapMode: StrategicMapMode | null = null;
   private lastLang: Language | null = null;
   private lastHighlightKey = '';
@@ -818,9 +819,21 @@ export class StrategicMapRenderer {
       }
     }
 
+    let resHash = this.lastResHash;
+    if (mapMode === 'resistance') {
+      resHash = 2166136261;
+      for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+        const p = state.provinces[WORLD_PROVINCES[i].id];
+        if (!p || isProvinceCore(p)) continue;
+        const bucket = (p.resistance ?? 0) >= 55 ? 3 : (p.resistance ?? 0) >= 25 ? 2 : 1;
+        resHash = fnv1aFeed(resHash, `${p.id}:${bucket}`);
+      }
+    }
+
     const ownerChanged = ownerHash !== this.lastOwnerHash;
     const blocChanged = blocHash !== this.lastBlocHash;
     const warChanged = warHash !== this.lastWarHash;
+    const resChanged = mapMode === 'resistance' && resHash !== this.lastResHash;
     const modeChanged = mapMode !== this.lastMapMode;
     const langChanged = lang !== this.lastLang;
 
@@ -834,6 +847,7 @@ export class StrategicMapRenderer {
     const needsFillUpdate =
       ownerChanged ||
       modeChanged ||
+      resChanged ||
       (mapMode === 'bloc' && blocChanged) ||
       (mapMode === 'supply' && warChanged);
 
@@ -867,6 +881,13 @@ export class StrategicMapRenderer {
             fill = '#991B1B';
           } else {
             fill = '#C7C3B8';
+          }
+        } else if (mapMode === 'resistance') {
+          if (isProvinceCore(prov)) {
+            fill = prov.owner === state.playerFaction ? '#C9D6E3' : '#D8D4C9';
+          } else {
+            const res = prov.resistance ?? 0;
+            fill = res >= 55 ? '#D92B2B' : res >= 25 ? '#EA580C' : '#EAB308';
           }
         } else {
           const score = prov.baseIndustry + prov.baseOil * 1.4;
@@ -902,6 +923,7 @@ export class StrategicMapRenderer {
 
       this.lastOwnerHash = ownerHash;
       this.lastBlocHash = blocHash;
+      this.lastResHash = resHash;
       this.lastMapMode = mapMode;
     }
 
