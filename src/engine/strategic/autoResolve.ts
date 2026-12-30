@@ -123,9 +123,16 @@ export function getFactionCombatModifiers(
 }
 
 export function computeArmyBasePower(
-  army: Pick<ArmyGroup, 'infantry' | 'armor' | 'artillery' | 'airSupport' | 'morale' | 'veterancy'>
+  army: Pick<ArmyGroup, 'infantry' | 'armor' | 'artillery' | 'airSupport' | 'morale' | 'veterancy' | 'brigades'>,
+  oilDeficit = false
 ): number {
-  const raw = army.infantry * 10 + army.armor * 26 + army.artillery * 20 + army.airSupport * 28;
+  const b = army.brigades;
+  const inf = b ? b.infantry / 3 : army.infantry;
+  const arm = b ? b.armor / 3 : army.armor;
+  const art = b ? b.artillery / 3 : army.artillery;
+  const air = b ? b.airSupport / 3 : army.airSupport;
+  const mechOilMult = oilDeficit ? 0.87 : 1.0; // combined with 0.75 deficit mult -> ~0.65 (-35% total) for Armor/Air
+  const raw = inf * 10 + arm * 26 * mechOilMult + art * 20 + air * 28 * mechOilMult;
   const vetMult = 1 + Math.min(3, Math.max(0, army.veterancy ?? 0)) * 0.06;
   return raw * (0.65 + 0.35 * (army.morale / 100)) * vetMult;
 }
@@ -149,15 +156,22 @@ export function estimateBattleOdds(
   const atkSupplyMult = atkUnsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
   const defSupplyMult = defUnsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
 
+  const atkUpkeep = state.factions[attackerArmy.factionId]?.lastUpkeep;
+  const defUpkeep = state.factions[defenderFaction]?.lastUpkeep;
+  const atkDeficitMult = atkUpkeep?.inDeficit ? 0.75 : 1.0;
+  const defDeficitMult = defUpkeep?.inDeficit ? 0.75 : 1.0;
+
   const naval = computeCoastalNavalSupport(attackerArmy.factionId, defenderFaction, provinceId);
 
-  const atkBase = computeArmyBasePower(attackerArmy);
-  let defBase = defenderArmy ? computeArmyBasePower(defenderArmy) : 22;
+  const atkBase = computeArmyBasePower(attackerArmy, Boolean(atkUpkeep?.oilDeficit));
+  let defBase = defenderArmy ? computeArmyBasePower(defenderArmy, Boolean(defUpkeep?.oilDeficit)) : 22;
   // Allied/secondary defenders contribute supporting firepower
   for (const extra of extraDefenderArmies) {
     if (extra.id === defenderArmy?.id) continue;
     const extraSupply = extra.unsupplied ? UNSUPPLIED_COMBAT_MULT : 1.0;
-    defBase += computeArmyBasePower(extra) * 0.65 * extraSupply;
+    const extraUpkeep = state.factions[extra.factionId]?.lastUpkeep;
+    const extraDeficit = extraUpkeep?.inDeficit ? 0.75 : 1.0;
+    defBase += computeArmyBasePower(extra, Boolean(extraUpkeep?.oilDeficit)) * 0.65 * extraSupply * extraDeficit;
   }
 
   const fortMult = 1 + fortLevel * 0.16;
@@ -165,11 +179,13 @@ export function estimateBattleOdds(
 
   const attackerPower = Math.max(
     1,
-    Math.round(atkBase * atkMods.attackMult * atkSupplyMult * (1 + naval.attackerNavalBonus))
+    Math.round(atkBase * atkMods.attackMult * atkSupplyMult * atkDeficitMult * (1 + naval.attackerNavalBonus))
   );
   const defenderPower = Math.max(
     1,
-    Math.round(defBase * defMods.defenseMult * defSupplyMult * fortMult * biomeMult * (1 + naval.defenderNavalBonus))
+    Math.round(
+      defBase * defMods.defenseMult * defSupplyMult * defDeficitMult * fortMult * biomeMult * (1 + naval.defenderNavalBonus)
+    )
   );
 
   const total = attackerPower + defenderPower;

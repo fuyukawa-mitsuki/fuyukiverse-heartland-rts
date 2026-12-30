@@ -2,13 +2,20 @@ import { ALL_FACTION_IDS, FACTIONS, FactionId } from '../../data/factions';
 import { SPECIAL_CHARACTERS } from '../../data/characters';
 import { TECH_TREE } from '../../data/techTree';
 import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../../data/worldMap';
-import { LORE_EVENTS, EventChoice } from '../../data/events';
+import { LORE_EVENTS, EventChoice, LoreEvent, generateDynamicWorldEvent } from '../../data/events';
 import {
   ArmyGroup,
+  BrigadePool,
   CampaignOutcome,
+  CommandArmyGroup,
+  FactionNetIncome,
   FactionRuntimeState,
+  FactionUpkeepReport,
   ProvinceState,
   StrategicState,
+  StrategicTheater,
+  TheaterStance,
+  formatCampaignDate,
   relationKey,
 } from './types';
 import { calculateAutoResolve } from './autoResolve';
@@ -24,6 +31,35 @@ export const RECRUIT_COSTS = {
   armor: { ic: 140, mp: 45, oil: 55 },
   artillery: { ic: 110, mp: 40, oil: 30 },
 } as const;
+
+/** 4-Tier Military OOB Constants (Brigade -> Division -> Army -> Army Group -> Theater) */
+export const BRIGADES_PER_DIVISION = 3;
+export const MAX_DIVISIONS_PER_ARMY = 24;
+export const MAX_BRIGADES_PER_ARMY = MAX_DIVISIONS_PER_ARMY * BRIGADES_PER_DIVISION; // 72
+export const MAX_ARMIES_PER_GROUP = 5;
+
+export const BRIGADE_RECRUIT_COSTS = {
+  infantry: { ic: 24, mp: 20, oil: 5 },
+  armor: { ic: 48, mp: 15, oil: 19 },
+  artillery: { ic: 38, mp: 14, oil: 10 },
+} as const;
+
+/** Daily military upkeep per full division (3 brigades) calibrated to 54-nation 1935 gross IC/Oil */
+export const UPKEEP_PER_DIV = {
+  infantry: { ic: 0.16, mp: 0.04, oil: 0.01 },
+  armor: { ic: 0.38, mp: 0.03, oil: 0.12 },
+  artillery: { ic: 0.28, mp: 0.035, oil: 0.05 },
+  airSupport: { ic: 0.34, mp: 0.025, oil: 0.14 },
+} as const;
+
+export const ARMY_GROUP_COLORS = [
+  '#1B3B6F',
+  '#D92B2B',
+  '#1A6B3C',
+  '#B86B00',
+  '#6B2D8F',
+  '#0E7490',
+] as const;
 
 export const REINFORCE_COST = { ic: 45, mp: 40, oil: 10 } as const;
 export const LEND_LEASE_COOLDOWN_DAYS = 30;
@@ -41,7 +77,16 @@ export function setRelation(
   rel: 'war' | 'ally' | 'neutral'
 ): void {
   if (a === b) return;
-  state.relations[relationKey(a, b)] = rel;
+  const key = relationKey(a, b);
+  state.relations[key] = rel;
+  if (rel === 'war') {
+    if (!state.warStartDays) state.warStartDays = {};
+    if (state.warStartDays[key] === undefined) {
+      state.warStartDays[key] = Math.floor(state.day);
+    }
+  } else if (state.warStartDays && state.warStartDays[key] !== undefined) {
+    delete state.warStartDays[key];
+  }
 }
 
 export function areProvincesConnected(fromId: string, toId: string): boolean {
@@ -52,6 +97,55 @@ export function areProvincesConnected(fromId: string, toId: string): boolean {
 
 export function getArmyDivisionCount(army: Pick<ArmyGroup, 'infantry' | 'armor' | 'artillery' | 'airSupport'>): number {
   return army.infantry + army.armor + army.artillery + army.airSupport;
+}
+
+export function ensureArmyBrigades(army: ArmyGroup): BrigadePool {
+  if (!army.brigades) {
+    army.brigades = {
+      infantry: Math.max(0, Math.round(army.infantry)) * BRIGADES_PER_DIVISION,
+      armor: Math.max(0, Math.round(army.armor)) * BRIGADES_PER_DIVISION,
+      artillery: Math.max(0, Math.round(army.artillery)) * BRIGADES_PER_DIVISION,
+      airSupport: Math.max(0, Math.round(army.airSupport)) * BRIGADES_PER_DIVISION,
+    };
+  }
+  return army.brigades;
+}
+
+export function getArmyTotalBrigades(army: ArmyGroup): number {
+  if (army.brigades) {
+    return (
+      army.brigades.infantry +
+      army.brigades.armor +
+      army.brigades.artillery +
+      army.brigades.airSupport
+    );
+  }
+  return getArmyDivisionCount(army) * BRIGADES_PER_DIVISION;
+}
+
+export function syncArmyDivisionsFromBrigades(army: ArmyGroup): void {
+  const b = ensureArmyBrigades(army);
+  b.infantry = Math.max(0, Math.floor(b.infantry));
+  b.armor = Math.max(0, Math.floor(b.armor));
+  b.artillery = Math.max(0, Math.floor(b.artillery));
+  b.airSupport = Math.max(0, Math.floor(b.airSupport));
+  army.infantry = Math.floor(b.infantry / BRIGADES_PER_DIVISION);
+  army.armor = Math.floor(b.armor / BRIGADES_PER_DIVISION);
+  army.artillery = Math.floor(b.artillery / BRIGADES_PER_DIVISION);
+  army.airSupport = Math.floor(b.airSupport / BRIGADES_PER_DIVISION);
+}
+
+export function syncArmyBrigadesFromDivisions(army: ArmyGroup): void {
+  army.brigades = {
+    infantry: Math.max(0, Math.round(army.infantry)) * BRIGADES_PER_DIVISION,
+    armor: Math.max(0, Math.round(army.armor)) * BRIGADES_PER_DIVISION,
+    artillery: Math.max(0, Math.round(army.artillery)) * BRIGADES_PER_DIVISION,
+    airSupport: Math.max(0, Math.round(army.airSupport)) * BRIGADES_PER_DIVISION,
+  };
+}
+
+export function isArmyAlive(army: ArmyGroup): boolean {
+  return getArmyDivisionCount(army) > 0 || getArmyTotalBrigades(army) > 0;
 }
 
 export function getFactionMultipliers(state: StrategicState, factionId: FactionId) {
@@ -122,6 +216,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       unlockedTechs: def.tier === 'great_power' ? ['hard_1'] : [],
       activeResearch: null,
       activeCharacterIds: SPECIAL_CHARACTERS.filter((c) => c.factionId === fid).map((c) => c.id),
+      stability: 82,
+      deficitDays: 0,
     };
   }
 
@@ -144,8 +240,11 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
   }
 
   // Canonical 1935 Active Flashpoint Wars
+  const warStartDays: Record<string, number> = {};
   relations[relationKey('PAL', 'HEJ')] = 'war';
+  warStartDays[relationKey('PAL', 'HEJ')] = 0;
   relations[relationKey('RUS', 'MNG')] = 'war';
+  warStartDays[relationKey('RUS', 'MNG')] = 0;
 
   // Pre-index owned provinces per faction for fast deterministic multi-corps frontier placement
   const ownedByFaction: Record<string, typeof WORLD_PROVINCES> = {};
@@ -280,9 +379,16 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
         armor: arm,
         artillery: art,
         airSupport: air,
+        brigades: {
+          infantry: inf * BRIGADES_PER_DIVISION,
+          armor: arm * BRIGADES_PER_DIVISION,
+          artillery: art * BRIGADES_PER_DIVISION,
+          airSupport: air * BRIGADES_PER_DIVISION,
+        },
         morale: 100,
         unsupplied: false,
         veterancy: isSpecializedOnly ? 1 : 0,
+        commandGroupId: null,
       });
     }
   }
@@ -312,8 +418,17 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
     battlesWon: 0,
     battlesLost: 0,
     campaignOutcome: null,
+    worldTension: 18,
+    commandGroups: [],
+    theaters: [],
+    warStartDays,
+    observeMode: false,
+    lastDynamicCrisisDay: 1550,
   };
 
+  for (const fid of ALL_FACTION_IDS) {
+    ensureFactionCommandStructure(state, fid);
+  }
   computeSupplyStatus(state);
   return state;
 }
@@ -323,14 +438,116 @@ export function getFactionReserveDailyManpowerBonus(factionId: FactionId): numbe
   return maxReserves > 0 ? Math.max(0.2, Math.log10(maxReserves / 20000 + 1) * 4.5) : 0.2;
 }
 
+export function computeFactionForceLimit(
+  state: StrategicState,
+  factionId: FactionId,
+  precomputed?: { provCount: number; totalFactories: number }
+): number {
+  let provCount = precomputed?.provCount ?? 0;
+  let totalFactories = precomputed?.totalFactories ?? 0;
+  if (!precomputed) {
+    for (const prov of Object.values(state.provinces)) {
+      if (prov.owner === factionId) {
+        provCount++;
+        totalFactories += prov.factories;
+      }
+    }
+  }
+  const tier = FACTIONS[factionId]?.tier ?? 'minor';
+  const tierBase = tier === 'great_power' ? 24 : tier === 'secondary_power' ? 10 : 3;
+  const mil = FACTIONS[factionId]?.military;
+  const startingDivs = mil
+    ? mil.totalInfantryDivs + mil.totalArmorBattalions + mil.totalArtilleryRegiments + mil.totalAirWings
+    : 4;
+  const structuralCap = Math.max(4, Math.round(provCount * 0.55 + totalFactories * 0.45 + tierBase));
+  // Allow canonical 1935 standing corps to start solvent (~85-92% of cap) while bounding conquered rump states
+  const territorialCeiling = Math.max(6, provCount * 6 + totalFactories * 2 + tierBase);
+  const historicalFloor =
+    provCount > 0 ? Math.min(territorialCeiling, Math.round(startingDivs * 1.12)) : 4;
+  return Math.max(4, Math.max(structuralCap, historicalFloor));
+}
+
+export function computeStabilityFactoryMult(stability: number): number {
+  const s = Math.max(0, Math.min(100, stability));
+  if (s >= 70) return 1.0;
+  return Math.max(0.65, 1 - (70 - s) * 0.005);
+}
+
+export function computeFactionUpkeep(
+  state: StrategicState,
+  factionId: FactionId,
+  precomputedForceLimit?: number
+): FactionUpkeepReport {
+  let rawIc = 0;
+  let rawMp = 0;
+  let rawOil = 0;
+  let totalBrigades = 0;
+
+  for (const army of state.armies) {
+    if (army.factionId !== factionId) continue;
+    const b = army.brigades;
+    const infDivs = b ? b.infantry / BRIGADES_PER_DIVISION : army.infantry;
+    const armDivs = b ? b.armor / BRIGADES_PER_DIVISION : army.armor;
+    const artDivs = b ? b.artillery / BRIGADES_PER_DIVISION : army.artillery;
+    const airDivs = b ? b.airSupport / BRIGADES_PER_DIVISION : army.airSupport;
+
+    rawIc +=
+      infDivs * UPKEEP_PER_DIV.infantry.ic +
+      armDivs * UPKEEP_PER_DIV.armor.ic +
+      artDivs * UPKEEP_PER_DIV.artillery.ic +
+      airDivs * UPKEEP_PER_DIV.airSupport.ic;
+    rawMp +=
+      infDivs * UPKEEP_PER_DIV.infantry.mp +
+      armDivs * UPKEEP_PER_DIV.armor.mp +
+      artDivs * UPKEEP_PER_DIV.artillery.mp +
+      airDivs * UPKEEP_PER_DIV.airSupport.mp;
+    rawOil +=
+      infDivs * UPKEEP_PER_DIV.infantry.oil +
+      armDivs * UPKEEP_PER_DIV.armor.oil +
+      artDivs * UPKEEP_PER_DIV.artillery.oil +
+      airDivs * UPKEEP_PER_DIV.airSupport.oil;
+
+    totalBrigades += getArmyTotalBrigades(army);
+  }
+
+  const totalDivisions = Math.round((totalBrigades / BRIGADES_PER_DIVISION) * 10) / 10;
+  const forceLimit = precomputedForceLimit ?? computeFactionForceLimit(state, factionId);
+  const overCapRatio = forceLimit > 0 ? totalDivisions / forceLimit : 0;
+  const overCapMult = overCapRatio > 1.5 ? 3.0 : overCapRatio > 1.0 ? 2.0 : 1.0;
+
+  const ic = Math.round(rawIc * overCapMult * 10) / 10;
+  const mp = Math.round(rawMp * overCapMult * 10) / 10;
+  const oil = Math.round(rawOil * overCapMult * 10) / 10;
+
+  const fac = state.factions[factionId];
+  const prevDeficit = fac?.lastUpkeep?.inDeficit ?? false;
+  const prevOilDeficit = fac?.lastUpkeep?.oilDeficit ?? false;
+
+  return {
+    ic,
+    mp,
+    oil,
+    totalDivisions,
+    totalBrigades,
+    forceLimit,
+    overCapRatio: Math.round(overCapRatio * 100) / 100,
+    inDeficit: prevDeficit,
+    oilDeficit: prevOilDeficit,
+  };
+}
+
 export function getFactionDailyIncome(state: StrategicState, factionId: FactionId) {
   let industry = 2;
   let manpower = 2 + getFactionReserveDailyManpowerBonus(factionId);
   let oil = 1.5;
   const pp = 2.0;
+  let provCount = 0;
+  let totalFactories = 0;
 
   for (const prov of Object.values(state.provinces)) {
     if (prov.owner === factionId) {
+      provCount++;
+      totalFactories += prov.factories;
       industry += prov.baseIndustry * 0.09 + prov.factories * 1.4;
       manpower += prov.baseManpower * 0.08;
       oil += prov.baseOil * 0.09;
@@ -338,14 +555,105 @@ export function getFactionDailyIncome(state: StrategicState, factionId: FactionI
   }
 
   const mult = getFactionMultipliers(state, factionId);
+  const fac = state.factions[factionId];
+  const stability = fac?.stability ?? 82;
+  const stabIcMult = computeStabilityFactoryMult(stability);
+  const forceLimit = computeFactionForceLimit(state, factionId, { provCount, totalFactories });
+  const upkeep = computeFactionUpkeep(state, factionId, forceLimit);
+
+  const grossIc = Math.round(industry * mult.indMult * stabIcMult * 10) / 10;
+  const grossMp = Math.round(manpower * mult.mpMult * 10) / 10;
+  const grossOil = Math.round(oil * mult.oilMult * 10) / 10;
+  const netIc = Math.round((grossIc - upkeep.ic) * 10) / 10;
+  const netMp = Math.round((grossMp - upkeep.mp) * 10) / 10;
+  const netOil = Math.round((grossOil - upkeep.oil) * 10) / 10;
+
+  const res = fac?.resources;
+  const icDeficit = netIc < 0 && (res ? res.industry + netIc <= 0.5 : false);
+  const oilDeficit = netOil < 0 && (res ? res.oil + netOil <= 0.5 : false);
+  const mpDeficit = netMp < 0 && (res ? res.manpower + netMp <= 0.5 : false);
+  const inDeficit = icDeficit || oilDeficit || mpDeficit;
+
+  const ppMultEff = inDeficit ? mult.ppMult * 0.6 : mult.ppMult;
+  const grossPp = Math.round(pp * ppMultEff * 10) / 10;
+
+  let effResearchSpeed = mult.researchMult;
+  if (icDeficit) effResearchSpeed *= 0.55;
+  if (stability < 30) effResearchSpeed *= 0.15;
+
+  upkeep.inDeficit = inDeficit;
+  upkeep.oilDeficit = oilDeficit;
 
   return {
-    industry: Math.round(industry * mult.indMult * 10) / 10,
-    manpower: Math.round(manpower * mult.mpMult * 10) / 10,
-    oil: Math.round(oil * mult.oilMult * 10) / 10,
-    politicalPower: Math.round(pp * mult.ppMult * 10) / 10,
-    researchSpeed: mult.researchMult,
+    industry: netIc,
+    manpower: netMp,
+    oil: netOil,
+    politicalPower: grossPp,
+    researchSpeed: Math.round(effResearchSpeed * 100) / 100,
+    grossIndustry: grossIc,
+    grossManpower: grossMp,
+    grossOil: grossOil,
+    netIndustry: netIc,
+    netManpower: netMp,
+    netOil: netOil,
+    netPoliticalPower: grossPp,
+    upkeep,
+    stability,
   };
+}
+
+export function refreshAllFactionEconomicSnapshots(state: StrategicState): void {
+  const baseInc: Record<string, { ic: number; mp: number; oil: number; provs: number; factories: number }> = {};
+  for (const fid of ALL_FACTION_IDS) {
+    baseInc[fid] = { ic: 2, mp: 2 + getFactionReserveDailyManpowerBonus(fid), oil: 1.5, provs: 0, factories: 0 };
+  }
+  for (const prov of Object.values(state.provinces)) {
+    const b = baseInc[prov.owner];
+    if (!b) continue;
+    b.provs++;
+    b.factories += prov.factories;
+    b.ic += prov.baseIndustry * 0.09 + prov.factories * 1.4;
+    b.mp += prov.baseManpower * 0.08;
+    b.oil += prov.baseOil * 0.09;
+  }
+
+  for (const fid of ALL_FACTION_IDS) {
+    const fac = state.factions[fid];
+    if (!fac) continue;
+    const b = baseInc[fid];
+    const mult = getFactionMultipliers(state, fid);
+    const stability = fac.stability ?? 82;
+    const stabIcMult = computeStabilityFactoryMult(stability);
+    const forceLimit = computeFactionForceLimit(state, fid, {
+      provCount: b.provs,
+      totalFactories: b.factories,
+    });
+    const upkeep = computeFactionUpkeep(state, fid, forceLimit);
+    const grossIc = Math.round(b.ic * mult.indMult * stabIcMult * 10) / 10;
+    const grossMp = Math.round(b.mp * mult.mpMult * 10) / 10;
+    const grossOil = Math.round(b.oil * mult.oilMult * 10) / 10;
+    const netIc = Math.round((grossIc - upkeep.ic) * 10) / 10;
+    const netMp = Math.round((grossMp - upkeep.mp) * 10) / 10;
+    const netOil = Math.round((grossOil - upkeep.oil) * 10) / 10;
+    const icDeficit = netIc < 0 && fac.resources.industry + netIc <= 0.5;
+    const oilDeficit = netOil < 0 && fac.resources.oil + netOil <= 0.5;
+    const mpDeficit = netMp < 0 && fac.resources.manpower + netMp <= 0.5;
+    upkeep.inDeficit = icDeficit || oilDeficit || mpDeficit;
+    upkeep.oilDeficit = oilDeficit;
+    const grossPp = Math.round(2.0 * mult.ppMult * (upkeep.inDeficit ? 0.6 : 1.0) * 10) / 10;
+
+    fac.lastUpkeep = upkeep;
+    fac.lastNetIncome = {
+      ic: netIc,
+      mp: netMp,
+      oil: netOil,
+      pp: grossPp,
+      grossIc,
+      grossMp,
+      grossOil,
+      grossPp,
+    };
+  }
 }
 
 /**
@@ -368,16 +676,17 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
     queue.push(ownCap);
   }
 
-  // Allied capitals also anchor coalition supply lines (non-capital encircled pockets cannot self-supply)
-  for (const prov of Object.values(state.provinces)) {
-    if (supplied.has(prov.id)) continue;
+  // Allied capitals also anchor coalition supply lines (O(F) lookup instead of O(P) scan)
+  for (const otherId of ALL_FACTION_IDS) {
+    if (otherId === factionId) continue;
+    const allyCap = FACTIONS[otherId]?.capitalId;
+    if (!allyCap || supplied.has(allyCap)) continue;
     if (
-      prov.owner !== factionId &&
-      getRelation(state, factionId, prov.owner) === 'ally' &&
-      FACTIONS[prov.owner]?.capitalId === prov.id
+      state.provinces[allyCap]?.owner === otherId &&
+      getRelation(state, factionId, otherId) === 'ally'
     ) {
-      supplied.add(prov.id);
-      queue.push(prov.id);
+      supplied.add(allyCap);
+      queue.push(allyCap);
     }
   }
 
@@ -560,6 +869,7 @@ export function splitArmy(state: StrategicState, armyId: string): ArmyGroup | nu
     morale: army.morale,
     unsupplied: army.unsupplied,
     veterancy: army.veterancy ?? 0,
+    commandGroupId: null,
   };
 
   army.infantry -= newInf;
@@ -593,7 +903,10 @@ export function splitArmy(state: StrategicState, armyId: string): ArmyGroup | nu
     return null;
   }
 
+  syncArmyBrigadesFromDivisions(army);
+  syncArmyBrigadesFromDivisions(split);
   state.armies.push(split);
+  ensureFactionCommandStructure(state, army.factionId);
   return split;
 }
 
@@ -604,6 +917,9 @@ export function mergeArmies(
 ): boolean {
   const primary = state.armies.find((a) => a.id === primaryArmyId);
   if (!primary) return false;
+  const pBrig = ensureArmyBrigades(primary);
+  let pTotal = getArmyTotalBrigades(primary);
+  if (pTotal >= MAX_BRIGADES_PER_ARMY) return false;
 
   const candidates = state.armies.filter(
     (a) =>
@@ -614,26 +930,73 @@ export function mergeArmies(
   );
   if (candidates.length === 0) return false;
 
-  let totalWeight = Math.max(1, getArmyDivisionCount(primary));
+  let totalWeight = Math.max(1, pTotal);
   let moraleSum = primary.morale * totalWeight;
   let vetSum = (primary.veterancy ?? 0) * totalWeight;
 
   const removeIds = new Set<string>();
+  let mergedAny = false;
+
   for (const other of candidates) {
-    const w = Math.max(1, getArmyDivisionCount(other));
-    primary.infantry += other.infantry;
-    primary.armor += other.armor;
-    primary.artillery += other.artillery;
-    primary.airSupport += other.airSupport;
-    moraleSum += other.morale * w;
-    vetSum += (other.veterancy ?? 0) * w;
-    totalWeight += w;
-    removeIds.add(other.id);
+    const capacity = MAX_BRIGADES_PER_ARMY - pTotal;
+    if (capacity <= 0) break;
+    const oBrig = ensureArmyBrigades(other);
+    const oTotal = getArmyTotalBrigades(other);
+    if (oTotal <= 0) {
+      removeIds.add(other.id);
+      continue;
+    }
+
+    if (oTotal <= capacity) {
+      pBrig.infantry += oBrig.infantry;
+      pBrig.armor += oBrig.armor;
+      pBrig.artillery += oBrig.artillery;
+      pBrig.airSupport += oBrig.airSupport;
+      pTotal += oTotal;
+      moraleSum += other.morale * oTotal;
+      vetSum += (other.veterancy ?? 0) * oTotal;
+      totalWeight += oTotal;
+      removeIds.add(other.id);
+      mergedAny = true;
+    } else {
+      // Partial transfer up to 24-division (72-brigade) Army cap
+      let remaining = capacity;
+      let moved = 0;
+      const branches: Array<keyof BrigadePool> = ['infantry', 'armor', 'artillery', 'airSupport'];
+      for (const br of branches) {
+        if (remaining <= 0) break;
+        const take = Math.min(oBrig[br], remaining);
+        if (take > 0) {
+          pBrig[br] += take;
+          oBrig[br] -= take;
+          remaining -= take;
+          moved += take;
+        }
+      }
+      if (moved > 0) {
+        pTotal += moved;
+        moraleSum += other.morale * moved;
+        vetSum += (other.veterancy ?? 0) * moved;
+        totalWeight += moved;
+        syncArmyDivisionsFromBrigades(other);
+        if (!isArmyAlive(other)) removeIds.add(other.id);
+        mergedAny = true;
+      }
+    }
   }
 
-  primary.morale = Math.min(100, Math.round(moraleSum / totalWeight));
-  primary.veterancy = Math.min(3, Math.round((vetSum / totalWeight) * 10) / 10);
-  state.armies = state.armies.filter((a) => !removeIds.has(a.id));
+  if (!mergedAny) return false;
+  syncArmyDivisionsFromBrigades(primary);
+  primary.morale = Math.min(100, Math.round(moraleSum / Math.max(1, totalWeight)));
+  primary.veterancy = Math.min(3, Math.round((vetSum / Math.max(1, totalWeight)) * 10) / 10);
+  if (removeIds.size > 0) {
+    state.armies = state.armies.filter((a) => !removeIds.has(a.id));
+    if (state.commandGroups) {
+      for (const g of state.commandGroups) {
+        g.armyIds = g.armyIds.filter((id) => !removeIds.has(id));
+      }
+    }
+  }
   return true;
 }
 
@@ -643,6 +1006,8 @@ export function reinforceArmy(state: StrategicState, armyId: string): boolean {
   const prov = state.provinces[army.provinceId];
   const fac = state.factions[army.factionId];
   if (!prov || !fac) return false;
+  if ((fac.deficitDays ?? 0) >= 5) return false;
+  if (getArmyTotalBrigades(army) + BRIGADES_PER_DIVISION > MAX_BRIGADES_PER_ARMY) return false;
   if (prov.owner !== army.factionId && getRelation(state, army.factionId, prov.owner) !== 'ally') {
     return false;
   }
@@ -657,7 +1022,9 @@ export function reinforceArmy(state: StrategicState, armyId: string): boolean {
   fac.resources.industry -= REINFORCE_COST.ic;
   fac.resources.manpower -= REINFORCE_COST.mp;
   fac.resources.oil -= REINFORCE_COST.oil;
-  army.infantry += 1;
+  const b = ensureArmyBrigades(army);
+  b.infantry += BRIGADES_PER_DIVISION;
+  syncArmyDivisionsFromBrigades(army);
   army.morale = Math.min(100, army.morale + 25);
   return true;
 }
@@ -693,6 +1060,78 @@ export function buildInProvince(
   return false;
 }
 
+/**
+ * Recruits a single Brigade (1/3 Division; 3 Brigades auto-form 1 Division).
+ * Independent brigades are allowed when total < 3; respects 24-Div/72-Brigade Army cap.
+ */
+export function recruitBrigade(
+  state: StrategicState,
+  factionId: FactionId,
+  provinceId: string,
+  template: 'infantry' | 'armor' | 'artillery'
+): boolean {
+  const prov = state.provinces[provinceId];
+  const fac = state.factions[factionId];
+  if (!prov || !fac || prov.owner !== factionId) return false;
+  if ((fac.deficitDays ?? 0) >= 5) return false;
+
+  const costs = BRIGADE_RECRUIT_COSTS[template];
+  if (
+    fac.resources.industry < costs.ic ||
+    fac.resources.manpower < costs.mp ||
+    fac.resources.oil < costs.oil
+  ) {
+    return false;
+  }
+
+  fac.resources.industry -= costs.ic;
+  fac.resources.manpower -= costs.mp;
+  fac.resources.oil -= costs.oil;
+
+  const existing = state.armies.find(
+    (a) =>
+      a.factionId === factionId &&
+      a.provinceId === provinceId &&
+      !a.targetProvinceId &&
+      getArmyTotalBrigades(a) + 1 <= MAX_BRIGADES_PER_ARMY
+  );
+
+  if (existing) {
+    const b = ensureArmyBrigades(existing);
+    b[template] += 1;
+    syncArmyDivisionsFromBrigades(existing);
+  } else {
+    const brigades: BrigadePool = {
+      infantry: template === 'infantry' ? 1 : 0,
+      armor: template === 'armor' ? 1 : 0,
+      artillery: template === 'artillery' ? 1 : 0,
+      airSupport: 0,
+    };
+    const newArmy: ArmyGroup = {
+      id: `army_${state.nextId++}`,
+      name: `${FACTIONS[factionId]?.shortName.en ?? factionId} Brigade #${state.nextId}`,
+      factionId,
+      provinceId,
+      targetProvinceId: null,
+      path: [],
+      moveProgress: 0,
+      infantry: 0,
+      armor: 0,
+      artillery: 0,
+      airSupport: 0,
+      brigades,
+      morale: 100,
+      unsupplied: false,
+      veterancy: 0,
+      commandGroupId: null,
+    };
+    syncArmyDivisionsFromBrigades(newArmy);
+    state.armies.push(newArmy);
+    ensureFactionCommandStructure(state, factionId);
+  }
+  return true;
+}
+
 export function recruitDivision(
   state: StrategicState,
   factionId: FactionId,
@@ -702,6 +1141,7 @@ export function recruitDivision(
   const prov = state.provinces[provinceId];
   const fac = state.factions[factionId];
   if (!prov || !fac || prov.owner !== factionId) return false;
+  if ((fac.deficitDays ?? 0) >= 5) return false;
 
   const costs = RECRUIT_COSTS[template];
 
@@ -717,15 +1157,30 @@ export function recruitDivision(
   fac.resources.manpower -= costs.mp;
   fac.resources.oil -= costs.oil;
 
+  const addInf = template === 'infantry' ? 2 : 0;
+  const addArm = template === 'armor' ? 1 : 0;
+  const addArt = template === 'artillery' ? 1 : 0;
+  const addBrigades = (addInf + addArm + addArt) * BRIGADES_PER_DIVISION;
+
   const existing = state.armies.find(
-    (a) => a.factionId === factionId && a.provinceId === provinceId && !a.targetProvinceId
+    (a) =>
+      a.factionId === factionId &&
+      a.provinceId === provinceId &&
+      !a.targetProvinceId &&
+      getArmyTotalBrigades(a) + addBrigades <= MAX_BRIGADES_PER_ARMY
   );
   if (existing) {
-    if (template === 'infantry') existing.infantry += 2;
-    if (template === 'armor') existing.armor += 1;
-    if (template === 'artillery') existing.artillery += 1;
+    const b = ensureArmyBrigades(existing);
+    b.infantry += addInf * BRIGADES_PER_DIVISION;
+    b.armor += addArm * BRIGADES_PER_DIVISION;
+    b.artillery += addArt * BRIGADES_PER_DIVISION;
+    syncArmyDivisionsFromBrigades(existing);
   } else {
-    state.armies.push({
+    const inf = template === 'infantry' ? 2 : 1;
+    const arm = template === 'armor' ? 1 : 0;
+    const art = template === 'artillery' ? 1 : 0;
+    const air = prov.hasAirbase ? 1 : 0;
+    const newArmy: ArmyGroup = {
       id: `army_${state.nextId++}`,
       name: `${FACTIONS[factionId]?.shortName.en ?? factionId} Corps #${state.nextId}`,
       factionId,
@@ -733,16 +1188,781 @@ export function recruitDivision(
       targetProvinceId: null,
       path: [],
       moveProgress: 0,
-      infantry: template === 'infantry' ? 2 : 1,
-      armor: template === 'armor' ? 1 : 0,
-      artillery: template === 'artillery' ? 1 : 0,
-      airSupport: prov.hasAirbase ? 1 : 0,
+      infantry: inf,
+      armor: arm,
+      artillery: art,
+      airSupport: air,
+      brigades: {
+        infantry: inf * BRIGADES_PER_DIVISION,
+        armor: arm * BRIGADES_PER_DIVISION,
+        artillery: art * BRIGADES_PER_DIVISION,
+        airSupport: air * BRIGADES_PER_DIVISION,
+      },
       morale: 100,
       unsupplied: false,
       veterancy: 0,
-    });
+      commandGroupId: null,
+    };
+    state.armies.push(newArmy);
+    ensureFactionCommandStructure(state, factionId);
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// 4-Tier OOB Command Army Groups & Strategic Theaters
+// ---------------------------------------------------------------------------
+
+export function createCommandArmyGroup(
+  state: StrategicState,
+  factionId: FactionId,
+  name?: string,
+  theaterId?: string | null
+): CommandArmyGroup {
+  if (!state.commandGroups) state.commandGroups = [];
+  const existing = state.commandGroups.filter((g) => g.factionId === factionId);
+  const idx = existing.length;
+  const color = ARMY_GROUP_COLORS[idx % ARMY_GROUP_COLORS.length];
+  const group: CommandArmyGroup = {
+    id: `ag_${factionId}_${state.nextId++}`,
+    name: name ?? `${FACTIONS[factionId]?.shortName.en ?? factionId} Army Group ${idx + 1}`,
+    factionId,
+    color,
+    armyIds: [],
+    theaterId: theaterId ?? null,
+  };
+  state.commandGroups.push(group);
+  return group;
+}
+
+export function assignArmyToGroup(
+  state: StrategicState,
+  armyId: string,
+  groupId: string
+): boolean {
+  const army = state.armies.find((a) => a.id === armyId);
+  const group = state.commandGroups?.find((g) => g.id === groupId);
+  if (!army || !group || army.factionId !== group.factionId) return false;
+  if (group.armyIds.includes(armyId)) {
+    army.commandGroupId = groupId;
+    return true;
+  }
+  if (group.armyIds.length >= MAX_ARMIES_PER_GROUP) return false;
+
+  // Remove from previous Command Army Group
+  if (state.commandGroups) {
+    for (const g of state.commandGroups) {
+      if (g.id !== groupId) {
+        g.armyIds = g.armyIds.filter((id) => id !== armyId);
+      }
+    }
+  }
+  group.armyIds.push(armyId);
+  army.commandGroupId = groupId;
+  return true;
+}
+
+export function createOrUpdateTheater(
+  state: StrategicState,
+  factionId: FactionId,
+  config: {
+    id?: string;
+    name?: { en: string; th: string };
+    stance?: TheaterStance;
+    targetFactionId?: FactionId | null;
+    autoAssign?: boolean;
+    priorityProvinceIds?: string[];
+  }
+): StrategicTheater {
+  if (!state.theaters) state.theaters = [];
+  if (config.id) {
+    const existing = state.theaters.find((t) => t.id === config.id && t.factionId === factionId);
+    if (existing) {
+      if (config.name) existing.name = config.name;
+      if (config.stance) existing.stance = config.stance;
+      if (config.targetFactionId !== undefined) existing.targetFactionId = config.targetFactionId;
+      if (config.autoAssign !== undefined) existing.autoAssign = config.autoAssign;
+      if (config.priorityProvinceIds) existing.priorityProvinceIds = [...config.priorityProvinceIds];
+      return existing;
+    }
+  }
+
+  const count = state.theaters.filter((t) => t.factionId === factionId).length;
+  const theater: StrategicTheater = {
+    id: config.id ?? `th_${factionId}_${state.nextId++}`,
+    name: config.name ?? {
+      en: count === 0 ? 'Home Defense Theater' : `Operational Front ${count + 1}`,
+      th: count === 0 ? 'แนวรบป้องกันมาตุภูมิ' : `แนวรบยุทธการที่ ${count + 1}`,
+    },
+    factionId,
+    stance: config.stance ?? (count === 0 ? 'defend' : 'advance'),
+    targetFactionId: config.targetFactionId ?? null,
+    autoAssign: config.autoAssign ?? (factionId !== state.playerFaction),
+    priorityProvinceIds: config.priorityProvinceIds ? [...config.priorityProvinceIds] : [],
+  };
+  state.theaters.push(theater);
+  return theater;
+}
+
+export function assignGroupToTheater(
+  state: StrategicState,
+  groupId: string,
+  theaterId: string | null
+): boolean {
+  const group = state.commandGroups?.find((g) => g.id === groupId);
+  if (!group) return false;
+  if (theaterId !== null) {
+    const theater = state.theaters?.find((t) => t.id === theaterId && t.factionId === group.factionId);
+    if (!theater) return false;
+  }
+  group.theaterId = theaterId;
+  return true;
+}
+
+/**
+ * Ensures a faction has at least one Strategic Theater and Command Army Group,
+ * prunes stale army IDs, and assigns every orphan army into a legal <=5-Army Group.
+ */
+export function ensureFactionCommandStructure(
+  state: StrategicState,
+  factionId: FactionId
+): void {
+  if (!state.commandGroups) state.commandGroups = [];
+  if (!state.theaters) state.theaters = [];
+
+  const factionArmies = state.armies.filter((a) => a.factionId === factionId);
+  const aliveIds = new Set(factionArmies.map((a) => a.id));
+
+  let theaters = state.theaters.filter((t) => t.factionId === factionId);
+  if (theaters.length === 0) {
+    const homeCap = FACTIONS[factionId]?.capitalId;
+    const isAi = factionId !== state.playerFaction;
+    const defTheater = createOrUpdateTheater(state, factionId, {
+      name: { en: 'Home & Frontier Theater', th: 'แนวรบป้องกันและชายแดน' },
+      stance: isAi ? 'advance' : 'defend',
+      autoAssign: isAi,
+      priorityProvinceIds: homeCap ? [homeCap] : [],
+    });
+    theaters = [defTheater];
+  }
+  const defaultTheaterId = theaters[0].id;
+
+  const groups = state.commandGroups.filter((g) => g.factionId === factionId);
+  for (const g of groups) {
+    g.armyIds = g.armyIds.filter((id) => aliveIds.has(id)).slice(0, MAX_ARMIES_PER_GROUP);
+    if (!g.theaterId || !theaters.some((t) => t.id === g.theaterId)) {
+      g.theaterId = defaultTheaterId;
+    }
+  }
+
+  // Deduplicate armyIds across groups
+  const assignedIds = new Set<string>();
+  for (const g of groups) {
+    g.armyIds = g.armyIds.filter((id) => {
+      if (assignedIds.has(id)) return false;
+      assignedIds.add(id);
+      return true;
+    });
+  }
+
+  for (const army of factionArmies) {
+    if (assignedIds.has(army.id)) {
+      const ownerGroup = groups.find((g) => g.armyIds.includes(army.id));
+      army.commandGroupId = ownerGroup?.id ?? null;
+      continue;
+    }
+    let targetGroup = groups.find((g) => g.armyIds.length < MAX_ARMIES_PER_GROUP);
+    if (!targetGroup) {
+      targetGroup = createCommandArmyGroup(state, factionId, undefined, defaultTheaterId);
+      groups.push(targetGroup);
+    }
+    targetGroup.armyIds.push(army.id);
+    army.commandGroupId = targetGroup.id;
+    assignedIds.add(army.id);
+  }
+}
+
+/**
+ * Consolidates all idle armies of `factionId` sharing the same province up to
+ * MAX_DIVISIONS_PER_ARMY (24 divisions / 72 brigades) to prevent stack clutter.
+ */
+export function consolidateProvinceArmies(
+  state: StrategicState,
+  factionId: FactionId
+): number {
+  const byProv = new Map<string, ArmyGroup[]>();
+  for (const army of state.armies) {
+    if (army.factionId !== factionId || army.targetProvinceId) continue;
+    const list = byProv.get(army.provinceId);
+    if (list) list.push(army);
+    else byProv.set(army.provinceId, [army]);
+  }
+
+  let merges = 0;
+  for (const list of byProv.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => getArmyTotalBrigades(b) - getArmyTotalBrigades(a));
+    for (let i = 0; i < list.length; i++) {
+      const primary = list[i];
+      if (!state.armies.includes(primary)) continue;
+      if (getArmyTotalBrigades(primary) >= MAX_BRIGADES_PER_ARMY) continue;
+      for (let j = i + 1; j < list.length; j++) {
+        const other = list[j];
+        if (!state.armies.includes(other)) continue;
+        if (mergeArmies(state, primary.id, other.id)) {
+          merges++;
+          if (getArmyTotalBrigades(primary) >= MAX_BRIGADES_PER_ARMY) break;
+        }
+      }
+    }
+  }
+  return merges;
+}
+
+/**
+ * Disbands `brigadeCount` surplus brigades from a faction's idle/largest armies,
+ * returning reserve manpower to the national pool to relieve upkeep bankruptcy.
+ */
+export function demobilizeSurplusBrigades(
+  state: StrategicState,
+  factionId: FactionId,
+  brigadeCount = 3,
+  silent = false
+): number {
+  const fac = state.factions[factionId];
+  if (!fac) return 0;
+  const factionArmies = state.armies
+    .filter((a) => a.factionId === factionId)
+    .sort((a, b) => {
+      // Prefer idle armies, then largest armies
+      const aIdle = a.targetProvinceId ? 0 : 1;
+      const bIdle = b.targetProvinceId ? 0 : 1;
+      if (aIdle !== bIdle) return bIdle - aIdle;
+      return getArmyTotalBrigades(b) - getArmyTotalBrigades(a);
+    });
+
+  // Never demobilize a faction down to zero total military
+  let totalBrigades = factionArmies.reduce((s, a) => s + getArmyTotalBrigades(a), 0);
+  if (totalBrigades <= BRIGADES_PER_DIVISION) return 0;
+
+  let remaining = Math.min(brigadeCount, totalBrigades - BRIGADES_PER_DIVISION);
+  let removed = 0;
+  const removeArmyIds = new Set<string>();
+
+  for (const army of factionArmies) {
+    if (remaining <= 0) break;
+    const b = ensureArmyBrigades(army);
+    const branches: Array<keyof BrigadePool> = ['airSupport', 'armor', 'artillery', 'infantry'];
+    for (const br of branches) {
+      if (remaining <= 0) break;
+      const maxTake = Math.min(b[br], remaining);
+      if (maxTake <= 0) continue;
+      b[br] -= maxTake;
+      remaining -= maxTake;
+      removed += maxTake;
+      totalBrigades -= maxTake;
+    }
+    syncArmyDivisionsFromBrigades(army);
+    if (!isArmyAlive(army)) {
+      removeArmyIds.add(army.id);
+    }
+  }
+
+  if (removeArmyIds.size > 0) {
+    state.armies = state.armies.filter((a) => !removeArmyIds.has(a.id));
+    if (state.commandGroups) {
+      for (const g of state.commandGroups) {
+        g.armyIds = g.armyIds.filter((id) => !removeArmyIds.has(id));
+      }
+    }
+  }
+
+  if (removed > 0) {
+    const mpRefund = Math.round(removed * 12);
+    fac.resources.manpower = Math.min(9999, fac.resources.manpower + mpRefund);
+    if (!silent && (factionId === state.playerFaction || FACTIONS[factionId]?.tier === 'great_power')) {
+      const divsText = Math.max(1, Math.round((removed / BRIGADES_PER_DIVISION) * 10) / 10);
+      state.newsLog.unshift({
+        id: `news_${state.nextId++}`,
+        day: Math.floor(state.day),
+        textEn: `Upkeep austerity: ${FACTIONS[factionId]?.shortName.en ?? factionId} demobilized ${divsText} div (${removed} brigades) into Manpower reserves (+${mpRefund} MP).`,
+        textTh: `มาตรการรัดเข็มขัดงบทหาร: ${FACTIONS[factionId]?.shortName.th ?? factionId} ปลดประจำการ ${divsText} กองพล (${removed} กองพลน้อย) คืนสู่กำลังพลสำรอง (+${mpRefund} MP)`,
+        type: 'economy',
+      });
+    }
+  }
+
+  return removed;
+}
+
+export interface TheaterPrecomputedIndex {
+  ownedProvs: ProvinceState[];
+  warBorderProvs: ProvinceState[];
+  armiesByProvince: Map<string, ArmyGroup[]>;
+}
+
+/**
+ * Strategic Theater Auto-Assignment Staff Engine.
+ * Executes orders for any Command Army Group attached to an `autoAssign: true` Theater.
+ */
+export function autoAssignTheaters(
+  state: StrategicState,
+  factionId: FactionId,
+  precomputed?: TheaterPrecomputedIndex
+): number {
+  ensureFactionCommandStructure(state, factionId);
+  const theaters = (state.theaters ?? []).filter(
+    (t) => t.factionId === factionId && t.autoAssign
+  );
+  if (theaters.length === 0) return 0;
+
+  const groups = (state.commandGroups ?? []).filter((g) => g.factionId === factionId);
+  if (groups.length === 0) return 0;
+
+  // Check quickly if any idle army actually belongs to an autoAssign theater before scanning provinces!
+  const autoTheaterIds = new Set(theaters.map((t) => t.id));
+  const candidateArmyIds = new Set<string>();
+  for (const g of groups) {
+    if (g.theaterId && autoTheaterIds.has(g.theaterId)) {
+      for (const aid of g.armyIds) candidateArmyIds.add(aid);
+    }
+  }
+  const armyById = new Map<string, ArmyGroup>();
+  let hasIdleArmy = false;
+  for (const a of state.armies) {
+    if (a.factionId === factionId && candidateArmyIds.has(a.id)) {
+      armyById.set(a.id, a);
+      if (!a.targetProvinceId) hasIdleArmy = true;
+    }
+  }
+  if (!hasIdleArmy) return 0;
+
+  const ownedProvs: ProvinceState[] = precomputed?.ownedProvs ?? [];
+  const warBorderProvs: ProvinceState[] = precomputed?.warBorderProvs ?? [];
+  const foreignBorderProvs: ProvinceState[] = [];
+  const enemyByProv = new Map<string, FactionId[]>();
+  let atWar = warBorderProvs.length > 0;
+
+  if (!precomputed) {
+    for (const prov of Object.values(state.provinces)) {
+      if (prov.owner !== factionId) continue;
+      ownedProvs.push(prov);
+      const tpl = PROVINCE_BY_ID.get(prov.id);
+      if (!tpl) continue;
+      let touchesWar = false;
+      let touchesForeign = false;
+      const enemies: FactionId[] = [];
+      for (const nbId of [...tpl.neighbors, ...tpl.seaLinks]) {
+        const nb = state.provinces[nbId];
+        if (!nb || nb.owner === factionId) continue;
+        const rel = getRelation(state, factionId, nb.owner);
+        if (rel === 'war') {
+          touchesWar = true;
+          atWar = true;
+          enemies.push(nb.owner);
+        } else if (rel !== 'ally') {
+          touchesForeign = true;
+        }
+      }
+      if (touchesWar) {
+        warBorderProvs.push(prov);
+        enemyByProv.set(prov.id, enemies);
+      } else if (touchesForeign) {
+        foreignBorderProvs.push(prov);
+      }
+    }
+  } else {
+    // Only scan war borders when precomputed (fast O(ownedProvs.length))
+    for (const prov of warBorderProvs) {
+      const tpl = PROVINCE_BY_ID.get(prov.id);
+      if (!tpl) continue;
+      const enemies: FactionId[] = [];
+      for (const nbId of [...tpl.neighbors, ...tpl.seaLinks]) {
+        const nb = state.provinces[nbId];
+        if (nb && nb.owner !== factionId && getRelation(state, factionId, nb.owner) === 'war') {
+          enemies.push(nb.owner);
+        }
+      }
+      enemyByProv.set(prov.id, enemies);
+    }
+    if (!atWar) {
+      for (const prov of ownedProvs) {
+        const tpl = PROVINCE_BY_ID.get(prov.id);
+        if (!tpl) continue;
+        if (tpl.neighbors.some((nid) => {
+          const nb = state.provinces[nid];
+          return nb && nb.owner !== factionId && getRelation(state, factionId, nb.owner) !== 'ally';
+        })) {
+          foreignBorderProvs.push(prov);
+          if (foreignBorderProvs.length >= 12) break;
+        }
+      }
+    }
+  }
+
+  if (ownedProvs.length === 0) return 0;
+  const capId = FACTIONS[factionId]?.capitalId;
+  const homeHubs = ownedProvs
+    .slice()
+    .sort((a, b) => (b.id === capId ? 100 : 0) + b.vp * 3 + b.factories - ((a.id === capId ? 100 : 0) + a.vp * 3 + a.factories))
+    .slice(0, 6);
+
+  // Build quick lookup of friendly/enemy garrison count per relevant province
+  const friendlyDivsByProv = new Map<string, number>();
+  const enemyDivsByProv = new Map<string, number>();
+  const armySource = precomputed ? precomputed.armiesByProvince : null;
+  if (armySource) {
+    for (const [pid, list] of armySource.entries()) {
+      for (const a of list) {
+        const divs = getArmyTotalBrigades(a) / BRIGADES_PER_DIVISION;
+        if (a.factionId === factionId) {
+          friendlyDivsByProv.set(pid, (friendlyDivsByProv.get(pid) ?? 0) + divs);
+        } else if (atWar && getRelation(state, factionId, a.factionId) === 'war') {
+          enemyDivsByProv.set(pid, (enemyDivsByProv.get(pid) ?? 0) + divs);
+        }
+      }
+    }
+  } else {
+    for (const a of state.armies) {
+      const divs = getArmyTotalBrigades(a) / BRIGADES_PER_DIVISION;
+      if (a.factionId === factionId) {
+        friendlyDivsByProv.set(a.provinceId, (friendlyDivsByProv.get(a.provinceId) ?? 0) + divs);
+      } else if (atWar && getRelation(state, factionId, a.factionId) === 'war') {
+        enemyDivsByProv.set(a.provinceId, (enemyDivsByProv.get(a.provinceId) ?? 0) + divs);
+      }
+    }
+  }
+
+  let ordersIssued = 0;
+
+  for (const theater of theaters) {
+    const assignedGroups = groups.filter((g) => g.theaterId === theater.id);
+    const theaterArmies: ArmyGroup[] = [];
+    for (const g of assignedGroups) {
+      for (const aid of g.armyIds) {
+        const a = armyById.get(aid);
+        if (a && !a.targetProvinceId) theaterArmies.push(a);
+      }
+    }
+    if (theaterArmies.length === 0) continue;
+
+    // Pick relevant frontier pool for this theater
+    const targetFilter = theater.targetFactionId;
+    const filteredWarBorders = targetFilter
+      ? warBorderProvs.filter((p) => enemyByProv.get(p.id)?.includes(targetFilter))
+      : warBorderProvs;
+    const frontPool =
+      filteredWarBorders.length > 0
+        ? filteredWarBorders
+        : warBorderProvs.length > 0
+          ? warBorderProvs
+          : foreignBorderProvs.length > 0
+            ? foreignBorderProvs
+            : homeHubs;
+
+    let frontCursor = 0;
+
+    for (const army of theaterArmies) {
+      const myDivs = getArmyTotalBrigades(army) / BRIGADES_PER_DIVISION;
+      const curTpl = PROVINCE_BY_ID.get(army.provinceId);
+      if (!curTpl) continue;
+
+      if (theater.stance === 'garrison') {
+        const priority =
+          theater.priorityProvinceIds.find((pid) => state.provinces[pid]?.owner === factionId) ??
+          homeHubs[0]?.id;
+        if (priority && army.provinceId !== priority && !homeHubs.some((h) => h.id === army.provinceId)) {
+          if (orderArmyMove(state, army.id, priority)) ordersIssued++;
+        }
+        continue;
+      }
+
+      if (theater.stance === 'advance' && atWar && army.morale >= 42 && myDivs >= 1) {
+        // Check adjacent hostile targets first
+        let bestEnemyTarget: string | null = null;
+        let bestScore = -Infinity;
+        for (const nbId of [...curTpl.neighbors, ...curTpl.seaLinks]) {
+          const nb = state.provinces[nbId];
+          if (!nb) continue;
+          if (getRelation(state, factionId, nb.owner) !== 'war') continue;
+          if (targetFilter && nb.owner !== targetFilter && filteredWarBorders.length > 0) continue;
+          const enemyStrength = enemyDivsByProv.get(nbId) ?? 0;
+          const fortPenalty = nb.forts * 1.4;
+          if (myDivs >= (enemyStrength + fortPenalty) * 0.9 || enemyStrength === 0) {
+            const score = nb.vp * 3 + nb.factories * 2 - enemyStrength * 2 - fortPenalty;
+            if (score > bestScore) {
+              bestScore = score;
+              bestEnemyTarget = nbId;
+            }
+          }
+        }
+        if (bestEnemyTarget) {
+          if (orderArmyMove(state, army.id, bestEnemyTarget)) {
+            ordersIssued++;
+            continue;
+          }
+        }
+      }
+
+      // DEFEND or ADVANCE redeployment: march rear armies to thinly held frontline provinces
+      const isAlreadyOnFront = frontPool.some((p) => p.id === army.provinceId);
+      if (!isAlreadyOnFront && frontPool.length > 0) {
+        // Prefer an unguarded or lightly held front province
+        let dest = frontPool[frontCursor % frontPool.length];
+        let lowestGarrison = friendlyDivsByProv.get(dest.id) ?? 0;
+        for (let k = 0; k < Math.min(frontPool.length, 8); k++) {
+          const cand = frontPool[(frontCursor + k) % frontPool.length];
+          const gVal = friendlyDivsByProv.get(cand.id) ?? 0;
+          if (gVal < lowestGarrison) {
+            lowestGarrison = gVal;
+            dest = cand;
+          }
+        }
+        frontCursor++;
+        if (dest && dest.id !== army.provinceId) {
+          if (orderArmyMove(state, army.id, dest.id)) {
+            friendlyDivsByProv.set(dest.id, (friendlyDivsByProv.get(dest.id) ?? 0) + myDivs);
+            ordersIssued++;
+          }
+        }
+      }
+    }
+  }
+
+  return ordersIssued;
+}
+
+/**
+ * Declares war between `actor` and `target`, raises World Tension, records warStartDays,
+ * and triggers realistic Bloc Call-to-Arms for solvent, ready allies (max 2 per side).
+ */
+export function declareWarWithBlocCallToArms(
+  state: StrategicState,
+  actor: FactionId,
+  target: FactionId,
+  reasonEn?: string,
+  reasonTh?: string
+): boolean {
+  if (actor === target) return false;
+  if (getRelation(state, actor, target) === 'war') return false;
+  const actorAlive = Object.values(state.provinces).some((p) => p.owner === actor);
+  const targetAlive = Object.values(state.provinces).some((p) => p.owner === target);
+  if (!actorAlive || !targetAlive) return false;
+
+  setRelation(state, actor, target, 'war');
+  const isMajor =
+    FACTIONS[actor]?.tier === 'great_power' || FACTIONS[target]?.tier === 'great_power';
+  state.worldTension = Math.min(100, (state.worldTension ?? 18) + (isMajor ? 8 : 4));
+
+  const suffixEn = reasonEn ? ` (${reasonEn})` : '';
+  const suffixTh = reasonTh ? ` (${reasonTh})` : '';
+  state.newsLog.unshift({
+    id: `news_${state.nextId++}`,
+    day: Math.floor(state.day),
+    textEn: `${FACTIONS[actor]?.shortName.en ?? actor} declared WAR on ${FACTIONS[target]?.shortName.en ?? target}!${suffixEn}`,
+    textTh: `${FACTIONS[actor]?.shortName.th ?? actor} ประกาศสงครามกับ ${FACTIONS[target]?.shortName.th ?? target}!${suffixTh}`,
+    type: 'war',
+  });
+
+  // Count active wars per faction to avoid every minor joining 5 simultaneous global wars
+  const activeWarCount = (fid: FactionId): number => {
+    let n = 0;
+    for (const [k, v] of Object.entries(state.relations)) {
+      if (v === 'war' && (k.startsWith(`${fid}|`) || k.endsWith(`|${fid}`))) n++;
+    }
+    return n;
+  };
+
+  const joinedNamesEn: string[] = [];
+  const joinedNamesTh: string[] = [];
+
+  const callAlliesFor = (principal: FactionId, enemy: FactionId) => {
+    const principalBloc = state.factions[principal]?.blocId;
+    if (!principalBloc || principalBloc === 'NON_ALIGNED') return;
+    let called = 0;
+    for (const allyId of ALL_FACTION_IDS) {
+      if (called >= 2) break;
+      if (allyId === principal || allyId === enemy) continue;
+      if (state.observeMode && allyId === state.playerFaction) continue;
+      if (getRelation(state, principal, allyId) !== 'ally') continue;
+      if (getRelation(state, allyId, enemy) === 'war' || getRelation(state, allyId, enemy) === 'ally') {
+        continue;
+      }
+      const allyFac = state.factions[allyId];
+      if (!allyFac || (allyFac.stability ?? 80) < 48 || allyFac.lastUpkeep?.inDeficit) continue;
+      if (activeWarCount(allyId) >= 2) continue;
+      const allyAlive = Object.values(state.provinces).some((p) => p.owner === allyId);
+      if (!allyAlive) continue;
+
+      setRelation(state, allyId, enemy, 'war');
+      joinedNamesEn.push(FACTIONS[allyId]?.shortName.en ?? allyId);
+      joinedNamesTh.push(FACTIONS[allyId]?.shortName.th ?? allyId);
+      called++;
+    }
+  };
+
+  callAlliesFor(target, actor);
+  callAlliesFor(actor, target);
+
+  if (joinedNamesEn.length > 0) {
+    state.worldTension = Math.min(100, (state.worldTension ?? 18) + 3);
+    state.newsLog.unshift({
+      id: `news_${state.nextId++}`,
+      day: Math.floor(state.day),
+      textEn: `Bloc Call-to-Arms: ${joinedNamesEn.join(', ')} entered the ${FACTIONS[actor]?.shortName.en ?? actor}–${FACTIONS[target]?.shortName.en ?? target} conflict!`,
+      textTh: `เรียกพันธมิตรเข้าสู่สงคราม: ${joinedNamesTh.join(', ')} เข้าร่วมศึก ${FACTIONS[actor]?.shortName.th ?? actor}–${FACTIONS[target]?.shortName.th ?? target}!`,
+      type: 'war',
+    });
+  }
+
+  return true;
+}
+
+/**
+ * Migrates legacy v2 saves (including overspammed saves with 40-deep diagonal stacks
+ * and 270-div minors) cleanly into the 4-tier OOB, Upkeep, Stability, and Theater model.
+ */
+export function sanitizeAndMigrateStrategicState(state: StrategicState): StrategicState {
+  if (typeof state.worldTension !== 'number' || !Number.isFinite(state.worldTension)) {
+    state.worldTension = Math.min(85, 18 + Math.floor(state.day / 45));
+  }
+  if (!state.commandGroups) state.commandGroups = [];
+  if (!state.theaters) state.theaters = [];
+  if (!state.warStartDays) state.warStartDays = {};
+  if (typeof state.observeMode !== 'boolean') state.observeMode = false;
+  if (typeof state.lastDynamicCrisisDay !== 'number') {
+    state.lastDynamicCrisisDay = Math.max(1550, Math.floor(state.day) - 30);
+  }
+
+  // Record start days for any existing active wars missing from warStartDays
+  for (const [k, rel] of Object.entries(state.relations)) {
+    if (rel === 'war' && state.warStartDays[k] === undefined) {
+      state.warStartDays[k] = Math.max(0, Math.floor(state.day) - 30);
+    }
+  }
+
+  // Initialize stability, deficitDays, and brigade pools
+  for (const fid of ALL_FACTION_IDS) {
+    const fac = state.factions[fid];
+    if (!fac) continue;
+    if (typeof fac.stability !== 'number' || !Number.isFinite(fac.stability)) {
+      fac.stability = 80;
+    }
+    if (typeof fac.deficitDays !== 'number' || !Number.isFinite(fac.deficitDays)) {
+      fac.deficitDays = 0;
+    }
+  }
+
+  // Ensure valid brigades on all armies & drop dead/invalid armies
+  state.armies = state.armies.filter((a) => {
+    if (!a || !state.provinces[a.provinceId]) return false;
+    ensureArmyBrigades(a);
+    syncArmyDivisionsFromBrigades(a);
+    return isArmyAlive(a);
+  });
+
+  // Compact same-province stacks per faction into legal <=24-div Armies (even marching duplicates on legacy saves)
+  const shouldCompactLegacy = Boolean(state.needsOobMigration) || state.commandGroups.length === 0;
+  if (shouldCompactLegacy) {
+    const grouped = new Map<string, ArmyGroup[]>();
+    for (const a of state.armies) {
+      const key = `${a.provinceId}|${a.factionId}`;
+      const list = grouped.get(key);
+      if (list) list.push(a);
+      else grouped.set(key, [a]);
+    }
+    const compacted: ArmyGroup[] = [];
+    for (const list of grouped.values()) {
+      if (list.length === 1) {
+        const single = list[0];
+        if (getArmyTotalBrigades(single) <= MAX_BRIGADES_PER_ARMY) {
+          compacted.push(single);
+          continue;
+        }
+      }
+      // Pool all brigades in this (province, faction) and emit clean <=24-div Armies
+      const pool: BrigadePool = { infantry: 0, armor: 0, artillery: 0, airSupport: 0 };
+      let totalB = 0;
+      let moraleSum = 0;
+      let vetSum = 0;
+      for (const a of list) {
+        const b = ensureArmyBrigades(a);
+        const tb = getArmyTotalBrigades(a);
+        pool.infantry += b.infantry;
+        pool.armor += b.armor;
+        pool.artillery += b.artillery;
+        pool.airSupport += b.airSupport;
+        totalB += tb;
+        moraleSum += a.morale * Math.max(1, tb);
+        vetSum += (a.veterancy ?? 0) * Math.max(1, tb);
+      }
+      const avgMorale = Math.min(100, Math.round(moraleSum / Math.max(1, totalB)));
+      const avgVet = Math.min(3, Math.round((vetSum / Math.max(1, totalB)) * 10) / 10);
+      const base = list[0];
+      let chunkIdx = 0;
+      while (pool.infantry + pool.armor + pool.artillery + pool.airSupport > 0) {
+        let cap = MAX_BRIGADES_PER_ARMY;
+        const sub: BrigadePool = { infantry: 0, armor: 0, artillery: 0, airSupport: 0 };
+        const branches: Array<keyof BrigadePool> = ['infantry', 'armor', 'artillery', 'airSupport'];
+        for (const br of branches) {
+          const take = Math.min(pool[br], cap);
+          sub[br] = take;
+          pool[br] -= take;
+          cap -= take;
+        }
+        const army: ArmyGroup = {
+          id: chunkIdx === 0 ? base.id : `army_${state.nextId++}`,
+          name:
+            chunkIdx === 0
+              ? base.name
+              : `${FACTIONS[base.factionId]?.shortName.en ?? base.factionId} Army #${state.nextId}`,
+          factionId: base.factionId,
+          provinceId: base.provinceId,
+          targetProvinceId: chunkIdx === 0 ? base.targetProvinceId : null,
+          path: chunkIdx === 0 ? [...(base.path ?? [])] : [],
+          moveProgress: chunkIdx === 0 ? base.moveProgress : 0,
+          infantry: 0,
+          armor: 0,
+          artillery: 0,
+          airSupport: 0,
+          brigades: sub,
+          morale: avgMorale,
+          unsupplied: Boolean(base.unsupplied),
+          veterancy: avgVet,
+          commandGroupId: null,
+        };
+        syncArmyDivisionsFromBrigades(army);
+        compacted.push(army);
+        chunkIdx++;
+      }
+    }
+    state.armies = compacted;
+
+    // Trim legacy unbounded AI overspam (e.g., 270-div Costa Rica from pre-upkeep saves) back to reserve Manpower
+    if (state.day > 30) {
+      for (const fid of ALL_FACTION_IDS) {
+        if (!state.factions[fid]) continue;
+        const cap = computeFactionForceLimit(state, fid);
+        const upkeep = computeFactionUpkeep(state, fid, cap);
+        const maxAllowedDivs = Math.max(6, Math.round(cap * 1.25));
+        if (upkeep.totalDivisions > maxAllowedDivs) {
+          const excessBrigades = Math.round((upkeep.totalDivisions - maxAllowedDivs) * BRIGADES_PER_DIVISION);
+          demobilizeSurplusBrigades(state, fid, excessBrigades, true);
+        }
+      }
+    }
+  }
+
+  for (const fid of ALL_FACTION_IDS) {
+    if (state.factions[fid]) {
+      ensureFactionCommandStructure(state, fid);
+    }
+  }
+
+  refreshAllFactionEconomicSnapshots(state);
+  computeSupplyStatus(state);
+  state.needsOobMigration = false;
+  return state;
 }
 
 export function startResearch(state: StrategicState, factionId: FactionId, techId: string): boolean {
@@ -965,6 +2185,7 @@ export function resolveEventChoice(state: StrategicState, choice: EventChoice): 
       const armor = strength >= 4 ? 1 : 0;
       const artillery = strength >= 5 ? 1 : 0;
       const infantry = Math.max(1, strength - armor - artillery);
+      const air = state.provinces[targetPid]?.hasAirbase ? 1 : 0;
       state.armies.push({
         id: `army_${state.nextId++}`,
         name: `${FACTIONS[state.playerFaction]?.shortName.en ?? state.playerFaction} Reserve #${state.nextId}`,
@@ -976,11 +2197,19 @@ export function resolveEventChoice(state: StrategicState, choice: EventChoice): 
         infantry,
         armor,
         artillery,
-        airSupport: state.provinces[targetPid]?.hasAirbase ? 1 : 0,
+        airSupport: air,
+        brigades: {
+          infantry: infantry * BRIGADES_PER_DIVISION,
+          armor: armor * BRIGADES_PER_DIVISION,
+          artillery: artillery * BRIGADES_PER_DIVISION,
+          airSupport: air * BRIGADES_PER_DIVISION,
+        },
         morale: 100,
         unsupplied: false,
         veterancy: 1,
+        commandGroupId: null,
       });
+      ensureFactionCommandStructure(state, state.playerFaction);
       computeSupplyStatus(state);
     }
   }
@@ -1064,7 +2293,8 @@ export function applyBattleOutcomeToStrategic(
   defenderArmyId: string | null,
   winner: 'attacker' | 'defender',
   attackerRemaining: { infantry: number; armor: number; artillery: number; airSupport: number },
-  defenderRemaining: { infantry: number; armor: number; artillery: number; airSupport: number }
+  defenderRemaining: { infantry: number; armor: number; artillery: number; airSupport: number },
+  skipSupplyRecompute = false
 ): void {
   const prov = state.provinces[provinceId];
   const provTpl = PROVINCE_BY_ID.get(provinceId);
@@ -1094,6 +2324,7 @@ export function applyBattleOutcomeToStrategic(
     atk.armor = Math.max(0, attackerRemaining.armor);
     atk.artillery = Math.max(0, attackerRemaining.artillery);
     atk.airSupport = Math.max(0, attackerRemaining.airSupport);
+    syncArmyBrigadesFromDivisions(atk);
     atk.targetProvinceId = null;
     atk.path = [];
     atk.moveProgress = 0;
@@ -1124,6 +2355,7 @@ export function applyBattleOutcomeToStrategic(
     def.armor = Math.max(0, defenderRemaining.armor);
     def.artillery = Math.max(0, defenderRemaining.artillery);
     def.airSupport = Math.max(0, defenderRemaining.airSupport);
+    syncArmyBrigadesFromDivisions(def);
     const defTotal = getArmyDivisionCount(def);
     if (winner === 'attacker' || defTotal <= 0) {
       state.armies = state.armies.filter((a) => a.id !== def.id);
@@ -1158,11 +2390,137 @@ export function applyBattleOutcomeToStrategic(
     }
   }
 
-  // Final sweep: guarantee ZERO 0-strength ghost armies remain
-  state.armies = state.armies.filter((a) => getArmyDivisionCount(a) > 0);
+  // Final sweep: guarantee ZERO 0-strength ghost armies remain & prune dead IDs from command groups
+  state.armies = state.armies.filter((a) => isArmyAlive(a));
+  if (state.commandGroups) {
+    const aliveIds = new Set(state.armies.map((a) => a.id));
+    for (const g of state.commandGroups) {
+      g.armyIds = g.armyIds.filter((id) => aliveIds.has(id));
+    }
+  }
   state.pendingBattle = null;
-  computeSupplyStatus(state);
-  checkCampaignOutcome(state);
+  if (!skipSupplyRecompute) {
+    computeSupplyStatus(state);
+    checkCampaignOutcome(state);
+  }
+}
+
+/**
+ * Applies global geopolitical effects attached to a LoreEvent (World Tension,
+ * bloc joins, AI-vs-AI crisis wars, and World News crisis dispatch).
+ */
+export function applyEventWorldEffects(state: StrategicState, ev: LoreEvent): void {
+  const we = ev.worldEffects;
+  if (!we) return;
+
+  if (we.tensionDelta) {
+    state.worldTension = Math.max(0, Math.min(100, (state.worldTension ?? 18) + we.tensionDelta));
+  }
+
+  if (we.majorGlobalCrisis) {
+    state.newsLog.unshift({
+      id: `news_${state.nextId++}`,
+      day: Math.floor(state.day),
+      textEn: `GLOBAL CRISIS: ${ev.title.en}`,
+      textTh: `วิกฤตโลก: ${ev.title.th}`,
+      type: 'crisis',
+    });
+  }
+
+  if (we.blocJoins) {
+    for (const join of we.blocJoins) {
+      const leaderFac = state.factions[join.leader];
+      const targetFac = state.factions[join.target];
+      if (!leaderFac || !targetFac) continue;
+      if (state.observeMode && join.target === state.playerFaction) continue;
+      if (leaderFac.blocId === 'NON_ALIGNED' || targetFac.blocId !== 'NON_ALIGNED') continue;
+      if (getRelation(state, join.leader, join.target) === 'war') continue;
+      const aliveL = Object.values(state.provinces).some((p) => p.owner === join.leader);
+      const aliveT = Object.values(state.provinces).some((p) => p.owner === join.target);
+      if (!aliveL || !aliveT) continue;
+      setRelation(state, join.leader, join.target, 'ally');
+      targetFac.blocId = leaderFac.blocId;
+      for (const otherId of ALL_FACTION_IDS) {
+        if (otherId === join.target || otherId === join.leader) continue;
+        if (
+          state.factions[otherId]?.blocId === leaderFac.blocId &&
+          getRelation(state, join.target, otherId) !== 'war'
+        ) {
+          setRelation(state, join.target, otherId, 'ally');
+        }
+      }
+      state.newsLog.unshift({
+        id: `news_${state.nextId++}`,
+        day: Math.floor(state.day),
+        textEn: `${FACTIONS[join.target]?.shortName.en ?? join.target} joined ${FACTIONS[join.leader]?.shortName.en ?? join.leader}'s bloc (${leaderFac.blocId})!`,
+        textTh: `${FACTIONS[join.target]?.shortName.th ?? join.target} เข้าร่วมกลุ่มพันธมิตร ${leaderFac.blocId} กับ ${FACTIONS[join.leader]?.shortName.th ?? join.leader}!`,
+        type: 'diplomacy',
+      });
+    }
+  }
+
+  if (we.globalWarPairs) {
+    for (const [a, b] of we.globalWarPairs) {
+      if (state.observeMode && (a === state.playerFaction || b === state.playerFaction)) continue;
+      if (getRelation(state, a, b) === 'ally' || getRelation(state, a, b) === 'war') continue;
+      declareWarWithBlocCallToArms(state, a, b, ev.title.en, ev.title.th);
+    }
+  }
+}
+
+function triggerDynamicPost1939Crisis(state: StrategicState, currWholeDay: number): LoreEvent | null {
+  // Find two surviving non-allied bordering powers (preferring Great/Secondary powers) not currently at war
+  const provCount = new Map<FactionId, number>();
+  const borderPairs = new Set<string>();
+  for (const prov of Object.values(state.provinces)) {
+    provCount.set(prov.owner, (provCount.get(prov.owner) ?? 0) + 1);
+    const tpl = PROVINCE_BY_ID.get(prov.id);
+    if (!tpl) continue;
+    for (const nbId of tpl.neighbors) {
+      const nb = state.provinces[nbId];
+      if (!nb || nb.owner === prov.owner) continue;
+      borderPairs.add(relationKey(prov.owner, nb.owner));
+    }
+  }
+
+  let chosenPair: [FactionId, FactionId] | null = null;
+  let bestScore = -Infinity;
+
+  for (const key of borderPairs) {
+    const [a, b] = key.split('|') as [FactionId, FactionId];
+    if (state.observeMode && (a === state.playerFaction || b === state.playerFaction)) continue;
+    const rel = getRelation(state, a, b);
+    if (rel === 'war' || rel === 'ally') continue;
+    const pa = provCount.get(a) ?? 0;
+    const pb = provCount.get(b) ?? 0;
+    if (pa < 2 || pb < 2) continue;
+    const fa = FACTIONS[a];
+    const fb = FACTIONS[b];
+    const tierScore =
+      (fa?.tier === 'great_power' ? 30 : fa?.tier === 'secondary_power' ? 15 : 5) +
+      (fb?.tier === 'great_power' ? 30 : fb?.tier === 'secondary_power' ? 15 : 5);
+    const jitter = ((currWholeDay * 31 + a.charCodeAt(0) * 17 + b.charCodeAt(1) * 13) % 23);
+    const score = tierScore + Math.min(20, pa + pb) + jitter;
+    if (score > bestScore) {
+      bestScore = score;
+      chosenPair = pa >= pb ? [a, b] : [b, a];
+    }
+  }
+
+  if (!chosenPair) return null;
+  const [actor, target] = chosenPair;
+  const ev = generateDynamicWorldEvent(
+    currWholeDay,
+    actor,
+    FACTIONS[actor]?.shortName.en ?? actor,
+    FACTIONS[actor]?.shortName.th ?? actor,
+    target,
+    FACTIONS[target]?.shortName.en ?? target,
+    FACTIONS[target]?.shortName.th ?? target,
+    formatCampaignDate(currWholeDay, 'en'),
+    formatCampaignDate(currWholeDay, 'th')
+  );
+  return ev;
 }
 
 export function tickStrategic(state: StrategicState, dtDays: number): void {
@@ -1172,19 +2530,74 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
   state.day += dtDays;
   const currWholeDay = Math.floor(state.day);
 
-  // Fast single-pass O(P + F) daily income aggregation with full Idea/Character/Tech multipliers (CRIT-04)
+  // Fast single-pass O(P + A + F) daily economy, upkeep, stability, research & crisis pass
   if (currWholeDay > prevWholeDay) {
     const daysPassed = currWholeDay - prevWholeDay;
-    const baseInc: Record<string, { ic: number; mp: number; oil: number }> = {};
+    const baseInc: Record<
+      string,
+      { ic: number; mp: number; oil: number; provs: number; factories: number }
+    > = {};
     for (const fid of ALL_FACTION_IDS) {
-      baseInc[fid] = { ic: 2, mp: 2 + getFactionReserveDailyManpowerBonus(fid), oil: 1.5 };
+      baseInc[fid] = {
+        ic: 2,
+        mp: 2 + getFactionReserveDailyManpowerBonus(fid),
+        oil: 1.5,
+        provs: 0,
+        factories: 0,
+      };
     }
     for (const prov of Object.values(state.provinces)) {
       const b = baseInc[prov.owner];
       if (!b) continue;
+      b.provs++;
+      b.factories += prov.factories;
       b.ic += prov.baseIndustry * 0.09 + prov.factories * 1.4;
       b.mp += prov.baseManpower * 0.08;
       b.oil += prov.baseOil * 0.09;
+    }
+
+    // Pre-aggregate raw upkeep & brigade totals per faction in O(A)
+    const rawUpkeep: Record<
+      string,
+      { ic: number; mp: number; oil: number; brigades: number }
+    > = {};
+    for (const army of state.armies) {
+      let u = rawUpkeep[army.factionId];
+      if (!u) {
+        u = { ic: 0, mp: 0, oil: 0, brigades: 0 };
+        rawUpkeep[army.factionId] = u;
+      }
+      const b = army.brigades;
+      const infDivs = b ? b.infantry / BRIGADES_PER_DIVISION : army.infantry;
+      const armDivs = b ? b.armor / BRIGADES_PER_DIVISION : army.armor;
+      const artDivs = b ? b.artillery / BRIGADES_PER_DIVISION : army.artillery;
+      const airDivs = b ? b.airSupport / BRIGADES_PER_DIVISION : army.airSupport;
+      u.ic +=
+        infDivs * UPKEEP_PER_DIV.infantry.ic +
+        armDivs * UPKEEP_PER_DIV.armor.ic +
+        artDivs * UPKEEP_PER_DIV.artillery.ic +
+        airDivs * UPKEEP_PER_DIV.airSupport.ic;
+      u.mp +=
+        infDivs * UPKEEP_PER_DIV.infantry.mp +
+        armDivs * UPKEEP_PER_DIV.armor.mp +
+        artDivs * UPKEEP_PER_DIV.artillery.mp +
+        airDivs * UPKEEP_PER_DIV.airSupport.mp;
+      u.oil +=
+        infDivs * UPKEEP_PER_DIV.infantry.oil +
+        armDivs * UPKEEP_PER_DIV.armor.oil +
+        artDivs * UPKEEP_PER_DIV.artillery.oil +
+        airDivs * UPKEEP_PER_DIV.airSupport.oil;
+      u.brigades += getArmyTotalBrigades(army);
+    }
+
+    // Track which factions are currently at war (for peacetime vs wartime stability cap)
+    const atWarFactions = new Set<FactionId>();
+    for (const [k, rel] of Object.entries(state.relations)) {
+      if (rel === 'war') {
+        const [a, b] = k.split('|');
+        if (a) atWarFactions.add(a);
+        if (b) atWarFactions.add(b);
+      }
     }
 
     for (const fid of ALL_FACTION_IDS) {
@@ -1192,14 +2605,94 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
       if (!fac) continue;
       const b = baseInc[fid];
       const mult = getFactionMultipliers(state, fid);
+      const stability = fac.stability ?? 82;
+      const stabIcMult = computeStabilityFactoryMult(stability);
 
-      fac.resources.industry = Math.min(9999, fac.resources.industry + b.ic * mult.indMult * daysPassed);
-      fac.resources.manpower = Math.min(9999, fac.resources.manpower + b.mp * mult.mpMult * daysPassed);
-      fac.resources.oil = Math.min(9999, fac.resources.oil + b.oil * mult.oilMult * daysPassed);
-      fac.resources.politicalPower = Math.min(999, fac.resources.politicalPower + 2.0 * mult.ppMult * daysPassed);
+      const forceLimit = computeFactionForceLimit(state, fid, {
+        provCount: b.provs,
+        totalFactories: b.factories,
+      });
+      const u = rawUpkeep[fid] ?? { ic: 0, mp: 0, oil: 0, brigades: 0 };
+      const totalDivisions = Math.round((u.brigades / BRIGADES_PER_DIVISION) * 10) / 10;
+      const overCapRatio = forceLimit > 0 ? totalDivisions / forceLimit : 0;
+      const overCapMult = overCapRatio > 1.5 ? 3.0 : overCapRatio > 1.0 ? 2.0 : 1.0;
+
+      const upkeepIc = Math.round(u.ic * overCapMult * 10) / 10;
+      const upkeepMp = Math.round(u.mp * overCapMult * 10) / 10;
+      const upkeepOil = Math.round(u.oil * overCapMult * 10) / 10;
+
+      const grossIc = b.ic * mult.indMult * stabIcMult;
+      const grossMp = b.mp * mult.mpMult;
+      const grossOil = b.oil * mult.oilMult;
+
+      const netIc = grossIc - upkeepIc;
+      const netMp = grossMp - upkeepMp;
+      const netOil = grossOil - upkeepOil;
+
+      const nextIcRaw = fac.resources.industry + netIc * daysPassed;
+      const nextMpRaw = fac.resources.manpower + netMp * daysPassed;
+      const nextOilRaw = fac.resources.oil + netOil * daysPassed;
+
+      const icDeficit = netIc < 0 && nextIcRaw <= 0.5;
+      const oilDeficit = netOil < 0 && nextOilRaw <= 0.5;
+      const mpDeficit = netMp < 0 && nextMpRaw <= 0.5;
+      const inDeficit = icDeficit || oilDeficit || mpDeficit;
+
+      const ppMultEff = inDeficit ? mult.ppMult * 0.6 : mult.ppMult;
+      const grossPp = 2.0 * ppMultEff;
+
+      fac.resources.industry = Math.max(0, Math.min(9999, nextIcRaw));
+      fac.resources.manpower = Math.max(0, Math.min(9999, nextMpRaw));
+      fac.resources.oil = Math.max(0, Math.min(9999, nextOilRaw));
+      fac.resources.politicalPower = Math.max(0, Math.min(999, fac.resources.politicalPower + grossPp * daysPassed));
+
+      fac.lastUpkeep = {
+        ic: upkeepIc,
+        mp: upkeepMp,
+        oil: upkeepOil,
+        totalDivisions,
+        totalBrigades: u.brigades,
+        forceLimit,
+        overCapRatio: Math.round(overCapRatio * 100) / 100,
+        inDeficit,
+        oilDeficit,
+      };
+      fac.lastNetIncome = {
+        ic: Math.round(netIc * 10) / 10,
+        mp: Math.round(netMp * 10) / 10,
+        oil: Math.round(netOil * 10) / 10,
+        pp: Math.round(grossPp * 10) / 10,
+        grossIc: Math.round(grossIc * 10) / 10,
+        grossMp: Math.round(grossMp * 10) / 10,
+        grossOil: Math.round(grossOil * 10) / 10,
+        grossPp: Math.round(grossPp * 10) / 10,
+      };
+
+      // Whole-nation deficit crisis cascade: stability drain, research slowdown & 15-day auto-demobilization
+      if (inDeficit) {
+        fac.deficitDays = (fac.deficitDays ?? 0) + daysPassed;
+        const stabDrain = (overCapRatio > 1.0 ? 2.5 : 1.5) * daysPassed;
+        fac.stability = Math.max(0, Math.round((stability - stabDrain) * 10) / 10);
+        if (fac.deficitDays >= 15) {
+          const toDisband = overCapRatio > 1.2 ? 6 : 3;
+          demobilizeSurplusBrigades(state, fid, toDisband, false);
+          fac.deficitDays = 5;
+        }
+      } else {
+        fac.deficitDays = 0;
+        const targetStab = atWarFactions.has(fid) ? 75 : 85;
+        if (stability < targetStab) {
+          fac.stability = Math.min(targetStab, Math.round((stability + 0.6 * daysPassed) * 10) / 10);
+        } else {
+          fac.stability = stability;
+        }
+      }
 
       if (fac.activeResearch) {
-        fac.activeResearch.progressDays += daysPassed * mult.researchMult;
+        let researchRate = mult.researchMult;
+        if (icDeficit) researchRate *= 0.55; // -45% research speed during IC deficit
+        if ((fac.stability ?? 82) < 30) researchRate *= 0.15; // severe civilian unrest stalls labs
+        fac.activeResearch.progressDays += daysPassed * researchRate;
         if (fac.activeResearch.progressDays >= fac.activeResearch.totalDays) {
           const completedId = fac.activeResearch.techId;
           if (!fac.unlockedTechs.includes(completedId)) {
@@ -1220,11 +2713,14 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
       }
     }
 
-    // Recompute supply lines & apply morale attrition to encircled armies (high motorization softens logistics attrition)
+    // Recompute supply lines & apply morale attrition (upkeep deficit + encirclement)
     computeSupplyStatus(state);
     for (const army of state.armies) {
       const motor = FACTIONS[army.factionId]?.military.motorizedSupply ?? 0.3;
-      if (army.unsupplied) {
+      const inDeficit = state.factions[army.factionId]?.lastUpkeep?.inDeficit ?? false;
+      if (inDeficit) {
+        army.morale = Math.max(15, Math.round((army.morale - 4.0 * daysPassed) * 10) / 10);
+      } else if (army.unsupplied) {
         const drain = 2.5 * (1 - motor * 0.25);
         army.morale = Math.max(25, Math.round((army.morale - drain * daysPassed) * 10) / 10);
       } else if (army.morale < 100 && !army.targetProvinceId) {
@@ -1234,17 +2730,48 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
 
     checkCampaignOutcome(state);
 
+    // Trigger canonical 1935-1940 FuyukiVerse crisis events
+    let firedEvent: LoreEvent | null = null;
     for (const ev of LORE_EVENTS) {
       if (currWholeDay >= ev.triggerDay && !state.triggeredEventIds.includes(ev.id)) {
         if (!ev.targetFactions || ev.targetFactions.includes(state.playerFaction)) {
           state.triggeredEventIds.push(ev.id);
-          state.activeEvent = ev;
+          applyEventWorldEffects(state, ev);
+          firedEvent = ev;
           break;
         }
       }
     }
+
+    // Recurring post-1939 dynamic geopolitical flashpoints every ~140 days
+    if (
+      !firedEvent &&
+      currWholeDay >= 1650 &&
+      currWholeDay - (state.lastDynamicCrisisDay ?? 1550) >= 140
+    ) {
+      const dynEv = triggerDynamicPost1939Crisis(state, currWholeDay);
+      state.lastDynamicCrisisDay = currWholeDay;
+      if (dynEv) {
+        state.triggeredEventIds.push(dynEv.id);
+        applyEventWorldEffects(state, dynEv);
+        firedEvent = dynEv;
+      }
+    }
+
+    if (firedEvent) {
+      if (state.observeMode) {
+        // Non-blocking Observe Mode: silently apply default choice without pausing the world!
+        const defaultChoice = firedEvent.choices[0];
+        if (defaultChoice) {
+          resolveEventChoice(state, defaultChoice);
+        }
+      } else {
+        state.activeEvent = firedEvent;
+      }
+    }
   }
 
+  let aiBattlesResolved = false;
   for (const army of [...state.armies]) {
     if (!army.targetProvinceId) continue;
     // Skip if army was removed in an earlier battle this tick
@@ -1308,14 +2835,14 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
             (getRelation(state, a.factionId, destProv.owner) === 'ally' &&
               getRelation(state, army.factionId, a.factionId) === 'war'))
       );
-      defenders.sort((a, b) => getArmyDivisionCount(b) - getArmyDivisionCount(a));
+      defenders.sort((a, b) => getArmyTotalBrigades(b) - getArmyTotalBrigades(a));
       const primaryDefender = defenders[0] ?? null;
 
       const playerIsDefender =
         destProv.owner === state.playerFaction ||
         defenders.some((d) => d.factionId === state.playerFaction);
 
-      if (army.factionId === state.playerFaction || playerIsDefender) {
+      if ((army.factionId === state.playerFaction || playerIsDefender) && !state.observeMode) {
         state.pendingBattle = {
           id: `battle_${state.nextId++}`,
           provinceId: destId,
@@ -1349,13 +2876,20 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
           primaryDefender?.id ?? null,
           res.winner,
           res.attackerRemaining,
-          res.defenderRemaining
+          res.defenderRemaining,
+          true
         );
+        aiBattlesResolved = true;
       }
     }
   }
 
-  if (state.newsLog.length > 40) {
-    state.newsLog.length = 40;
+  if (aiBattlesResolved) {
+    computeSupplyStatus(state);
+    checkCampaignOutcome(state);
+  }
+
+  if (state.newsLog.length > 60) {
+    state.newsLog.length = 60;
   }
 }

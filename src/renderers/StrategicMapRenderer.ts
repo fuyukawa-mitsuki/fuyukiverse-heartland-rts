@@ -1017,14 +1017,24 @@ export class StrategicMapRenderer {
       }
     }
 
-    // 5. Crisp Compact Swiss NATO Army Counters + Multi-Hop BFS Marching Arrows
+    // 5. Crisp Combined Swiss NATO Province-Faction Badges + Multi-Hop BFS Marching Arrows
+    const groupColorById = new Map<string, string>();
+    if (state.commandGroups) {
+      for (const g of state.commandGroups) {
+        groupColorById.set(g.id, g.color);
+      }
+    }
+
     const armyKey =
       `${selectedArmyId ?? ''}|` +
       state.armies
-        .map(
-          (a) =>
-            `${a.id}:${a.provinceId}:${a.targetProvinceId ?? ''}:${a.path?.join('>') ?? ''}:${a.infantry + a.armor + a.artillery + a.airSupport}:${a.unsupplied ? 1 : 0}`
-        )
+        .map((a) => {
+          const brig = a.brigades
+            ? a.brigades.infantry + a.brigades.armor + a.brigades.artillery + a.brigades.airSupport
+            : (a.infantry + a.armor + a.artillery + a.airSupport) * 3;
+          const defFlag = state.factions[a.factionId]?.lastUpkeep?.inDeficit ? 1 : 0;
+          return `${a.id}:${a.provinceId}:${a.targetProvinceId ?? ''}:${a.path?.join('>') ?? ''}:${brig}:${a.unsupplied ? 1 : 0}:${defFlag}:${a.commandGroupId ?? ''}`;
+        })
         .join(',');
 
     if (armyKey !== this.lastArmyKey && this.armyLayer && this.marchLayer) {
@@ -1035,11 +1045,17 @@ export class StrategicMapRenderer {
       const marchFrag = document.createDocumentFragment();
       const armyFrag = document.createDocumentFragment();
 
-      const grouped = new Map<string, typeof state.armies>();
+      // Group armies by province -> faction so every (province, faction) renders ONE crisp combined badge (ZERO diagonal staircases)
+      const byProvince = new Map<string, Map<string, typeof state.armies>>();
       for (const army of state.armies) {
-        const arr = grouped.get(army.provinceId) ?? [];
-        arr.push(army);
-        grouped.set(army.provinceId, arr);
+        let facMap = byProvince.get(army.provinceId);
+        if (!facMap) {
+          facMap = new Map();
+          byProvince.set(army.provinceId, facMap);
+        }
+        const arr = facMap.get(army.factionId);
+        if (arr) arr.push(army);
+        else facMap.set(army.factionId, [army]);
 
         if (army.targetProvinceId) {
           const hops = [army.provinceId, army.targetProvinceId, ...(army.path ?? [])];
@@ -1070,60 +1086,134 @@ export class StrategicMapRenderer {
         }
       }
 
-      for (const [provId, armies] of grouped.entries()) {
+      for (const [provId, facMap] of byProvince.entries()) {
         const tpl = PROVINCE_BY_ID.get(provId);
         if (!tpl) continue;
 
-        armies.forEach((army, idxInProv) => {
-          const isSel = army.id === selectedArmyId;
-          const facColor = FACTIONS[army.factionId]?.color ?? '#111111';
-          const cx = tpl.x + idxInProv * 9;
-          const cy = tpl.y - 13 - idxInProv * 6;
-          const strength = army.infantry + army.armor + army.artillery + army.airSupport;
+        // Order factions deterministically: player first, then largest total strength (max 2 side-by-side badges)
+        const facEntries = Array.from(facMap.entries()).sort((a, b) => {
+          if (a[0] === state.playerFaction) return -1;
+          if (b[0] === state.playerFaction) return 1;
+          return b[1].length - a[1].length;
+        });
+        const visibleEntries = facEntries.slice(0, 2);
+
+        visibleEntries.forEach(([factionId, armies], facIdx) => {
+          const isSel = armies.some((a) => a.id === selectedArmyId);
+          const facColor = FACTIONS[factionId]?.color ?? '#111111';
+          const sideOffset = visibleEntries.length === 2 ? (facIdx === 0 ? -14 : 14) : 0;
+          const cx = tpl.x + sideOffset;
+          const cy = tpl.y - 13;
+
+          let totalDivs = 0;
+          let totalBrigades = 0;
+          let anyUnsupplied = false;
+          let groupColor: string | null = null;
+
+          for (const a of armies) {
+            const b = a.brigades;
+            if (b) {
+              totalBrigades += b.infantry + b.armor + b.artillery + b.airSupport;
+            } else {
+              totalBrigades += (a.infantry + a.armor + a.artillery + a.airSupport) * 3;
+            }
+            totalDivs += a.infantry + a.armor + a.artillery + a.airSupport;
+            if (a.unsupplied) anyUnsupplied = true;
+            if (!groupColor && a.commandGroupId) {
+              groupColor = groupColorById.get(a.commandGroupId) ?? null;
+            }
+          }
+
+          const inDeficit = Boolean(state.factions[factionId]?.lastUpkeep?.inDeficit);
+          const alertState = anyUnsupplied || inDeficit;
+          const labelText = totalDivs > 0 ? String(totalDivs) : `${Math.max(1, totalBrigades)}B`;
+          const primaryArmy = armies.find((a) => a.id === selectedArmyId) ?? armies[0];
 
           const g = svgEl('g', {
-            'data-army-id': army.id,
+            'data-army-id': primaryArmy.id,
+            'data-province-stack': `${provId}:${factionId}:${armies.length}`,
             cursor: 'pointer',
           });
 
+          // Hard Swiss drop shadow
           g.appendChild(
             svgEl('rect', {
-              x: (cx - 11.5).toFixed(1),
+              x: (cx - 12.5).toFixed(1),
               y: (cy - 6.5).toFixed(1),
-              width: 25,
-              height: 15,
+              width: 27,
+              height: 15.5,
               fill: '#111111',
             })
           );
+          // Main NATO counter plate
           g.appendChild(
             svgEl('rect', {
-              x: (cx - 13).toFixed(1),
+              x: (cx - 14).toFixed(1),
               y: (cy - 8).toFixed(1),
-              width: 25,
-              height: 15,
+              width: 27,
+              height: 15.5,
               fill: isSel ? '#111111' : '#FAFAF7',
-              stroke: army.unsupplied ? '#D92B2B' : isSel ? '#D92B2B' : '#111111',
-              'stroke-width': isSel || army.unsupplied ? 1.9 : 1.1,
+              stroke: alertState ? '#D92B2B' : isSel ? '#D92B2B' : '#111111',
+              'stroke-width': isSel || alertState ? 1.9 : 1.1,
             })
           );
+          // Left faction color stripe
           g.appendChild(
             svgEl('rect', {
-              x: (cx - 11).toFixed(1),
-              y: (cy - 6).toFixed(1),
-              width: 6,
-              height: 11,
+              x: (cx - 12.2).toFixed(1),
+              y: (cy - 6.2).toFixed(1),
+              width: 5.5,
+              height: 11.8,
               fill: facColor,
               stroke: '#111111',
-              'stroke-width': 0.6,
+              'stroke-width': 0.55,
             })
           );
 
-          if (army.unsupplied) {
+          // Thin top Command Army Group color bar (when assigned to an Army Group)
+          if (groupColor) {
+            g.appendChild(
+              svgEl('rect', {
+                x: (cx - 6.2).toFixed(1),
+                y: (cy - 7.3).toFixed(1),
+                width: 18.4,
+                height: 2.3,
+                fill: groupColor,
+              })
+            );
+          }
+
+          // Multi-army stack pill (`×N`) when > 1 army shares this province
+          if (armies.length > 1) {
+            g.appendChild(
+              svgEl('rect', {
+                x: (cx + 6.5).toFixed(1),
+                y: (cy - 12.5).toFixed(1),
+                width: 12.5,
+                height: 8.2,
+                fill: '#111111',
+                stroke: '#FAFAF7',
+                'stroke-width': 0.7,
+              })
+            );
+            const stackTxt = svgEl('text', {
+              x: (cx + 12.7).toFixed(1),
+              y: (cy - 6.2).toFixed(1),
+              'text-anchor': 'middle',
+              fill: '#FAFAF7',
+              'font-family': 'JetBrains Mono, ui-monospace, monospace',
+              'font-size': 6.4,
+              'font-weight': 800,
+            });
+            stackTxt.textContent = `×${armies.length}`;
+            g.appendChild(stackTxt);
+          } else if (alertState) {
+            // Supply or upkeep deficit alert dot
             g.appendChild(
               svgEl('circle', {
-                cx: (cx + 11.5).toFixed(1),
+                cx: (cx + 12.5).toFixed(1),
                 cy: (cy - 7.5).toFixed(1),
-                r: 3.4,
+                r: 3.2,
                 fill: '#D92B2B',
                 stroke: '#FAFAF7',
                 'stroke-width': 0.9,
@@ -1132,28 +1222,31 @@ export class StrategicMapRenderer {
           }
 
           const num = svgEl('text', {
-            x: (cx + 3.2).toFixed(1),
-            y: (cy + 2.8).toFixed(1),
+            x: (cx + 3.0).toFixed(1),
+            y: (cy + 3.2).toFixed(1),
             'text-anchor': 'middle',
             fill: isSel ? '#FAFAF7' : '#111111',
             'font-family': 'JetBrains Mono, ui-monospace, monospace',
-            'font-size': 8.5,
+            'font-size': labelText.length > 2 ? 7.4 : 8.5,
             'font-weight': 800,
           });
-          num.textContent = String(strength);
+          num.textContent = labelText;
           g.appendChild(num);
 
           g.addEventListener('click', (ev) => {
             ev.stopPropagation();
             if (this.dragMoved || Date.now() - this.lastDragEndTime < 160) return;
-            if (army.factionId === state.playerFaction) {
-              this.callbacks.onSelectArmy(army.id);
-              this.callbacks.onSelectProvince(army.provinceId);
+            if (factionId === state.playerFaction) {
+              // Cycle through multiple armies in the same province if already selected
+              const curIdx = armies.findIndex((a) => a.id === this.selectedArmyId);
+              const nextArmy = armies[(curIdx + 1) % armies.length];
+              this.callbacks.onSelectArmy(nextArmy.id);
+              this.callbacks.onSelectProvince(provId);
             } else {
               if (this.selectedArmyId) {
-                this.callbacks.onOrderArmyMove(this.selectedArmyId, army.provinceId);
+                this.callbacks.onOrderArmyMove(this.selectedArmyId, provId);
               }
-              this.callbacks.onSelectProvince(army.provinceId);
+              this.callbacks.onSelectProvince(provId);
             }
           });
 

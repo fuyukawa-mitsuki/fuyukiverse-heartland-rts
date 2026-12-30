@@ -6,28 +6,21 @@
 ---
 
 ## 1. Current State Summary
-**OPERATION: RTS AUTONOMOUS COMPLETION** is **COMPLETE and VERIFIED** across engine, AI, UI/UX, save/load, accessibility, performance, automated tests (`194/194` passing), live Chrome DevTools inspection (`1280×720` Desktop & `1024×600` Tablet, `0` console errors, `0` clipped controls), and dual-platform Web + Android APK packaging.
+**OPERATION: RTS AUTONOMOUS COMPLETION (v2.2)** and **Grand Strategy 4-Tier OOB, Military Upkeep & Autonomous 1935–1940+ World Engine (v2.3)** are **COMPLETE and VERIFIED** across both Strategic and Tactical layers, automated tests (`198/198` passing across `36/36` files), live Chrome DevTools inspection (`1280×720` Desktop & `1024×600` Tablet, `0` console errors, `0` clipped controls), and dual-platform Web + Android APK packaging (`index-C2Mr5zk_.js = 182.58 kB`).
 
 ## 2. Key Architecture Files Modified / Added
-- **Pathfinding & Engine Core**:
-  - `src/engine/tactical/isoMath.ts`: Zero-allocation binary min-heap A* with generation-stamped typed arrays.
-  - `src/engine/tactical/tacticalTypes.ts`: Patrol/Guard stances, 4 Formations, Control Groups `1–9`, Tactical Speed `0.5×–2×`, 6 `FIELD_UPGRADE_BLUEPRINTS`, `EnemyAiMemory`, walkability cache fields.
-  - `src/engine/tactical/tacticalEngine.ts`: Cached walkability bitmask, `4×4` spatial hash grid, `computeFormationSlots()`, `orderUnitsPatrol()`, `orderUnitsGuard()`, `startFieldUpgrade()`, bounded sub-stepping, in-place compaction, `triggerTeamGeneralAbility()`.
-  - `src/engine/tactical/tacticalAI.ts`: Zero-cheat 6-module AI (vision-bounded memory, scouting, defense scramble, Barracks/Foundry rebuild, counter-composition, flanking, retreat micro, Field Upgrades, legal General Ability).
-- **Persistence, Store & Renderer**:
-  - `src/services/tacticalSaveService.ts`: Zero-runtime-dependency 5-slot + `F5`/`F9` Quick-Save service with RLE Fog compression (keeps initial bundle `< 300 KB`).
-  - `src/store/gameStore.ts`: Persisted `panSpeed`, `healthBarMode`, `colorblindPalette` + `resumeSavedTacticalBattle`.
-  - `src/renderers/IsometricBattleRenderer.ts`: Patrol route & Guard tether visuals, `panSpeed`, `healthBarMode`, `colorblindPalette`.
-- **UI**:
-  - `src/components/TacticalView.tsx`: Complete Command/Formation/Research strip, Field Doctrine Research modal, Swiss Tactical Pause & 5-Slot Save/Load modal, Speed cycler, `F5`/`F9`/`P`/`F`/`V`/`1–9`/`-/+`/`Esc` hotkeys, colorblind minimap.
-  - `src/components/SettingsDrawer.tsx`: Section `04 // ACCESSIBILITY & TACTICAL DISPLAY`.
-  - `src/components/HomePage.tsx` & `src/components/SkirmishSetup.tsx`: `Resume Saved Battle` CTAs & updated controls guide.
-- **Tests**:
-  - `src/engine/tactical/__tests__/commandsAndFormations.test.ts`
-  - `src/engine/tactical/__tests__/fieldUpgradesAndZeroCheatAI.test.ts`
-  - `src/engine/tactical/__tests__/tacticalBenchmark.test.ts`
-  - `src/services/__tests__/tacticalSaveService.test.ts`
-  - `tests/e2e/tier3/04-tactical-completion-lifecycle.e2e.ts`
+- **Strategic OOB, Upkeep, World Events & Observe Mode (v2.3)**:
+  - `src/engine/strategic/types.ts`: 4-tier OOB (`BrigadePool`, `CommandArmyGroup`, `StrategicTheater`, `TheaterStance`), `FactionUpkeepReport`, `FactionNetIncome`, `worldTension`, `observeMode`, `needsOobMigration`.
+  - `src/data/events.ts`: 20 canonical 1935–1940 FuyukiVerse crisis events with `EventWorldEffects` + recurring post-1939 `generateDynamicWorldEvent()`.
+  - `src/engine/strategic/strategicEngine.ts`: `BRIGADES_PER_DIVISION = 3`, `MAX_DIVISIONS_PER_ARMY = 24`, `MAX_ARMIES_PER_GROUP = 5`, daily IC/Oil/MP upkeep, soft Force Limit (`2×`/`3×`), whole-nation stability/factory/research/morale/demobilization cascade, `autoAssignTheaters()` (O(P) precomputed index), `declareWarWithBlocCallToArms()`, and `sanitizeAndMigrateStrategicState()` for legacy v2 saves.
+  - `src/engine/strategic/strategicAI.ts`: `runAutonomousBotDiplomacy()` (bloc invites, wars + Bloc Call-to-Arms, wartime Lend-Lease, war-exhaustion ceasefires), fiscal upkeep/Force-Limit recruitment guard, peacetime demobilization, pre-movement army consolidation.
+  - `src/engine/strategic/autoResolve.ts`: `-25%` upkeep deficit & `-35%` Oil-deficit Armor/Air penalties + brigade-level combat power.
+  - `src/renderers/StrategicMapRenderer.ts`: Single combined Swiss NATO province-faction badge (eliminates diagonal stack cascades).
+  - `src/components/StrategicView.tsx`: Top-bar Net Income/Upkeep tooltips, `DIV X/Y`, `STAB X%`, `WT X%`, `OBS` toggle, `05 // OOB & THEATERS` drawer, `BRIG / DIV` recruitment toggle, bankruptcy freeze banner, and color-coded `WORLD WIRE DISPATCH` (`ALL` / `MY NATION`).
+  - `src/services/saveService.ts` & `vite.config.ts`: Compact v2 OOB/upkeep/worldTension pack/unpack + `strategic-engine` Vite manual chunk (`index-*.js = 182.58 kB`).
+  - `src/engine/strategic/__tests__/oobUpkeepAndWorldEvents.test.ts`: 4 comprehensive tests incl. 600-day NZL Observe sim and Day-1512 legacy v2 migration.
+- **Tactical Pathfinding, AI, Saves & Accessibility (v2.2)**:
+  - `src/engine/tactical/isoMath.ts`, `tacticalTypes.ts`, `tacticalEngine.ts`, `tacticalAI.ts`, `src/services/tacticalSaveService.ts`, `src/renderers/IsometricBattleRenderer.ts`, `src/components/TacticalView.tsx`, `SettingsDrawer.tsx`, `HomePage.tsx`, `SkirmishSetup.tsx`.
 
 ## 3. Exact Next Actions for Future Sessions
 1. **Stage 2 Faction Art Automation (Waves 3–8)**:

@@ -1,6 +1,7 @@
 import { FactionId, BlocId } from '../../data/factions';
 import { BiomeType } from '../../data/worldMap';
 import { LoreEvent } from '../../data/events';
+import { BilingualText } from '../../data/i18n';
 
 export interface Resources {
   industry: number;
@@ -22,6 +23,17 @@ export interface ProvinceState {
   baseOil: number;
 }
 
+export type TheaterStance = 'garrison' | 'defend' | 'advance';
+
+/** Brigade-level composition (3 Brigades = 1 full Division; independent brigades allowed when < 3) */
+export interface BrigadePool {
+  infantry: number;
+  armor: number;
+  artillery: number;
+  airSupport: number;
+}
+
+/** On-map tactical Army (strictly capped at 24 Divisions / 72 Brigades) */
 export interface ArmyGroup {
   id: string;
   name: string;
@@ -40,6 +52,54 @@ export interface ArmyGroup {
   unsupplied?: boolean;
   /** Carryover veterancy tier (0..3) from tactical battles */
   veterancy?: number;
+  /** Granular brigade totals (3 brigades = 1 division); synchronized with division fields */
+  brigades?: BrigadePool;
+  /** Parent Command Army Group ID (max 5 Armies per Command Army Group) */
+  commandGroupId?: string | null;
+}
+
+/** Strategic Army Group command container (holds at most 5 Armies = 120 Divisions) */
+export interface CommandArmyGroup {
+  id: string;
+  name: string;
+  factionId: FactionId;
+  color: string;
+  armyIds: string[];
+  theaterId: string | null;
+}
+
+/** Named operational theater with automated staff movement & defense */
+export interface StrategicTheater {
+  id: string;
+  name: BilingualText;
+  factionId: FactionId;
+  stance: TheaterStance;
+  targetFactionId?: FactionId | null;
+  autoAssign: boolean;
+  priorityProvinceIds: string[];
+}
+
+export interface FactionUpkeepReport {
+  ic: number;
+  mp: number;
+  oil: number;
+  totalDivisions: number;
+  totalBrigades: number;
+  forceLimit: number;
+  overCapRatio: number;
+  inDeficit: boolean;
+  oilDeficit: boolean;
+}
+
+export interface FactionNetIncome {
+  ic: number;
+  mp: number;
+  oil: number;
+  pp: number;
+  grossIc: number;
+  grossMp: number;
+  grossOil: number;
+  grossPp: number;
 }
 
 export interface ActiveResearch {
@@ -55,6 +115,14 @@ export interface FactionRuntimeState {
   unlockedTechs: string[];
   activeResearch: ActiveResearch | null;
   activeCharacterIds: string[];
+  /** National civilian & political stability (0..100, default 82) */
+  stability?: number;
+  /** Consecutive days in military upkeep deficit (triggers auto-demobilization at 15) */
+  deficitDays?: number;
+  /** Latest daily upkeep snapshot computed by tickStrategic() */
+  lastUpkeep?: FactionUpkeepReport;
+  /** Latest daily gross/net income snapshot computed by tickStrategic() */
+  lastNetIncome?: FactionNetIncome;
 }
 
 export interface PendingBattle {
@@ -77,7 +145,7 @@ export interface NewsEntry {
   day: number;
   textEn: string;
   textTh: string;
-  type: 'info' | 'war' | 'battle' | 'tech' | 'diplomacy';
+  type: 'info' | 'war' | 'battle' | 'tech' | 'diplomacy' | 'crisis' | 'economy';
 }
 
 export interface CampaignOutcome {
@@ -111,6 +179,20 @@ export interface StrategicState {
   battlesWon?: number;
   battlesLost?: number;
   campaignOutcome?: CampaignOutcome | null;
+  /** Global geopolitical tension (0..100, starts at 18 in Jan 1935) */
+  worldTension?: number;
+  /** 4-tier OOB Command Army Groups (max 5 armies each) */
+  commandGroups?: CommandArmyGroup[];
+  /** Operational Strategic Theaters with optional auto-assignment */
+  theaters?: StrategicTheater[];
+  /** Sorted relationKey -> campaign day war began (for exhaustion ceasefires) */
+  warStartDays?: Record<string, number>;
+  /** When true, Global Crisis modals auto-resolve silently into World News without pausing */
+  observeMode?: boolean;
+  /** Last day a recurring post-1939 dynamic crisis fired */
+  lastDynamicCrisisDay?: number;
+  /** Flag set on legacy v2 save import so StrategicView/loader triggers OOB compaction */
+  needsOobMigration?: boolean;
 }
 
 export function relationKey(a: FactionId, b: FactionId): string {

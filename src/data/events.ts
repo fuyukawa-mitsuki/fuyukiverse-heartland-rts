@@ -17,6 +17,16 @@ export interface EventChoice {
   };
 }
 
+export interface EventWorldEffects {
+  tensionDelta?: number;
+  /** AI-vs-AI wars triggered globally if both nations still hold territory & aren't allies */
+  globalWarPairs?: Array<[FactionId, FactionId]>;
+  /** Automatic bloc join agreements fired globally if target is NON_ALIGNED */
+  blocJoins?: Array<{ leader: FactionId; target: FactionId }>;
+  /** Highlights as a major global crisis in the World News Feed */
+  majorGlobalCrisis?: boolean;
+}
+
 export interface LoreEvent {
   id: string;
   triggerDay: number; // Days since Jan 1, 1935
@@ -25,6 +35,7 @@ export interface LoreEvent {
   title: BilingualText;
   description: BilingualText;
   choices: EventChoice[];
+  worldEffects?: EventWorldEffects;
 }
 
 export const LORE_EVENTS: LoreEvent[] = [
@@ -297,6 +308,385 @@ export const LORE_EVENTS: LoreEvent[] = [
         effects: { grantTechId: 'air_1', industryDelta: 140, ppDelta: 40 },
       },
     ],
+    worldEffects: {
+      tensionDelta: 8,
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'mediterranean_standoff_1936',
+    triggerDay: 420, // Feb 25, 1936
+    dateLabel: { en: '25 February 1936', th: '25 กุมภาพันธ์ 1936' },
+    title: {
+      en: 'Mediterranean Naval Standoff — Mare Nostrum Crisis',
+      th: 'วิกฤตเผชิญหน้าทางเรือในเมดิเตอร์เรเนียน — Mare Nostrum',
+    },
+    description: {
+      en: 'Italian battleship squadrons blockade French convoys between Marseille and Algiers while Imperium Secundum bombers buzz Gibraltar. Mediterranean sea lanes ignite as Rome tests the resolve of the Atlantic and Imperial fleets.',
+      th: 'กองเรือประจัญบานอิตาลีปิดล้อมขบวนเรือลำเลียงฝรั่งเศสระหว่างมาร์เซย์และแอลเจียร์ ขณะที่เครื่องบินทิ้งระเบิดจักรวรรดิโรมันที่สองบินเฉียดยิบรอลตาร์ เส้นทางเดินเรือเมดิเตอร์เรเนียนลุกเป็นไฟ',
+    },
+    choices: [
+      {
+        id: 'med_convoy_escorts',
+        label: { en: 'Escort Merchant Lanes & Stockpile Fuel Reserves', th: 'คุ้มกันขบวนเรือสินค้าและสำรองคลังเชื้อเพลิง' },
+        effectText: { en: '+90 Oil, +30 PP', th: '+90 น้ำมัน, +30 PP' },
+        effects: { oilDelta: 90, ppDelta: 30 },
+      },
+      {
+        id: 'med_war_bonds',
+        label: { en: 'Issue Maritime Defense War Bonds', th: 'ออกพันธบัตรป้องกันน่านน้ำยามสงคราม' },
+        effectText: { en: '+120 Industry, +20 PP', th: '+120 อุตสาหกรรม, +20 PP' },
+        effects: { industryDelta: 120, ppDelta: 20 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 12,
+      globalWarPairs: [['ITA', 'FRA']],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'amur_manchurian_flareup_1936',
+    triggerDay: 510, // May 25, 1936
+    dateLabel: { en: '25 May 1936', th: '25 พฤษภาคม 1936' },
+    title: {
+      en: 'Manchurian & Amur River Border Flare-Up',
+      th: 'ไฟสงครามพรมแดนแมนจูเรียและแม่น้ำอามูร์',
+    },
+    description: {
+      en: 'Imperial Japanese Kwantung detachments clash with Chinese Nationalist garrisons along the northern rail corridor while Russian Cossack divisions mass along the Amur. East Asia spirals toward open continental war.',
+      th: 'กองทัพคันโตของจักรวรรดิญี่ปุ่นปะทะเดือดกับกองกำลังจีนคณะชาติตามแนวรถไฟภาคเหนือ ขณะที่กองพลคอสแซครัสเซียตรึงกำลังประชิดแม่น้ำอามูร์ เอเชียตะวันออกเข้าใกล้สงครามเต็มรูปแบบ',
+    },
+    choices: [
+      {
+        id: 'amur_rearm',
+        label: { en: 'Expand Heavy Artillery & Rail Logistics', th: 'ขยายหน่วยปืนใหญ่หนักและระบบขนส่งราง' },
+        effectText: { en: '+110 Industry, +70 Manpower', th: '+110 อุตสาหกรรม, +70 กำลังพล' },
+        effects: { industryDelta: 110, manpowerDelta: 70 },
+      },
+      {
+        id: 'amur_diplomatic_corps',
+        label: { en: 'Dispatch Neutrality Observers & Secure Trade', th: 'ส่งผู้สังเกตการณ์ความเป็นกลางและรักษาการค้า' },
+        effectText: { en: '+45 PP, +70 Oil', th: '+45 PP, +70 น้ำมัน' },
+        effects: { ppDelta: 45, oilDelta: 70 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 10,
+      globalWarPairs: [['JPN', 'CHI']],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'danube_balkan_powderkeg_1936',
+    triggerDay: 620, // Sep 12, 1936
+    dateLabel: { en: '12 September 1936', th: '12 กันยายน 1936' },
+    title: {
+      en: 'Danube & Balkan Powder Keg Ignites',
+      th: 'ถังดินปืนแห่งลุ่มแม่น้ำดานูบและบอลข่านปะทุ',
+    },
+    description: {
+      en: 'Emboldened by Budapest’s mechanized exercises and Roman backing, revisionist armies press territorial ultimatums across the Balkans. Serbia, Romania, and Greece scramble to defend the Danube crossings.',
+      th: 'ด้วยแรงหนุนจากโรมและกองพลยานเกราะบูดาเปสต์ กองทัพฝ่ายเรียกร้องดินแดนยื่นคำขาดทั่วคาบสมุทรบอลข่าน เซอร์เบีย โรมาเนีย และกรีซเร่งระดมพลป้องกันข้ามฟากดานูบ',
+    },
+    choices: [
+      {
+        id: 'balkan_fortify',
+        label: { en: 'Reinforce Border Bastions & Civil Defense', th: 'เสริมป้อมแนวพรมแดนและการป้องกันพลเรือน' },
+        effectText: { en: '+100 Industry, +30 PP', th: '+100 อุตสาหกรรม, +30 PP' },
+        effects: { industryDelta: 100, ppDelta: 30 },
+      },
+      {
+        id: 'balkan_volunteers',
+        label: { en: 'Recruit Frontier Reserve Brigades', th: 'ระดมกองพลน้อยสำรองชายแดน' },
+        effectText: { en: '+110 Manpower, +40 Oil', th: '+110 กำลังพล, +40 น้ำมัน' },
+        effects: { manpowerDelta: 110, oilDelta: 40 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 12,
+      globalWarPairs: [['HUN', 'SRB'], ['HUN', 'ROU']],
+      blocJoins: [{ leader: 'ITA', target: 'HUN' }],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'eurasian_heartland_ultimatum_1937',
+    triggerDay: 730, // Jan 1, 1937
+    dateLabel: { en: '1 January 1937', th: '1 มกราคม 1937' },
+    title: {
+      en: '1937: The Eurasian Heartland Ultimatum',
+      th: 'ปี 1937: คำขาดแห่งฮาร์ทแลนด์ยูเรเซีย',
+    },
+    description: {
+      en: 'Petrograd’s Tri-Directorate issues a sweeping New Year ultimatum demanding transit rights across the Polish plains and the Turkish Straits. Europe and the Near East brace for an avalanche of Eurasian armor.',
+      th: 'คณะสามผู้สำเร็จราชการแห่งเปโตรกราดยื่นคำขาดรับปีใหม่ เรียกร้องสิทธิ์ผ่านแดนทั่วที่ราบโปแลนด์และช่องแคบตุรกี ยุโรปและตะวันออกใกล้เตรียมรับแรงกระแทกจากกองทัพยูเรเซีย',
+    },
+    choices: [
+      {
+        id: 'ultimatum_war_economy',
+        label: { en: 'Transition Civil Foundries to Defense Production', th: 'แปรรูปโรงงานพลเรือนสู่การผลิตยุทโธปกรณ์' },
+        effectText: { en: '+150 Industry, +60 Oil', th: '+150 อุตสาหกรรม, +60 น้ำมัน' },
+        effects: { industryDelta: 150, oilDelta: 60 },
+      },
+      {
+        id: 'ultimatum_coalition',
+        label: { en: 'Rally Diplomatic Coalitions & Reserve Officers', th: 'ระดมพันธมิตรทางการทูตและนายทหารกองหนุน' },
+        effectText: { en: '+50 PP, +120 Manpower', th: '+50 PP, +120 กำลังพล' },
+        effects: { ppDelta: 50, manpowerDelta: 120 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 15,
+      globalWarPairs: [['RUS', 'POL']],
+      blocJoins: [{ leader: 'DEU', target: 'POL' }],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'levant_persian_oil_crisis_1937',
+    triggerDay: 850, // May 1, 1937
+    dateLabel: { en: '1 May 1937', th: '1 พฤษภาคม 1937' },
+    title: {
+      en: 'Levant & Persian Gulf Oil Shock',
+      th: 'วิกฤตการณ์น้ำมันเลแวนต์และอ่าวเปอร์เซีย',
+    },
+    description: {
+      en: 'Sabotage along the Kirkuk–Haifa pipeline and armored border raids between Mesopotamia and Persia threaten the fuel lifelines of mechanized armies worldwide.',
+      th: 'การก่อวินาศกรรมท่อส่งน้ำมันคีร์คุก-ไฮฟา และการรุกข้ามแดนระหว่างเมโสโปเตเมียกับเปอร์เซียคุกคามเส้นเลือดใหญ่เชื้อเพลิงของกองทัพยานเกราะทั่วโลก',
+    },
+    choices: [
+      {
+        id: 'oil_shock_synthetic',
+        label: { en: 'Subsidize Emergency Fuel & Synthetic Refineries', th: 'อุดหนุนเชื้อเพลิงฉุกเฉินและโรงกลั่นสังเคราะห์' },
+        effectText: { en: '+150 Oil, -50 Industry', th: '+150 น้ำมัน, -50 อุตสาหกรรม' },
+        effects: { oilDelta: 150, industryDelta: -50 },
+      },
+      {
+        id: 'oil_shock_ration',
+        label: { en: 'Enforce Strict Rationing & Stabilize Treasury', th: 'บังคับใช้มาตรการปันส่วนและรักษาวินัยการคลัง' },
+        effectText: { en: '+90 Industry, +35 PP', th: '+90 อุตสาหกรรม, +35 PP' },
+        effects: { industryDelta: 90, ppDelta: 35 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 10,
+      globalWarPairs: [['TUR', 'IRQ'], ['IRN', 'IRQ']],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'americas_sea_lanes_1937',
+    triggerDay: 960, // Aug 19, 1937
+    dateLabel: { en: '19 August 1937', th: '19 สิงหาคม 1937' },
+    title: {
+      en: 'Andean & Caribbean Sea-Lane Realignments',
+      th: 'การปรับขั้วอำนาจเส้นทางเดินเรือแคริบเบียนและแอนดีส',
+    },
+    description: {
+      en: 'With European empires locked in rearmament, rival republics across Latin America dispute Panama Canal transit fees and Patagonia shipping lanes, pulling Washington, Mexico City, and Buenos Aires into strategic confrontation.',
+      th: 'ขณะที่มหาอำนาจยุโรปเร่งสะสมอาวุธ สาธารณรัฐในละตินอเมริกาขัดแย้งรุนแรงเรื่องคลองปานามาและน่านน้ำปาตาโกเนีย ดึงวอชิงตัน เม็กซิโกซิตี และบัวโนสไอเรสเข้าสู่การเผชิญหน้า',
+    },
+    choices: [
+      {
+        id: 'americas_trade_pact',
+        label: { en: 'Sign Trans-Oceanic Industrial Exchange Pact', th: 'ลงนามข้อตกลงแลกเปลี่ยนอุตสาหกรรมข้ามมหาสมุทร' },
+        effectText: { en: '+130 Industry, +60 Oil', th: '+130 อุตสาหกรรม, +60 น้ำมัน' },
+        effects: { industryDelta: 130, oilDelta: 60 },
+      },
+      {
+        id: 'americas_fleet_readiness',
+        label: { en: 'Place Coastal Garrisons on High Alert', th: 'ยกระดับการเตรียมพร้อมกองกำลังชายฝั่งขั้นสูงสุด' },
+        effectText: { en: '+100 Manpower, +30 PP', th: '+100 กำลังพล, +30 PP' },
+        effects: { manpowerDelta: 100, ppDelta: 30 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 8,
+      globalWarPairs: [['BRZ', 'ARG']],
+      blocJoins: [{ leader: 'USA', target: 'MEX' }],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'promise_of_heartland_1938',
+    triggerDay: 1095, // Jan 1, 1938
+    dateLabel: { en: '1 January 1938', th: '1 มกราคม 1938' },
+    title: {
+      en: '1938: The Promise of Heartland Mobilization',
+      th: 'ปี 1938: คำมั่นแห่งฮาร์ทแลนด์ — การระดมพลโลก',
+    },
+    description: {
+      en: 'Diplomatic treaties shatter across three continents. General staffs activate war mobilization plans as great coalitions lock into rival ideological blocs for supremacy over the World-Island.',
+      th: 'สนธิสัญญาทางการทูตพังทลายทั่วสามทวีป กองบัญชาการใหญ่เปิดแผนระดมพลสงครามเต็มรูปแบบ ขณะที่มหาพันธมิตรจับขั้วเผชิญหน้าเพื่อครองความเป็นใหญ่เหนือเกาะโลก',
+    },
+    choices: [
+      {
+        id: 'heartland_total_mob',
+        label: { en: 'Activate Strategic Reserve Mobilization', th: 'เปิดแผนระดมพลกองหนุนยุทธศาสตร์' },
+        effectText: { en: '+180 Manpower, +120 Industry, +80 Oil', th: '+180 กำลังพล, +120 อุตสาหกรรม, +80 น้ำมัน' },
+        effects: { manpowerDelta: 180, industryDelta: 120, oilDelta: 80 },
+      },
+      {
+        id: 'heartland_tech_surge',
+        label: { en: 'Authorize Wartime Science & Command Surge', th: 'อนุมัติงบเร่งด่วนด้านวิทยาศาสตร์และการบังคับบัญชา' },
+        effectText: { en: '+60 PP, +160 Industry', th: '+60 PP, +160 อุตสาหกรรม' },
+        effects: { ppDelta: 60, industryDelta: 160 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 15,
+      globalWarPairs: [['GBR', 'ITA']],
+      blocJoins: [{ leader: 'GBR', target: 'ESP' }],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'pacific_fleet_confrontation_1938',
+    triggerDay: 1220, // May 6, 1938
+    dateLabel: { en: '6 May 1938', th: '6 พฤษภาคม 1938' },
+    title: {
+      en: 'Pacific Fleet Confrontation — South Seas Flashpoint',
+      th: 'การเผชิญหน้ากองเรือแปซิฟิก — จุดเดือดทะเลใต้',
+    },
+    description: {
+      en: 'Japanese carrier strike groups steam south of Formosa toward Luzon and the Malacca approaches, triggering emergency fleet sorties from Washington, Canberra, and Wellington.',
+      th: 'กองเรือบรรทุกเครื่องบินญี่ปุ่นมุ่งลงใต้จากฟอร์โมซาสู่เกาะลูซอนและช่องแคบมะละกา กดดันให้วอชิงตัน แคนเบอร์รา และเวลลิงตันสั่งเตรียมรบฉุกเฉินทั่วแปซิฟิก',
+    },
+    choices: [
+      {
+        id: 'pacific_fuel_air',
+        label: { en: 'Fuel Naval Aviation & Coastal Defenses', th: 'เติมเชื้อเพลิงอากาศนาวีและแนวป้องกันชายฝั่ง' },
+        effectText: { en: '+130 Oil, +80 Industry', th: '+130 น้ำมัน, +80 อุตสาหกรรม' },
+        effects: { oilDelta: 130, industryDelta: 80 },
+      },
+      {
+        id: 'pacific_conscripts',
+        label: { en: 'Call Up Island Defense Reserves', th: 'เรียกระดมกองหนุนป้องกันหมู่เกาะ' },
+        effectText: { en: '+140 Manpower, +35 PP', th: '+140 กำลังพล, +35 PP' },
+        effects: { manpowerDelta: 140, ppDelta: 35 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 12,
+      globalWarPairs: [['JPN', 'USA']],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'continental_total_war_1938',
+    triggerDay: 1370, // Oct 3, 1938
+    dateLabel: { en: '3 October 1938', th: '3 ตุลาคม 1938' },
+    title: {
+      en: 'Continental Total War — Clash of the Titans',
+      th: 'มหาสงครามภาคพื้นทวีป — ศึกชี้ชะตามหาอำนาจ',
+    },
+    description: {
+      en: 'Armored spearheads of the Atlantic Treaty Organization and the Eurasian Union collide along a thousand-kilometer front from the Baltic to the Black Sea. The Great Heartland War has begun in earnest.',
+      th: 'หัวหอกยานเกราะขององค์การสนธิสัญญาแอตแลนติกและสหภาพยูเรเซียปะทะเดือดตลอดแนวรบยาวพันกิโลเมตรตั้งแต่ทะเลบอลติกจรดทะเลดำ มหาสงครามฮาร์ทแลนด์อุบัติขึ้นอย่างเต็มรูปแบบ',
+    },
+    choices: [
+      {
+        id: 'total_war_industry',
+        label: { en: 'Declare Total Industrial Mobilization', th: 'ประกาศระดมกำลังอุตสาหกรรมเต็มพิกัด' },
+        effectText: { en: '+220 Industry, +100 Oil', th: '+220 อุตสาหกรรม, +100 น้ำมัน' },
+        effects: { industryDelta: 220, oilDelta: 100 },
+      },
+      {
+        id: 'total_war_army',
+        label: { en: 'Draft Emergency National Army Reserve', th: 'เกณฑ์กองทัพสำรองฉุกเฉินแห่งชาติ' },
+        effectText: { en: '+220 Manpower, +45 PP', th: '+220 กำลังพล, +45 PP' },
+        effects: { manpowerDelta: 220, ppDelta: 45 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 20,
+      globalWarPairs: [['DEU', 'RUS']],
+      majorGlobalCrisis: true,
+    },
+  },
+  {
+    id: 'world_island_climax_1939',
+    triggerDay: 1550, // Apr 1, 1939
+    dateLabel: { en: '1 April 1939', th: '1 เมษายน 1939' },
+    title: {
+      en: '1939: Climax of the World-Island',
+      th: 'ปี 1939: จุดแตกหักแห่งเกาะโลก',
+    },
+    description: {
+      en: 'Four years after the Brussels Assembly, the old 1935 order has burned away. Every surviving capital mobilizes its final economic and doctrinal reserves to forge the New World Order.',
+      th: 'สี่ปีหลังสมัชชาบรัสเซลส์ ระเบียบโลกปี 1935 มอดไหม้ลงอย่างสิ้นเชิง ทุกเมืองหลวงที่เหลืออยู่ระดมทรัพยากรและหลักนิยมขั้นสูงสุดเพื่อสถาปนาระเบียบโลกใหม่',
+    },
+    choices: [
+      {
+        id: 'climax_arsenal',
+        label: { en: 'Forge the Arsenal of Victory', th: 'หลอมคลังแสงแห่งชัยชนะ' },
+        effectText: { en: '+240 Industry, +140 Oil, +40 PP', th: '+240 อุตสาหกรรม, +140 น้ำมัน, +40 PP' },
+        effects: { industryDelta: 240, oilDelta: 140, ppDelta: 40 },
+      },
+      {
+        id: 'climax_manpower',
+        label: { en: 'Summon Full Citizen-Soldier Mobilization', th: 'เรียกระดมพลทหาร-พลเรือนทั้งแผ่นดิน' },
+        effectText: { en: '+260 Manpower, +100 Industry', th: '+260 กำลังพล, +100 อุตสาหกรรม' },
+        effects: { manpowerDelta: 260, industryDelta: 100 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 15,
+      globalWarPairs: [['RUS', 'JPN']],
+      majorGlobalCrisis: true,
+    },
   },
 ];
+
+/**
+ * Generates a recurring dynamic flashpoint event for post-1939 (day >= 1650) campaigns
+ * so long-running sandbox/observe playthroughs remain geopolitically alive.
+ */
+export function generateDynamicWorldEvent(
+  day: number,
+  actorId: FactionId,
+  actorNameEn: string,
+  actorNameTh: string,
+  targetId: FactionId,
+  targetNameEn: string,
+  targetNameTh: string,
+  dateEn: string,
+  dateTh: string,
+): LoreEvent {
+  const year = 1935 + Math.floor(day / 365);
+  return {
+    id: `dynamic_crisis_${Math.floor(day)}_${actorId}_${targetId}`,
+    triggerDay: Math.floor(day),
+    dateLabel: { en: dateEn, th: dateTh },
+    title: {
+      en: `${year} Frontier Crisis: ${actorNameEn} Challenges ${targetNameEn}`,
+      th: `วิกฤตพรมแดน ${year}: ${actorNameTh} เผชิญหน้า ${targetNameTh}`,
+    },
+    description: {
+      en: `Intelligence cables confirm ${actorNameEn} has mobilized armored spearheads against ${targetNameEn} over contested strategic corridors, sending shockwaves across world markets and defense ministries.`,
+      th: `โทรเลขข่าวกรองยืนยันว่า ${actorNameTh} ระดมกองกำลังยานเกราะประชิด ${targetNameTh} เหนือเส้นทางยุทธศาสตร์พิพาท สร้างแรงสั่นสะเทือนต่อตลาดโลกและกระทรวงกลาโหมทุกประเทศ`,
+    },
+    choices: [
+      {
+        id: 'dyn_defense_budget',
+        label: { en: 'Stabilize Wartime Treasury & Fuel Stockpiles', th: 'รักษาเสถียรภาพการคลังและสำรองน้ำมัน' },
+        effectText: { en: '+90 Industry, +60 Oil, +20 PP', th: '+90 อุตสาหกรรม, +60 น้ำมัน, +20 PP' },
+        effects: { industryDelta: 90, oilDelta: 60, ppDelta: 20 },
+      },
+      {
+        id: 'dyn_call_reserves',
+        label: { en: 'Place National Reserves on Standby', th: 'เตรียมพร้อมกำลังพลสำรองแห่งชาติ' },
+        effectText: { en: '+110 Manpower, +25 PP', th: '+110 กำลังพล, +25 PP' },
+        effects: { manpowerDelta: 110, ppDelta: 25 },
+      },
+    ],
+    worldEffects: {
+      tensionDelta: 8,
+      globalWarPairs: [[actorId, targetId]],
+      majorGlobalCrisis: true,
+    },
+  };
+}
+
 

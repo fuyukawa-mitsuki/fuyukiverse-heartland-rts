@@ -1,11 +1,14 @@
 import type {
   ActiveResearch,
   ArmyGroup,
+  BrigadePool,
+  CommandArmyGroup,
   FactionRuntimeState,
   NewsEntry,
   PendingBattle,
   ProvinceState,
   StrategicState,
+  StrategicTheater,
 } from '../engine/strategic/types';
 import type { BlocId, FactionId } from '../data/factions';
 import type { BiomeType } from '../data/worldMap';
@@ -27,7 +30,15 @@ const VALID_BIOMES: ReadonlySet<string> = new Set<BiomeType>([
 
 const VALID_SPEEDS: ReadonlySet<number> = new Set([0, 1, 2, 4]);
 const VALID_RELATIONS: ReadonlySet<string> = new Set(['war', 'ally', 'neutral']);
-const VALID_NEWS_TYPES: ReadonlySet<string> = new Set(['info', 'war', 'battle', 'tech', 'diplomacy']);
+const VALID_NEWS_TYPES: ReadonlySet<string> = new Set([
+  'info',
+  'war',
+  'battle',
+  'tech',
+  'diplomacy',
+  'crisis',
+  'economy',
+]);
 
 export interface SaveSlot {
   id: string;
@@ -74,6 +85,8 @@ type CompactFactionTuple = [
   string[]?, // unlockedTechs (omitted when empty)
   (ActiveResearch | null)?, // activeResearch (omitted when null)
   string[]?, // activeCharacterIds (omitted when empty)
+  number?, // stability (default 82)
+  number?, // deficitDays (default 0)
 ];
 
 type CompactArmyTuple = [
@@ -91,6 +104,8 @@ type CompactArmyTuple = [
   string[]?, // 11: path (default [])
   number?, // 12: unsupplied (0|1, default 0)
   number?, // 13: veterancy (default 0)
+  (string | null)?, // 14: commandGroupId
+  [number, number, number, number]?, // 15: brigades [inf, arm, art, air]
 ];
 
 interface CompactStrategicStateV2 {
@@ -111,6 +126,12 @@ interface CompactStrategicStateV2 {
   campaignOutcome?: StrategicState['campaignOutcome'];
   battlesWon?: number;
   battlesLost?: number;
+  worldTension?: number;
+  commandGroups?: CommandArmyGroup[];
+  theaters?: StrategicTheater[];
+  warStartDays?: Record<string, number>;
+  observeMode?: boolean;
+  lastDynamicCrisisDay?: number;
 }
 
 interface StoredSlotEnvelope {
@@ -284,17 +305,25 @@ function packFactionsV2(
       f.resources.oil,
       f.resources.politicalPower,
     ];
-    const hasTechs = f.unlockedTechs && f.unlockedTechs.length > 0;
-    const hasResearch = f.activeResearch !== null && f.activeResearch !== undefined;
+    const hasDeficit = typeof f.deficitDays === 'number' && f.deficitDays > 0;
+    const hasStab = typeof f.stability === 'number' && f.stability !== 82;
     const hasChars = f.activeCharacterIds && f.activeCharacterIds.length > 0;
-    if (hasTechs || hasResearch || hasChars) {
+    const hasResearch = f.activeResearch !== null && f.activeResearch !== undefined;
+    const hasTechs = f.unlockedTechs && f.unlockedTechs.length > 0;
+    if (hasTechs || hasResearch || hasChars || hasStab || hasDeficit) {
       tuple.push(hasTechs ? [...f.unlockedTechs] : []);
     }
-    if (hasResearch || hasChars) {
+    if (hasResearch || hasChars || hasStab || hasDeficit) {
       tuple.push(hasResearch && f.activeResearch ? { ...f.activeResearch } : null);
     }
-    if (hasChars) {
-      tuple.push([...f.activeCharacterIds]);
+    if (hasChars || hasStab || hasDeficit) {
+      tuple.push(hasChars ? [...f.activeCharacterIds] : []);
+    }
+    if (hasStab || hasDeficit) {
+      tuple.push(typeof f.stability === 'number' ? f.stability : 82);
+    }
+    if (hasDeficit) {
+      tuple.push(f.deficitDays ?? 0);
     }
     out[fid] = tuple;
   }
@@ -307,7 +336,18 @@ function unpackFactionsV2(raw: unknown): Record<FactionId, FactionRuntimeState> 
 
   for (const [fid, val] of Object.entries(raw)) {
     if (!Array.isArray(val) || val.length < 5) return null;
-    const [blocId, industry, manpower, oil, politicalPower, unlockedTechs, activeResearch, activeCharacterIds] = val;
+    const [
+      blocId,
+      industry,
+      manpower,
+      oil,
+      politicalPower,
+      unlockedTechs,
+      activeResearch,
+      activeCharacterIds,
+      stability,
+      deficitDays,
+    ] = val;
     if (
       typeof blocId !== 'string' ||
       !isFiniteNum(industry) ||
@@ -329,6 +369,8 @@ function unpackFactionsV2(raw: unknown): Record<FactionId, FactionRuntimeState> 
       activeCharacterIds: Array.isArray(activeCharacterIds)
         ? activeCharacterIds.filter((c): c is string => typeof c === 'string')
         : [],
+      stability: isFiniteNum(stability) ? Math.max(0, Math.min(100, stability)) : 82,
+      deficitDays: isFiniteNum(deficitDays) ? Math.max(0, deficitDays) : 0,
     };
   }
 
@@ -347,6 +389,13 @@ function packArmiesV2(armies: ArmyGroup[]): CompactArmyTuple[] {
       a.artillery,
       a.airSupport,
     ];
+    const hasBrigades =
+      Boolean(a.brigades) &&
+      (a.brigades!.infantry !== a.infantry * 3 ||
+        a.brigades!.armor !== a.armor * 3 ||
+        a.brigades!.artillery !== a.artillery * 3 ||
+        a.brigades!.airSupport !== a.airSupport * 3);
+    const hasGroup = typeof a.commandGroupId === 'string' && a.commandGroupId.length > 0;
     const hasVet = typeof a.veterancy === 'number' && a.veterancy !== 0;
     const hasUnsup = Boolean(a.unsupplied);
     const hasPath = Array.isArray(a.path) && a.path.length > 0;
@@ -354,12 +403,35 @@ function packArmiesV2(armies: ArmyGroup[]): CompactArmyTuple[] {
     const hasTarget = a.targetProvinceId !== null && a.targetProvinceId !== undefined;
     const hasMorale = a.morale !== 100;
 
-    if (hasMorale || hasTarget || hasProg || hasPath || hasUnsup || hasVet) t.push(a.morale);
-    if (hasTarget || hasProg || hasPath || hasUnsup || hasVet) t.push(a.targetProvinceId ?? null);
-    if (hasProg || hasPath || hasUnsup || hasVet) t.push(a.moveProgress);
-    if (hasPath || hasUnsup || hasVet) t.push(hasPath && a.path ? [...a.path] : []);
-    if (hasUnsup || hasVet) t.push(hasUnsup ? 1 : 0);
-    if (hasVet) t.push(a.veterancy ?? 0);
+    if (hasMorale || hasTarget || hasProg || hasPath || hasUnsup || hasVet || hasGroup || hasBrigades) {
+      t.push(a.morale);
+    }
+    if (hasTarget || hasProg || hasPath || hasUnsup || hasVet || hasGroup || hasBrigades) {
+      t.push(a.targetProvinceId ?? null);
+    }
+    if (hasProg || hasPath || hasUnsup || hasVet || hasGroup || hasBrigades) {
+      t.push(a.moveProgress);
+    }
+    if (hasPath || hasUnsup || hasVet || hasGroup || hasBrigades) {
+      t.push(hasPath && a.path ? [...a.path] : []);
+    }
+    if (hasUnsup || hasVet || hasGroup || hasBrigades) {
+      t.push(hasUnsup ? 1 : 0);
+    }
+    if (hasVet || hasGroup || hasBrigades) {
+      t.push(a.veterancy ?? 0);
+    }
+    if (hasGroup || hasBrigades) {
+      t.push(a.commandGroupId ?? null);
+    }
+    if (hasBrigades && a.brigades) {
+      t.push([
+        a.brigades.infantry,
+        a.brigades.armor,
+        a.brigades.artillery,
+        a.brigades.airSupport,
+      ]);
+    }
     return t;
   });
 }
@@ -383,6 +455,12 @@ function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
     ...(state.campaignOutcome !== undefined ? { campaignOutcome: state.campaignOutcome ? { ...state.campaignOutcome } : null } : {}),
     ...(typeof state.battlesWon === 'number' ? { battlesWon: state.battlesWon } : {}),
     ...(typeof state.battlesLost === 'number' ? { battlesLost: state.battlesLost } : {}),
+    ...(typeof state.worldTension === 'number' ? { worldTension: state.worldTension } : {}),
+    ...(state.commandGroups ? { commandGroups: state.commandGroups.map((g) => ({ ...g, armyIds: [...g.armyIds] })) } : {}),
+    ...(state.theaters ? { theaters: state.theaters.map((th) => ({ ...th, name: { ...th.name }, priorityProvinceIds: [...th.priorityProvinceIds] })) } : {}),
+    ...(state.warStartDays ? { warStartDays: { ...state.warStartDays } } : {}),
+    ...(typeof state.observeMode === 'boolean' ? { observeMode: state.observeMode } : {}),
+    ...(typeof state.lastDynamicCrisisDay === 'number' ? { lastDynamicCrisisDay: state.lastDynamicCrisisDay } : {}),
   };
 }
 
@@ -478,6 +556,8 @@ function validateFactionsMap(raw: unknown): Record<FactionId, FactionRuntimeStat
       activeCharacterIds: Array.isArray(val.activeCharacterIds)
         ? val.activeCharacterIds.filter((c): c is string => typeof c === 'string')
         : [],
+      ...(isFiniteNum(val.stability) ? { stability: Math.max(0, Math.min(100, val.stability)) } : {}),
+      ...(isFiniteNum(val.deficitDays) ? { deficitDays: Math.max(0, val.deficitDays) } : {}),
     };
   }
   return factions;
@@ -505,6 +585,8 @@ function validateArmies(raw: unknown): ArmyGroup[] | null {
         path,
         unsupplied,
         veterancy,
+        commandGroupId,
+        brigadesTuple,
       ] = a;
       if (
         typeof id !== 'string' ||
@@ -516,7 +598,7 @@ function validateArmies(raw: unknown): ArmyGroup[] | null {
       ) {
         return null;
       }
-      out.push({
+      const armyObj: ArmyGroup = {
         id,
         name: typeof name === 'string' && name.length > 0 ? name : `${factionId} Corps`,
         factionId,
@@ -531,7 +613,27 @@ function validateArmies(raw: unknown): ArmyGroup[] | null {
         path: Array.isArray(path) ? path.filter((p): p is string => typeof p === 'string') : [],
         unsupplied: Boolean(unsupplied),
         veterancy: isFiniteNum(veterancy) ? Math.max(0, Math.min(3, veterancy)) : 0,
-      });
+        commandGroupId: typeof commandGroupId === 'string' ? commandGroupId : null,
+      };
+      if (Array.isArray(brigadesTuple) && brigadesTuple.length >= 4) {
+        const [bi, ba, br, bair] = brigadesTuple;
+        if (isFiniteNum(bi) && isFiniteNum(ba) && isFiniteNum(br) && isFiniteNum(bair)) {
+          armyObj.brigades = {
+            infantry: Math.max(0, Math.floor(bi)),
+            armor: Math.max(0, Math.floor(ba)),
+            artillery: Math.max(0, Math.floor(br)),
+            airSupport: Math.max(0, Math.floor(bair)),
+          };
+        }
+      } else {
+        armyObj.brigades = {
+          infantry: armyObj.infantry * 3,
+          armor: armyObj.armor * 3,
+          artillery: armyObj.artillery * 3,
+          airSupport: armyObj.airSupport * 3,
+        };
+      }
+      out.push(armyObj);
       continue;
     }
     if (!isPlainObject(a)) return null;
@@ -573,6 +675,25 @@ function validateArmies(raw: unknown): ArmyGroup[] | null {
     }
     if (isFiniteNum(a.veterancy)) {
       army.veterancy = Math.max(0, Math.min(3, a.veterancy));
+    }
+    if (typeof a.commandGroupId === 'string') {
+      army.commandGroupId = a.commandGroupId;
+    }
+    if (isPlainObject(a.brigades)) {
+      const b = a.brigades;
+      if (
+        isFiniteNum(b.infantry) &&
+        isFiniteNum(b.armor) &&
+        isFiniteNum(b.artillery) &&
+        isFiniteNum(b.airSupport)
+      ) {
+        army.brigades = {
+          infantry: Math.max(0, Math.floor(b.infantry)),
+          armor: Math.max(0, Math.floor(b.armor)),
+          artillery: Math.max(0, Math.floor(b.artillery)),
+          airSupport: Math.max(0, Math.floor(b.airSupport)),
+        } as BrigadePool;
+      }
     }
     out.push(army);
   }
@@ -718,6 +839,68 @@ function hydrateAndValidateState(candidate: unknown): StrategicState | null {
   }
   if (isFiniteNum(candidate.battlesLost)) {
     hydrated.battlesLost = Math.max(0, Math.floor(candidate.battlesLost));
+  }
+  if (isFiniteNum(candidate.worldTension)) {
+    hydrated.worldTension = Math.max(0, Math.min(100, candidate.worldTension));
+  }
+  if (Array.isArray(candidate.commandGroups)) {
+    hydrated.commandGroups = (candidate.commandGroups as unknown[])
+      .filter(
+        (g): g is CommandArmyGroup =>
+          isPlainObject(g) &&
+          typeof g.id === 'string' &&
+          typeof g.factionId === 'string' &&
+          Array.isArray(g.armyIds)
+      )
+      .map((g) => ({
+        id: g.id,
+        name: typeof g.name === 'string' ? g.name : g.id,
+        factionId: g.factionId,
+        color: typeof g.color === 'string' ? g.color : '#1B3B6F',
+        armyIds: g.armyIds.filter((id): id is string => typeof id === 'string').slice(0, 5),
+        theaterId: typeof g.theaterId === 'string' ? g.theaterId : null,
+      }));
+  } else {
+    hydrated.needsOobMigration = true;
+  }
+  if (Array.isArray(candidate.theaters)) {
+    hydrated.theaters = (candidate.theaters as unknown[])
+      .filter(
+        (t): t is StrategicTheater =>
+          isPlainObject(t) &&
+          typeof t.id === 'string' &&
+          typeof t.factionId === 'string'
+      )
+      .map((t) => ({
+        id: t.id,
+        name:
+          isPlainObject(t.name) && typeof t.name.en === 'string'
+            ? { en: t.name.en, th: typeof t.name.th === 'string' ? t.name.th : t.name.en }
+            : { en: t.id, th: t.id },
+        factionId: t.factionId,
+        stance:
+          t.stance === 'garrison' || t.stance === 'defend' || t.stance === 'advance'
+            ? t.stance
+            : 'defend',
+        targetFactionId: typeof t.targetFactionId === 'string' ? t.targetFactionId : null,
+        autoAssign: Boolean(t.autoAssign),
+        priorityProvinceIds: Array.isArray(t.priorityProvinceIds)
+          ? t.priorityProvinceIds.filter((p): p is string => typeof p === 'string')
+          : [],
+      }));
+  }
+  if (isPlainObject(candidate.warStartDays)) {
+    const wsd: Record<string, number> = {};
+    for (const [k, v] of Object.entries(candidate.warStartDays)) {
+      if (isFiniteNum(v)) wsd[k] = v;
+    }
+    hydrated.warStartDays = wsd;
+  }
+  if (typeof candidate.observeMode === 'boolean') {
+    hydrated.observeMode = candidate.observeMode;
+  }
+  if (isFiniteNum(candidate.lastDynamicCrisisDay)) {
+    hydrated.lastDynamicCrisisDay = candidate.lastDynamicCrisisDay;
   }
 
   return hydrated;

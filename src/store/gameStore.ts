@@ -8,6 +8,7 @@ import type { ArmyGroup, StrategicState } from '../engine/strategic/types';
 import {
   applyBattleOutcomeToStrategic,
   createInitialStrategicState,
+  sanitizeAndMigrateStrategicState,
 } from '../engine/strategic/strategicEngine';
 import { getFactionCombatModifiers } from '../engine/strategic/autoResolve';
 import type {
@@ -414,6 +415,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
 
     loadCampaignState: (state) => {
+      sanitizeAndMigrateStrategicState(state);
       set({
         strategic: state,
         selectedProvinceId: null,

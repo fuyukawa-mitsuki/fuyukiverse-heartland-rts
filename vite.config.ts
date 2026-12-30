@@ -28,6 +28,9 @@ export default defineConfig({
           if (id.includes('generatedProvinces.json') || id.includes('bakedGeoPaths.json') || id.includes('src/data/worldMap.ts')) {
             return 'world-data';
           }
+          if (id.includes('src/engine/strategic/') || id.includes('src/data/events.ts')) {
+            return 'strategic-engine';
+          }
           return undefined;
         },
       },

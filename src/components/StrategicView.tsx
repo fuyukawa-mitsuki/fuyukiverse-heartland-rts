@@ -18,6 +18,8 @@ import {
   Combine,
   HeartPulse,
   Ban,
+  Eye,
+  Shield,
 } from 'lucide-react';
 import { BLOCS, BlocId, FACTIONS, FactionId } from '../data/factions';
 import { SPECIAL_CHARACTERS } from '../data/characters';
@@ -26,25 +28,37 @@ import { PROVINCE_BY_ID } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { sText } from '../data/strategicI18n';
 import { useGameStore } from '../store/gameStore';
-import { formatCampaignDate } from '../engine/strategic/types';
+import { TheaterStance, formatCampaignDate } from '../engine/strategic/types';
 import {
+  BRIGADES_PER_DIVISION,
+  BRIGADE_RECRUIT_COSTS,
   BUILD_COSTS,
+  MAX_ARMIES_PER_GROUP,
+  MAX_DIVISIONS_PER_ARMY,
   RECRUIT_COSTS,
   REINFORCE_COST,
   applyBattleOutcomeToStrategic,
+  assignArmyToGroup,
+  assignGroupToTheater,
   buildInProvince,
   cancelArmyMove,
+  createCommandArmyGroup,
+  createOrUpdateTheater,
+  demobilizeSurplusBrigades,
   dismissCampaignOutcome,
   getArmyDivisionCount,
+  getArmyTotalBrigades,
   getFactionDailyIncome,
   getLendLeaseCooldownRemaining,
   getRelation,
   mergeArmies,
   orderArmyMove,
   performDiplomacyAction,
+  recruitBrigade,
   recruitDivision,
   reinforceArmy,
   resolveEventChoice,
+  sanitizeAndMigrateStrategicState,
   splitArmy,
   startResearch,
   tickStrategic,
@@ -58,8 +72,9 @@ import { EventModal } from './EventModal';
 import { BattlePromptModal } from './BattlePromptModal';
 import { CampaignChronicleModal } from './CampaignChronicleModal';
 
-type LeftPanel = null | 'tech' | 'diplomacy' | 'characters' | 'save';
+type LeftPanel = null | 'tech' | 'diplomacy' | 'characters' | 'save' | 'oob';
 type DipFilter = 'all' | 'war' | BlocId;
+type NewsFilter = 'all' | 'mine';
 
 const DIP_FILTER_CHIPS: { id: DipFilter; label: string }[] = [
   { id: 'all', label: 'ALL' },
@@ -101,11 +116,20 @@ export const StrategicView: React.FC = () => {
   const [hoverTip, setHoverTip] = useState<{ pid: string; x: number; y: number } | null>(null);
   const [dipQuery, setDipQuery] = useState('');
   const [dipFilter, setDipFilter] = useState<DipFilter>('all');
+  const [newsFilter, setNewsFilter] = useState<NewsFilter>('all');
+  const [recruitScale, setRecruitScale] = useState<'brigade' | 'division'>('brigade');
 
   useEffect(() => {
     audioService.setMusicMode('strategic');
     audioService.setBiomeAmbience(null);
   }, []);
+
+  useEffect(() => {
+    if (strategic && (strategic.needsOobMigration || !strategic.commandGroups?.length)) {
+      sanitizeAndMigrateStrategicState(strategic);
+      bumpRev();
+    }
+  }, [strategic]);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -229,7 +253,35 @@ export const StrategicView: React.FC = () => {
   }, [strategic, leftPanel, dipQuery, dipFilter, rev]);
 
   const income = useMemo(
-    () => (strategic ? getFactionDailyIncome(strategic, strategic.playerFaction) : { industry: 0, manpower: 0, oil: 0, politicalPower: 0, researchSpeed: 1 }),
+    () =>
+      strategic
+        ? getFactionDailyIncome(strategic, strategic.playerFaction)
+        : {
+            industry: 0,
+            manpower: 0,
+            oil: 0,
+            politicalPower: 0,
+            researchSpeed: 1,
+            grossIndustry: 0,
+            grossManpower: 0,
+            grossOil: 0,
+            netIndustry: 0,
+            netManpower: 0,
+            netOil: 0,
+            netPoliticalPower: 0,
+            upkeep: {
+              ic: 0,
+              mp: 0,
+              oil: 0,
+              totalDivisions: 0,
+              totalBrigades: 0,
+              forceLimit: 6,
+              overCapRatio: 0,
+              inDeficit: false,
+              oilDeficit: false,
+            },
+            stability: 82,
+          },
     [strategic, rev]
   );
 
@@ -250,6 +302,16 @@ export const StrategicView: React.FC = () => {
   const setSpeed = (sp: 0 | 1 | 2 | 4) => {
     audioService.playClick();
     strategic.speed = sp;
+    bumpRev();
+  };
+
+  const toggleObserveMode = () => {
+    audioService.playClick();
+    strategic.observeMode = !strategic.observeMode;
+    if (strategic.observeMode && strategic.activeEvent) {
+      const firstChoice = strategic.activeEvent.choices[0];
+      if (firstChoice) resolveEventChoice(strategic, firstChoice);
+    }
     bumpRev();
   };
 
@@ -348,18 +410,24 @@ export const StrategicView: React.FC = () => {
     playerFac.resources.industry >= BUILD_COSTS.airbase.ic &&
     !selectedProv?.hasAirbase;
 
+  const isBankruptFreeze = (playerFac.deficitDays ?? 0) >= 5;
+  const activeRecruitCosts = recruitScale === 'brigade' ? BRIGADE_RECRUIT_COSTS : RECRUIT_COSTS;
+
   const canRecruitInf =
-    playerFac.resources.industry >= RECRUIT_COSTS.infantry.ic &&
-    playerFac.resources.manpower >= RECRUIT_COSTS.infantry.mp &&
-    playerFac.resources.oil >= RECRUIT_COSTS.infantry.oil;
+    !isBankruptFreeze &&
+    playerFac.resources.industry >= activeRecruitCosts.infantry.ic &&
+    playerFac.resources.manpower >= activeRecruitCosts.infantry.mp &&
+    playerFac.resources.oil >= activeRecruitCosts.infantry.oil;
   const canRecruitArm =
-    playerFac.resources.industry >= RECRUIT_COSTS.armor.ic &&
-    playerFac.resources.manpower >= RECRUIT_COSTS.armor.mp &&
-    playerFac.resources.oil >= RECRUIT_COSTS.armor.oil;
+    !isBankruptFreeze &&
+    playerFac.resources.industry >= activeRecruitCosts.armor.ic &&
+    playerFac.resources.manpower >= activeRecruitCosts.armor.mp &&
+    playerFac.resources.oil >= activeRecruitCosts.armor.oil;
   const canRecruitArt =
-    playerFac.resources.industry >= RECRUIT_COSTS.artillery.ic &&
-    playerFac.resources.manpower >= RECRUIT_COSTS.artillery.mp &&
-    playerFac.resources.oil >= RECRUIT_COSTS.artillery.oil;
+    !isBankruptFreeze &&
+    playerFac.resources.industry >= activeRecruitCosts.artillery.ic &&
+    playerFac.resources.manpower >= activeRecruitCosts.artillery.mp &&
+    playerFac.resources.oil >= activeRecruitCosts.artillery.oil;
 
   const mapModeButtons: { id: StrategicMapMode; label: string }[] = [
     { id: 'political', label: tText(UI_STRINGS.mapModes.political, lang) },
@@ -369,7 +437,13 @@ export const StrategicView: React.FC = () => {
   ];
 
   const playerArmies = strategic.armies.filter((a) => a.factionId === strategic.playerFaction);
-  const playerTotalDivs = playerArmies.reduce((sum, a) => sum + a.infantry, 0);
+  const playerGroups = (strategic.commandGroups ?? []).filter((g) => g.factionId === strategic.playerFaction);
+  const playerTheaters = (strategic.theaters ?? []).filter((t) => t.factionId === strategic.playerFaction);
+  const worldTension = Math.round(strategic.worldTension ?? 18);
+  const playerStability = Math.round(playerFac.stability ?? income.stability ?? 82);
+  const upkeepInfo = income.upkeep;
+  const overForceCap = upkeepInfo.totalDivisions > upkeepInfo.forceLimit;
+  const fmtSigned = (n: number) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}`;
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden bg-[#DCE3EB] text-[#111111] select-none">
@@ -380,7 +454,7 @@ export const StrategicView: React.FC = () => {
       <header className="absolute top-0 left-0 right-0 z-20 bg-[#FAFAF7] border-b-2 border-[#111111]">
         <div className="h-12 flex items-stretch justify-between">
           {/* Left: Mobile Menu Toggle + Nation Identity */}
-          <div className="flex items-stretch">
+          <div className="flex items-stretch shrink-0">
             <button
               onClick={() => {
                 audioService.playClick();
@@ -391,52 +465,129 @@ export const StrategicView: React.FC = () => {
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="flex items-center gap-2.5 px-3 md:px-4 border-r-2 border-[#111111] bg-[#111111] text-[#FAFAF7]">
-              <span className="w-3 h-3 border border-[#FAFAF7] shrink-0" style={{ backgroundColor: playerDef.color }} />
+            <div className="flex items-center gap-2 px-2.5 xl:px-3.5 border-r-2 border-[#111111] bg-[#111111] text-[#FAFAF7]">
+              <span className="w-2.5 h-2.5 border border-[#FAFAF7] shrink-0" style={{ backgroundColor: playerDef.color }} />
               <div>
                 <div className="font-display text-xs font-black uppercase tracking-wider leading-none">
-                  {playerDef.id} <span className="hidden sm:inline">// {tText(playerDef.shortName, lang)}</span>
+                  {playerDef.id} <span className="hidden xl:inline">// {tText(playerDef.shortName, lang)}</span>
                 </div>
-                <div className="hidden sm:block font-mono-num text-[9px] uppercase tracking-widest text-[#CCCCCC] mt-0.5">
-                  #{playerDef.military.rank} • {playerArmies.length} CORPS • {playerTotalDivs} DIV
+                <div className="hidden sm:block font-mono-num text-[9px] uppercase tracking-wider text-[#CCCCCC] mt-0.5">
+                  #{playerDef.military.rank} • {playerArmies.length} ARMY
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Desktop 4-Resource + Order of Battle Tabular Strip */}
-          <div className="hidden lg:flex items-stretch divide-x divide-[#111111] font-mono-num text-xs">
+          {/* Desktop 4-Resource Net Upkeep + Force Limit / Stability / World Tension Strip */}
+          <div className="hidden lg:flex items-stretch divide-x divide-[#111111] font-mono-num text-[11px] min-w-0">
             {[
-              { code: 'IC', val: Math.floor(playerFac.resources.industry), inc: income.industry },
-              { code: 'MP', val: Math.floor(playerFac.resources.manpower), inc: income.manpower },
-              { code: 'OIL', val: Math.floor(playerFac.resources.oil), inc: income.oil },
-              { code: 'PP', val: Math.floor(playerFac.resources.politicalPower), inc: income.politicalPower },
-            ].map((r) => (
-              <div key={r.code} className="px-3 flex items-center gap-1.5">
-                <span className="text-[10px] font-bold text-[#525252]">{r.code}</span>
-                <span className="font-black text-[#111111]">{r.val}</span>
-                <span className="text-[10px] font-bold text-[#1B3B6F]">+{r.inc}</span>
-              </div>
-            ))}
-            <div
-              className="hidden xl:flex px-3 items-center gap-2 bg-[#F4F2EC] text-[10px]"
-              title="Motorized Supply & Navy Fleet"
+              {
+                code: 'IC',
+                val: Math.floor(playerFac.resources.industry),
+                net: income.netIndustry,
+                gross: income.grossIndustry,
+                upkeep: upkeepInfo.ic,
+              },
+              {
+                code: 'MP',
+                val: Math.floor(playerFac.resources.manpower),
+                net: income.netManpower,
+                gross: income.grossManpower,
+                upkeep: upkeepInfo.mp,
+              },
+              {
+                code: 'OIL',
+                val: Math.floor(playerFac.resources.oil),
+                net: income.netOil,
+                gross: income.grossOil,
+                upkeep: upkeepInfo.oil,
+              },
+              {
+                code: 'PP',
+                val: Math.floor(playerFac.resources.politicalPower),
+                net: income.netPoliticalPower,
+                gross: income.politicalPower,
+                upkeep: 0,
+              },
+            ].map((r) => {
+              const neg = r.net < 0;
+              return (
+                <div
+                  key={r.code}
+                  className={`px-2 xl:px-2.5 flex items-center gap-1 ${neg ? 'bg-[#FEE2E2]' : ''}`}
+                  title={`${r.code} — Gross +${r.gross.toFixed(1)} / Upkeep -${r.upkeep.toFixed(1)} = Net ${fmtSigned(r.net)}/day`}
+                >
+                  <span className="text-[9px] font-bold text-[#525252]">{r.code}</span>
+                  <span className="font-black text-[#111111]">{r.val}</span>
+                  <span className={`text-[9px] font-bold ${neg ? 'text-[#D92B2B]' : 'text-[#1B3B6F]'}`}>
+                    {fmtSigned(r.net)}
+                  </span>
+                </div>
+              );
+            })}
+            <button
+              onClick={() => {
+                audioService.playClick();
+                setLeftPanel(leftPanel === 'oob' ? null : 'oob');
+              }}
+              className={`px-2 xl:px-2.5 flex items-center gap-1.5 cursor-pointer hover:bg-[#E8E4DA] ${
+                overForceCap || upkeepInfo.inDeficit ? 'bg-[#FEE2E2] text-[#D92B2B]' : 'bg-[#F4F2EC]'
+              }`}
+              title={`Force Limit: ${upkeepInfo.totalDivisions}/${upkeepInfo.forceLimit} Divs (${upkeepInfo.totalBrigades} Brigades). Exceeding cap doubles upkeep!`}
             >
-              <span className="font-bold text-[#525252]">MOT</span>
-              <span className="font-black">{Math.round(playerDef.military.motorizedSupply * 100)}%</span>
-              <span className="font-bold text-[#0369A1]">NAVY {playerDef.military.navyVessels}</span>
+              <span className="text-[9px] font-bold opacity-75">DIV</span>
+              <span className="font-black">
+                {Math.round(upkeepInfo.totalDivisions)}/{upkeepInfo.forceLimit}
+              </span>
+            </button>
+            <div
+              className={`px-2 xl:px-2.5 flex items-center gap-1 ${
+                playerStability < 45 ? 'bg-[#FEE2E2] text-[#D92B2B]' : 'bg-[#F4F2EC]'
+              }`}
+              title={`National Stability: ${playerStability}% (Below 70% reduces civilian IC output; below 30% stalls tech labs)`}
+            >
+              <span className="text-[9px] font-bold opacity-75">STAB</span>
+              <span className="font-black">{playerStability}%</span>
+            </div>
+            <div
+              className={`px-2 xl:px-2.5 flex items-center gap-1 ${
+                worldTension >= 50 ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#F4F2EC]'
+              }`}
+              title={`World Tension: ${worldTension}% — Drives global crises & Great Power wars`}
+            >
+              <span className={`text-[9px] font-bold ${worldTension >= 50 ? 'text-[#D92B2B]' : 'text-[#525252]'}`}>
+                WT
+              </span>
+              <span className="font-black">{worldTension}%</span>
             </div>
           </div>
 
-          {/* Date, Speed & System Controls */}
-          <div className="flex items-stretch border-l-2 border-[#111111]">
-            <div className="px-1.5 md:px-4 flex items-center font-mono-num text-[10px] md:text-xs font-black uppercase tracking-tight md:tracking-wider bg-[#F4F2EC] border-r border-[#111111] min-w-[74px] md:min-w-[126px] justify-center">
+          {/* Date, Observe, Speed & System Controls */}
+          <div className="flex items-stretch border-l-2 border-[#111111] shrink-0">
+            <div className="px-1.5 xl:px-3 flex items-center font-mono-num text-[10px] xl:text-xs font-black uppercase tracking-tight bg-[#F4F2EC] border-r border-[#111111] min-w-[76px] xl:min-w-[112px] justify-center">
               {formatCampaignDate(strategic.day, lang)}
             </div>
+            <button
+              onClick={toggleObserveMode}
+              className={`px-2 border-r border-[#111111] font-mono-num text-[9px] font-black uppercase flex items-center gap-1 cursor-pointer transition-colors ${
+                strategic.observeMode
+                  ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                  : 'bg-[#FAFAF7] text-[#111111] hover:bg-[#E8E4DA]'
+              }`}
+              title={
+                lang === 'th'
+                  ? 'โหมดสังเกตการณ์: ข้ามหน้าต่างเหตุการณ์อัตโนมัติเพื่อให้โลกดำเนินไปโดยไม่หยุดชะงัก'
+                  : 'Observe Mode: Auto-resolve crisis popups silently into World News without pausing'
+              }
+              aria-label="Toggle Observe Mode"
+            >
+              <Eye className="w-3 h-3" />
+              <span className="hidden xl:inline">{strategic.observeMode ? 'OBS ON' : 'OBS'}</span>
+            </button>
             <div className="flex items-stretch divide-x divide-[#111111] border-r border-[#111111]">
               <button
                 onClick={() => setSpeed(0)}
-                className={`px-1.5 md:px-2.5 cursor-pointer ${strategic.speed === 0 ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'}`}
+                className={`px-1.5 xl:px-2 cursor-pointer ${strategic.speed === 0 ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'}`}
                 title="Pause"
               >
                 <Pause className="w-3.5 h-3.5" />
@@ -445,7 +596,7 @@ export const StrategicView: React.FC = () => {
                 <button
                   key={sp}
                   onClick={() => setSpeed(sp)}
-                  className={`px-1.5 md:px-2.5 font-mono-num text-[10px] md:text-[11px] font-bold cursor-pointer ${
+                  className={`px-1.5 xl:px-2 font-mono-num text-[10px] font-bold cursor-pointer ${
                     strategic.speed === sp ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'
                   }`}
                 >
@@ -458,7 +609,7 @@ export const StrategicView: React.FC = () => {
                 audioService.playClick();
                 toggleLang();
               }}
-              className="px-2 md:px-3 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+              className="px-2 border-r border-[#111111] text-[10px] font-bold uppercase hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
             >
               {lang === 'en' ? 'TH' : 'EN'}
             </button>
@@ -467,7 +618,7 @@ export const StrategicView: React.FC = () => {
                 audioService.playClick();
                 setSettingsOpen(true);
               }}
-              className="px-2 md:px-2.5 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer flex items-center"
+              className="px-2 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer flex items-center"
               title="Settings"
               aria-label="Open Settings"
             >
@@ -475,13 +626,13 @@ export const StrategicView: React.FC = () => {
             </button>
             <button
               onClick={() => setMuted(audioService.toggleMute())}
-              className="hidden sm:flex items-center px-3 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+              className="hidden sm:flex items-center px-2 border-r border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
             >
               {muted ? <VolumeX className="w-3.5 h-3.5 text-[#D92B2B]" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
             <button
               onClick={() => goToScreen('title')}
-              className="px-2 md:px-3 hover:bg-[#D92B2B] hover:text-white cursor-pointer"
+              className="px-2 hover:bg-[#D92B2B] hover:text-white cursor-pointer"
               title="Title Menu"
             >
               <Home className="w-3.5 h-3.5" />
@@ -489,16 +640,21 @@ export const StrategicView: React.FC = () => {
           </div>
         </div>
 
-        {/* Mobile Compact Resource Strip (< lg) */}
-        <div className="lg:hidden grid grid-cols-4 border-t border-[#111111] divide-x divide-[#111111] bg-[#F4F2EC] font-mono-num text-[11px]">
+        {/* Mobile Compact Resource + Upkeep Strip (< lg) */}
+        <div className="lg:hidden grid grid-cols-6 border-t border-[#111111] divide-x divide-[#111111] bg-[#F4F2EC] font-mono-num text-[10px]">
           {[
-            { code: 'IC', val: Math.floor(playerFac.resources.industry) },
-            { code: 'MP', val: Math.floor(playerFac.resources.manpower) },
-            { code: 'OIL', val: Math.floor(playerFac.resources.oil) },
-            { code: 'PP', val: Math.floor(playerFac.resources.politicalPower) },
+            { code: 'IC', val: Math.floor(playerFac.resources.industry), neg: income.netIndustry < 0 },
+            { code: 'MP', val: Math.floor(playerFac.resources.manpower), neg: income.netManpower < 0 },
+            { code: 'OIL', val: Math.floor(playerFac.resources.oil), neg: income.netOil < 0 },
+            { code: 'DIV', val: `${Math.round(upkeepInfo.totalDivisions)}/${upkeepInfo.forceLimit}`, neg: overForceCap },
+            { code: 'STB', val: `${playerStability}%`, neg: playerStability < 45 },
+            { code: 'WT', val: `${worldTension}%`, neg: worldTension >= 60 },
           ].map((r) => (
-            <div key={r.code} className="py-1 px-2 flex items-center justify-between">
-              <span className="text-[9px] font-bold text-[#525252]">{r.code}</span>
+            <div
+              key={r.code}
+              className={`py-1 px-1.5 flex items-center justify-between ${r.neg ? 'bg-[#FEE2E2] text-[#D92B2B]' : ''}`}
+            >
+              <span className="text-[8px] font-bold opacity-70">{r.code}</span>
               <span className="font-black">{r.val}</span>
             </div>
           ))}
@@ -532,6 +688,7 @@ export const StrategicView: React.FC = () => {
             { id: 'diplomacy', num: '02', label: UI_STRINGS.panels.diplomacy },
             { id: 'characters', num: '03', label: UI_STRINGS.panels.characters },
             { id: 'save', num: '04', label: UI_STRINGS.panels.saveLoad },
+            { id: 'oob', num: '05', label: { en: 'OOB & Theaters', th: 'จัดทัพและแนวรบ' } },
           ] as const
         ).map((item) => {
           const active = leftPanel === item.id;
@@ -838,13 +995,236 @@ export const StrategicView: React.FC = () => {
                 )}
               </div>
             )}
+
+            {leftPanel === 'oob' && (
+              <div className="space-y-4">
+                {/* Fiscal Upkeep & Force Limit Dossier */}
+                <div className={`p-3 border border-[#111111] space-y-1.5 ${upkeepInfo.inDeficit || overForceCap ? 'bg-[#FEE2E2]' : 'bg-[#F4F2EC]'}`}>
+                  <div className="flex items-center justify-between font-mono-num text-[10px] font-black uppercase">
+                    <span className="flex items-center gap-1">
+                      <Shield className="w-3 h-3" />
+                      {lang === 'th' ? 'งบบำรุงรักษากองทัพ / วัน' : 'DAILY MILITARY UPKEEP'}
+                    </span>
+                    <span className={overForceCap ? 'text-[#D92B2B]' : 'text-[#1B3B6F]'}>
+                      {Math.round(upkeepInfo.totalDivisions)}/{upkeepInfo.forceLimit} DIV ({upkeepInfo.totalBrigades}B)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 font-mono-num text-[10px] text-center">
+                    <div className="border border-[#111111] bg-[#FAFAF7] py-1">
+                      <div className="text-[8px] text-[#525252]">IC</div>
+                      <div className="font-black text-[#D92B2B]">-{upkeepInfo.ic.toFixed(1)}</div>
+                    </div>
+                    <div className="border border-[#111111] bg-[#FAFAF7] py-1">
+                      <div className="text-[8px] text-[#525252]">OIL</div>
+                      <div className="font-black text-[#D92B2B]">-{upkeepInfo.oil.toFixed(1)}</div>
+                    </div>
+                    <div className="border border-[#111111] bg-[#FAFAF7] py-1">
+                      <div className="text-[8px] text-[#525252]">MP</div>
+                      <div className="font-black text-[#D92B2B]">-{upkeepInfo.mp.toFixed(1)}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between font-mono-num text-[9px] text-[#444444]">
+                    <span>
+                      {lang === 'th' ? 'เสถียรภาพ' : 'STABILITY'}: <b>{playerStability}%</b>
+                      {overForceCap && ` • ${upkeepInfo.overCapRatio > 1.5 ? '3X' : '2X'} OVER-CAP`}
+                    </span>
+                    <button
+                      onClick={() => {
+                        if (demobilizeSurplusBrigades(strategic, strategic.playerFaction, 3)) {
+                          audioService.playClick();
+                          bumpRev();
+                        }
+                      }}
+                      className="px-2 py-0.5 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white font-bold uppercase cursor-pointer"
+                    >
+                      {lang === 'th' ? 'ปลด 1 กองพล' : 'DEMOB -1 DIV'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Strategic Theaters */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between border-b border-[#111111] pb-1">
+                    <span className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#525252]">
+                      {lang === 'th' ? 'แนวรบยุทธศาสตร์' : 'STRATEGIC THEATERS'} ({playerTheaters.length})
+                    </span>
+                    <button
+                      onClick={() => {
+                        createOrUpdateTheater(strategic, strategic.playerFaction, {
+                          stance: 'defend',
+                          autoAssign: false,
+                        });
+                        audioService.playClick();
+                        bumpRev();
+                      }}
+                      className="px-2 py-0.5 bg-[#111111] hover:bg-[#D92B2B] text-white font-mono-num text-[9px] font-bold uppercase cursor-pointer"
+                    >
+                      + {lang === 'th' ? 'แนวรบใหม่' : 'THEATER'}
+                    </button>
+                  </div>
+
+                  {playerTheaters.map((th) => (
+                    <div key={th.id} className="p-2.5 border border-[#111111] bg-[#F4F2EC] space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black uppercase truncate">{tText(th.name, lang)}</span>
+                        <button
+                          onClick={() => {
+                            th.autoAssign = !th.autoAssign;
+                            audioService.playClick();
+                            bumpRev();
+                          }}
+                          className={`px-2 py-0.5 font-mono-num text-[9px] font-black uppercase border border-[#111111] cursor-pointer ${
+                            th.autoAssign ? 'bg-[#1B3B6F] text-white' : 'bg-[#FAFAF7] text-[#111111]'
+                          }`}
+                        >
+                          {th.autoAssign ? 'AUTO ON' : 'MANUAL'}
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 border border-[#111111] divide-x divide-[#111111] font-mono-num text-[9px] font-bold uppercase">
+                        {(['garrison', 'defend', 'advance'] as TheaterStance[]).map((st) => (
+                          <button
+                            key={st}
+                            onClick={() => {
+                              th.stance = st;
+                              audioService.playClick();
+                              bumpRev();
+                            }}
+                            className={`py-1 cursor-pointer ${
+                              th.stance === st ? 'bg-[#111111] text-[#FAFAF7]' : 'bg-[#FAFAF7] hover:bg-[#E8E4DA]'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Command Army Groups (Max 5 Armies each, <=24 Divs/Army) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between border-b border-[#111111] pb-1">
+                    <span className="font-mono-num text-[10px] font-bold uppercase tracking-widest text-[#525252]">
+                      {lang === 'th' ? 'หมู่กองทัพ (สูงสุด 5 กองทัพ)' : `ARMY GROUPS (MAX ${MAX_ARMIES_PER_GROUP})`}
+                    </span>
+                    <button
+                      onClick={() => {
+                        createCommandArmyGroup(strategic, strategic.playerFaction, undefined, playerTheaters[0]?.id ?? null);
+                        audioService.playClick();
+                        bumpRev();
+                      }}
+                      className="px-2 py-0.5 bg-[#111111] hover:bg-[#D92B2B] text-white font-mono-num text-[9px] font-bold uppercase cursor-pointer"
+                    >
+                      + {lang === 'th' ? 'หมู่กองทัพ' : 'GROUP'}
+                    </button>
+                  </div>
+
+                  {playerGroups.map((grp) => {
+                    const grpArmies = grp.armyIds
+                      .map((id) => playerArmies.find((a) => a.id === id))
+                      .filter((a): a is NonNullable<typeof a> => Boolean(a));
+                    return (
+                      <div key={grp.id} className="border border-[#111111] bg-[#FAFAF7]">
+                        <div className="px-2.5 py-1.5 bg-[#111111] text-[#FAFAF7] flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="w-2.5 h-2.5 border border-white shrink-0" style={{ backgroundColor: grp.color }} />
+                            <span className="font-mono-num text-[10px] font-black uppercase truncate">{grp.name}</span>
+                          </div>
+                          <span className="font-mono-num text-[9px] text-[#CCCCCC] shrink-0">
+                            {grpArmies.length}/{MAX_ARMIES_PER_GROUP}
+                          </span>
+                        </div>
+                        <div className="p-2 space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 font-mono-num text-[9px]">
+                            <span className="text-[#525252] uppercase font-bold">
+                              {lang === 'th' ? 'แนวรบ:' : 'THEATER:'}
+                            </span>
+                            <select
+                              value={grp.theaterId ?? ''}
+                              onChange={(e) => {
+                                assignGroupToTheater(strategic, grp.id, e.target.value || null);
+                                audioService.playClick();
+                                bumpRev();
+                              }}
+                              className="border border-[#111111] bg-[#F4F2EC] px-1.5 py-0.5 text-[9px] font-bold"
+                            >
+                              {playerTheaters.map((th) => (
+                                <option key={th.id} value={th.id}>
+                                  {tText(th.name, lang)}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {grpArmies.length === 0 ? (
+                            <div className="font-mono-num text-[10px] text-[#777777] py-1">
+                              {lang === 'th' ? 'ไม่มีกองทัพในหมู่นี้' : 'NO ARMIES ASSIGNED'}
+                            </div>
+                          ) : (
+                            grpArmies.map((army) => {
+                              const divs = getArmyDivisionCount(army);
+                              const brigs = getArmyTotalBrigades(army);
+                              const remBrigs = brigs % BRIGADES_PER_DIVISION;
+                              return (
+                                <div
+                                  key={army.id}
+                                  className="p-1.5 border border-[#111111]/40 bg-[#F4F2EC] flex items-center justify-between gap-1.5"
+                                >
+                                  <button
+                                    onClick={() => {
+                                      audioService.playClick();
+                                      setSelectedProvince(army.provinceId);
+                                      setSelectedArmy(army.id);
+                                    }}
+                                    className="text-left min-w-0 flex-1 cursor-pointer hover:text-[#D92B2B]"
+                                  >
+                                    <div className="font-bold text-[10px] uppercase truncate">{army.name}</div>
+                                    <div className="font-mono-num text-[9px] text-[#525252]">
+                                      {divs}/{MAX_DIVISIONS_PER_ARMY} DIV
+                                      {remBrigs > 0 ? ` +${remBrigs}B` : ''} • {Math.round(army.morale)}%
+                                    </div>
+                                  </button>
+                                  {playerGroups.length > 1 && (
+                                    <select
+                                      value={grp.id}
+                                      onChange={(e) => {
+                                        if (assignArmyToGroup(strategic, army.id, e.target.value)) {
+                                          audioService.playClick();
+                                          bumpRev();
+                                        }
+                                      }}
+                                      aria-label={`Reassign ${army.name}`}
+                                      className="border border-[#111111] bg-[#FAFAF7] px-1 py-0.5 font-mono-num text-[8px] font-bold"
+                                    >
+                                      {playerGroups.map((gOpt) => (
+                                        <option
+                                          key={gOpt.id}
+                                          value={gOpt.id}
+                                          disabled={gOpt.id !== grp.id && gOpt.armyIds.length >= MAX_ARMIES_PER_GROUP}
+                                        >
+                                          {gOpt.name.slice(-7)} ({gOpt.armyIds.length}/{MAX_ARMIES_PER_GROUP})
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </aside>
       )}
 
       {/* RIGHT PROVINCE & ARMY DOSSIER */}
       {selectedProv && selectedProvTpl && (
-        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-84 max-h-[54dvh] lg:max-h-[calc(100dvh-190px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
+        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-84 max-h-[54dvh] lg:max-h-[calc(100dvh-260px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
           <div className="px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-start justify-between gap-2">
             <div>
               <div className="font-display text-sm font-black uppercase tracking-tight leading-tight">
@@ -926,45 +1306,90 @@ export const StrategicView: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Brigade (1/3 Div) vs Full Division Recruitment Toggle */}
+                <div className="flex items-center justify-between font-mono-num text-[9px] pt-1">
+                  <span className="font-bold uppercase text-[#525252]">
+                    {lang === 'th' ? 'หน่วยฝึก:' : 'RECRUIT:'} 3 BRIG = 1 DIV
+                  </span>
+                  <div className="flex border border-[#111111] divide-x divide-[#111111]">
+                    <button
+                      onClick={() => setRecruitScale('brigade')}
+                      className={`px-1.5 py-0.5 font-bold uppercase cursor-pointer ${
+                        recruitScale === 'brigade' ? 'bg-[#111111] text-white' : 'bg-[#F4F2EC]'
+                      }`}
+                    >
+                      BRIG
+                    </button>
+                    <button
+                      onClick={() => setRecruitScale('division')}
+                      className={`px-1.5 py-0.5 font-bold uppercase cursor-pointer ${
+                        recruitScale === 'division' ? 'bg-[#111111] text-white' : 'bg-[#F4F2EC]'
+                      }`}
+                    >
+                      DIV
+                    </button>
+                  </div>
+                </div>
+
+                {isBankruptFreeze && (
+                  <div className="px-2 py-1 border border-[#D92B2B] bg-[#FEE2E2] font-mono-num text-[9px] font-bold text-[#D92B2B]">
+                    {lang === 'th'
+                      ? 'งบขาดดุล! ระงับการเกณฑ์ทหารชั่วคราว'
+                      : 'UPKEEP DEFICIT! RECRUITMENT FROZEN'}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-3 gap-1">
                   <button
                     disabled={!canRecruitInf}
-                    title={`IC:${RECRUIT_COSTS.infantry.ic} MP:${RECRUIT_COSTS.infantry.mp} OIL:${RECRUIT_COSTS.infantry.oil}`}
+                    title={`IC:${activeRecruitCosts.infantry.ic} MP:${activeRecruitCosts.infantry.mp} OIL:${activeRecruitCosts.infantry.oil}`}
                     onClick={() => {
-                      if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'infantry')) {
+                      const ok =
+                        recruitScale === 'brigade'
+                          ? recruitBrigade(strategic, strategic.playerFaction, selectedProv.id, 'infantry')
+                          : recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'infantry');
+                      if (ok) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
                     className="py-2 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +INF {RECRUIT_COSTS.infantry.ic}
+                    +INF {activeRecruitCosts.infantry.ic}
                   </button>
                   <button
                     disabled={!canRecruitArm}
-                    title={`IC:${RECRUIT_COSTS.armor.ic} MP:${RECRUIT_COSTS.armor.mp} OIL:${RECRUIT_COSTS.armor.oil}`}
+                    title={`IC:${activeRecruitCosts.armor.ic} MP:${activeRecruitCosts.armor.mp} OIL:${activeRecruitCosts.armor.oil}`}
                     onClick={() => {
-                      if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'armor')) {
+                      const ok =
+                        recruitScale === 'brigade'
+                          ? recruitBrigade(strategic, strategic.playerFaction, selectedProv.id, 'armor')
+                          : recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'armor');
+                      if (ok) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
                     className="py-2 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +ARM {RECRUIT_COSTS.armor.ic}
+                    +ARM {activeRecruitCosts.armor.ic}
                   </button>
                   <button
                     disabled={!canRecruitArt}
-                    title={`IC:${RECRUIT_COSTS.artillery.ic} MP:${RECRUIT_COSTS.artillery.mp} OIL:${RECRUIT_COSTS.artillery.oil}`}
+                    title={`IC:${activeRecruitCosts.artillery.ic} MP:${activeRecruitCosts.artillery.mp} OIL:${activeRecruitCosts.artillery.oil}`}
                     onClick={() => {
-                      if (recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'artillery')) {
+                      const ok =
+                        recruitScale === 'brigade'
+                          ? recruitBrigade(strategic, strategic.playerFaction, selectedProv.id, 'artillery')
+                          : recruitDivision(strategic, strategic.playerFaction, selectedProv.id, 'artillery');
+                      if (ok) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
                     className="py-2 bg-[#111111] hover:bg-[#D92B2B] disabled:opacity-30 text-[#FAFAF7] font-mono-num text-[10px] font-bold cursor-pointer"
                   >
-                    +ART {RECRUIT_COSTS.artillery.ic}
+                    +ART {activeRecruitCosts.artillery.ic}
                   </button>
                 </div>
               </div>
@@ -981,10 +1406,14 @@ export const StrategicView: React.FC = () => {
                   const mine = a.factionId === strategic.playerFaction;
                   const active = selectedArmyId === a.id;
                   const divCount = getArmyDivisionCount(a);
+                  const totalBrigs = getArmyTotalBrigades(a);
+                  const remBrigs = totalBrigs % BRIGADES_PER_DIVISION;
                   const queuedHops = (a.targetProvinceId ? 1 : 0) + (a.path?.length ?? 0);
                   const canReinforce =
                     mine &&
+                    !isBankruptFreeze &&
                     !a.unsupplied &&
+                    divCount < MAX_DIVISIONS_PER_ARMY &&
                     playerFac.resources.industry >= REINFORCE_COST.ic &&
                     playerFac.resources.manpower >= REINFORCE_COST.mp &&
                     playerFac.resources.oil >= REINFORCE_COST.oil;
@@ -1020,7 +1449,7 @@ export const StrategicView: React.FC = () => {
                             </span>
                           ) : (
                             <span className="font-mono-num text-[9px] font-bold opacity-80 shrink-0">
-                              {Math.round(a.morale)}%
+                              {divCount}/{MAX_DIVISIONS_PER_ARMY}D{remBrigs > 0 ? `+${remBrigs}B` : ''} • {Math.round(a.morale)}%
                             </span>
                           )}
                         </div>
@@ -1156,16 +1585,73 @@ export const StrategicView: React.FC = () => {
         </div>
       </div>
 
-      {/* BOTTOM-RIGHT SWISS WIRE TICKER */}
-      <div className="hidden lg:block absolute bottom-4 right-4 z-20 w-96 max-h-36 overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7] p-3 space-y-1.5">
-        {strategic.newsLog.slice(0, 6).map((n) => (
-          <div key={n.id} className="text-[11px] leading-snug border-b border-[#111111]/20 pb-1 last:border-none">
-            <span className="font-mono-num font-bold text-[#D92B2B] mr-1.5">
-              [{formatCampaignDate(n.day, lang)}]
-            </span>
-            <span>{lang === 'th' ? n.textTh : n.textEn}</span>
+      {/* BOTTOM-RIGHT SWISS WORLD WIRE TICKER */}
+      <div className="hidden lg:flex flex-col absolute bottom-3 right-4 z-20 w-[410px] max-h-44 border-2 border-[#111111] bg-[#FAFAF7]">
+        <div className="px-2.5 py-1 bg-[#111111] text-[#FAFAF7] flex items-center justify-between font-mono-num text-[9px] font-bold uppercase tracking-wider">
+          <span>{lang === 'th' ? 'โทรเลขข่าวโลก 1935+' : 'WORLD WIRE DISPATCH'}</span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setNewsFilter('all')}
+              className={`px-1.5 py-0.5 cursor-pointer ${
+                newsFilter === 'all' ? 'bg-[#D92B2B] text-white' : 'text-[#CCCCCC] hover:text-white'
+              }`}
+            >
+              ALL
+            </button>
+            <button
+              onClick={() => setNewsFilter('mine')}
+              className={`px-1.5 py-0.5 cursor-pointer ${
+                newsFilter === 'mine' ? 'bg-[#1B3B6F] text-white' : 'text-[#CCCCCC] hover:text-white'
+              }`}
+            >
+              {playerDef.id}
+            </button>
           </div>
-        ))}
+        </div>
+        <div className="overflow-y-auto p-2.5 space-y-1.5">
+          {strategic.newsLog
+            .filter((n) => {
+              if (newsFilter === 'all') return true;
+              const needleEn = playerDef.shortName.en.toLowerCase();
+              const needleTh = playerDef.shortName.th.toLowerCase();
+              return (
+                n.type === 'crisis' ||
+                n.type === 'tech' ||
+                n.textEn.toLowerCase().includes(needleEn) ||
+                n.textTh.toLowerCase().includes(needleTh)
+              );
+            })
+            .slice(0, 8)
+            .map((n) => {
+              const badgeStyle =
+                n.type === 'war'
+                  ? 'bg-[#D92B2B] text-white'
+                  : n.type === 'crisis'
+                    ? 'bg-[#B86B00] text-white'
+                    : n.type === 'diplomacy'
+                      ? 'bg-[#1B3B6F] text-white'
+                      : n.type === 'economy'
+                        ? 'bg-[#475569] text-white'
+                        : 'bg-[#111111] text-[#FAFAF7]';
+              const badgeLabel =
+                n.type === 'diplomacy'
+                  ? 'DIPLO'
+                  : n.type === 'economy'
+                    ? 'ECON'
+                    : n.type.toUpperCase();
+              return (
+                <div key={n.id} className="text-[11px] leading-snug border-b border-[#111111]/15 pb-1 last:border-none">
+                  <span className={`font-mono-num text-[8px] font-black px-1 py-0.5 mr-1 uppercase ${badgeStyle}`}>
+                    {badgeLabel}
+                  </span>
+                  <span className="font-mono-num text-[10px] font-bold text-[#525252] mr-1">
+                    [{formatCampaignDate(n.day, lang)}]
+                  </span>
+                  <span>{lang === 'th' ? n.textTh : n.textEn}</span>
+                </div>
+              );
+            })}
+        </div>
       </div>
 
       {strategic.activeEvent && (
