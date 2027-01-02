@@ -123,8 +123,12 @@ describe('Grand Strategy Naval Fleets & Air Wings (1935 Seeding, Blockades, CAS,
 
     const gbrFleet = (st.fleets ?? []).find((f) => f.factionId === 'GBR')!;
     const destCoastal = Object.values(st.provinces).find(
-      (p) => p.id !== gbrFleet.provinceId && (PROVINCE_BY_ID.get(p.id)?.seaLinks?.length ?? 0) > 0
+      (p) =>
+        p.id !== gbrFleet.provinceId &&
+        p.owner === 'GBR' &&
+        (PROVINCE_BY_ID.get(p.id)?.seaLinks?.length ?? 0) > 0
     );
+    expect(destCoastal).toBeDefined();
     if (destCoastal) {
       expect(orderFleetMove(st, gbrFleet.id, destCoastal.id)).toBe(true);
     }

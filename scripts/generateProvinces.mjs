@@ -23,96 +23,228 @@ const projection = geoNaturalEarth1().fitExtent(
   collection
 );
 
+// Optional Natural Earth 10m Admin-1 real administrative divisions (build-time cache)
+const admin1CachePath = path.join(ROOT, 'scripts/cache/ne_10m_admin_1.geojson');
+let admin1Features = [];
+if (fs.existsSync(admin1CachePath)) {
+  const admin1Raw = JSON.parse(fs.readFileSync(admin1CachePath, 'utf8'));
+  for (const f of admin1Raw.features || []) {
+    if (!f.geometry || !f.properties) continue;
+    const adm0 = String(f.properties.adm0_a3 || '');
+    if (adm0 === 'ATA') continue;
+    // Compute lon/lat bounding box for O(1) spatial pre-rejection
+    let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+    const scanCoords = (coords) => {
+      if (typeof coords[0] === 'number') {
+        if (coords[0] < minLon) minLon = coords[0];
+        if (coords[0] > maxLon) maxLon = coords[0];
+        if (coords[1] < minLat) minLat = coords[1];
+        if (coords[1] > maxLat) maxLat = coords[1];
+      } else {
+        for (let i = 0; i < coords.length; i++) scanCoords(coords[i]);
+      }
+    };
+    scanCoords(f.geometry.coordinates);
+    if (!Number.isFinite(minLon)) continue;
+    const name = String(f.properties.name || f.properties.name_en || f.properties.admin || 'Region').trim();
+    const region = String(f.properties.region || f.properties.geonunit || '').trim();
+    const admin = String(f.properties.admin || '').trim();
+    const code = String(f.properties.adm1_code || `${adm0}_${admin1Features.length}`);
+    admin1Features.push({
+      feature: f,
+      code,
+      name,
+      region,
+      admin,
+      adm0,
+      minLon,
+      maxLon,
+      minLat,
+      maxLat,
+    });
+  }
+  console.log(`Loaded ${admin1Features.length} Natural Earth 10m Admin-1 divisions for administrative state borders.`);
+}
+
+// Build spatial bucket index over Admin-1 features (10-degree cells) for blazing-fast lookup
+const ADMIN_CELL = 8;
+const adminGrid = new Map();
+for (let idx = 0; idx < admin1Features.length; idx++) {
+  const a = admin1Features[idx];
+  const x0 = Math.floor(a.minLon / ADMIN_CELL);
+  const x1 = Math.floor(a.maxLon / ADMIN_CELL);
+  const y0 = Math.floor(a.minLat / ADMIN_CELL);
+  const y1 = Math.floor(a.maxLat / ADMIN_CELL);
+  for (let gy = y0; gy <= y1; gy++) {
+    for (let gx = x0; gx <= x1; gx++) {
+      const k = `${gx},${gy}`;
+      let arr = adminGrid.get(k);
+      if (!arr) {
+        arr = [];
+        adminGrid.set(k, arr);
+      }
+      arr.push(idx);
+    }
+  }
+}
+
+function findAdmin1(lon, lat) {
+  const gx = Math.floor(lon / ADMIN_CELL);
+  const gy = Math.floor(lat / ADMIN_CELL);
+  const list = adminGrid.get(`${gx},${gy}`);
+  if (!list) return null;
+  for (let i = 0; i < list.length; i++) {
+    const a = admin1Features[list[i]];
+    if (lon < a.minLon || lon > a.maxLon || lat < a.minLat || lat > a.maxLat) continue;
+    if (geoContains(a.feature, [lon, lat])) return a;
+  }
+  return null;
+}
+
+// Precompute country bounding boxes for fast geoContains
+const countryBoxes = countries.map((f) => {
+  let minLon = Infinity, maxLon = -Infinity, minLat = Infinity, maxLat = -Infinity;
+  const scan = (coords) => {
+    if (typeof coords[0] === 'number') {
+      if (coords[0] < minLon) minLon = coords[0];
+      if (coords[0] > maxLon) maxLon = coords[0];
+      if (coords[1] < minLat) minLat = coords[1];
+      if (coords[1] > maxLat) maxLat = coords[1];
+    } else {
+      for (let i = 0; i < coords.length; i++) scan(coords[i]);
+    }
+  };
+  if (f.geometry?.coordinates) scan(f.geometry.coordinates);
+  return {
+    feature: f,
+    iso: String(f.id ?? ''),
+    name: f.properties?.name || 'Sector',
+    centroid: geoCentroid(f),
+    minLon,
+    maxLon,
+    minLat,
+    maxLat,
+  };
+});
+
 // All 54 canonical De Jure Capitals from "FuyukiVerse A003 Season 6 | Entity Stats"
 const CAPITALS = [
-  { id: 'london', en: 'London', owner: 'GBR', lon: -0.12, lat: 51.51, vp: 22 },
-  { id: 'petrograd', en: 'Petrograd', owner: 'RUS', lon: 30.33, lat: 59.93, vp: 24 },
-  { id: 'paris', en: 'Paris', owner: 'FRA', lon: 2.35, lat: 48.86, vp: 20 },
-  { id: 'berlin', en: 'Berlin', owner: 'DEU', lon: 13.4, lat: 52.52, vp: 22 },
-  { id: 'washington', en: 'Washington D.C.', owner: 'USA', lon: -77.04, lat: 38.91, vp: 24 },
-  { id: 'tokyo', en: 'Tokyo', owner: 'JPN', lon: 139.69, lat: 35.69, vp: 24 },
-  { id: 'rome', en: 'Rome', owner: 'ITA', lon: 12.49, lat: 41.9, vp: 20 },
-  { id: 'nanjing', en: 'Nanjing', owner: 'CHI', lon: 118.8, lat: 32.06, vp: 22 },
-  { id: 'ottawa', en: 'Ottawa', owner: 'CAN', lon: -75.7, lat: 45.42, vp: 14 },
-  { id: 'delhi', en: 'Delhi', owner: 'IND', lon: 77.21, lat: 28.61, vp: 16 },
-  { id: 'canberra', en: 'Canberra', owner: 'AUS', lon: 149.13, lat: -35.28, vp: 14 },
-  { id: 'warsaw', en: 'Warsaw', owner: 'POL', lon: 21.01, lat: 52.23, vp: 15 },
-  { id: 'antwerp', en: 'Antwerp', owner: 'BNL', lon: 4.4, lat: 51.22, vp: 14 },
-  { id: 'mexico_city', en: 'Mexico City', owner: 'MEX', lon: -99.13, lat: 19.43, vp: 14 },
-  { id: 'brazilia', en: 'Brazilia', owner: 'BRZ', lon: -47.9, lat: -15.79, vp: 14 },
-  { id: 'la_paz', en: 'La Paz', owner: 'BOL', lon: -68.15, lat: -16.5, vp: 12 },
-  { id: 'cape_town', en: 'Cape Town', owner: 'ZAF', lon: 18.42, lat: -33.92, vp: 12 },
-  { id: 'constantinople', en: 'Constantinople', owner: 'TUR', lon: 28.98, lat: 41.01, vp: 15 },
-  { id: 'madrid', en: 'Madrid', owner: 'ESP', lon: -3.7, lat: 40.42, vp: 14 },
-  { id: 'bangkok', en: 'Bangkok', owner: 'THA', lon: 100.5, lat: 13.75, vp: 14 },
-  { id: 'tegucigalpa', en: 'Tegucigalpa', owner: 'UCA', lon: -87.21, lat: 14.07, vp: 10 },
-  { id: 'santo_domingo', en: 'Santo Domingo', owner: 'CAR', lon: -69.9, lat: 18.48, vp: 10 },
-  { id: 'oslo', en: 'Oslo', owner: 'NOR', lon: 10.75, lat: 59.91, vp: 12 },
-  { id: 'stockholm', en: 'Stockholm', owner: 'SWE', lon: 18.06, lat: 59.33, vp: 12 },
-  { id: 'bern', en: 'Bern', owner: 'CHE', lon: 7.45, lat: 46.95, vp: 12 },
-  { id: 'budapest', en: 'Budapest', owner: 'HUN', lon: 19.04, lat: 47.5, vp: 12 },
-  { id: 'sarajevo', en: 'Sarajevo', owner: 'BIH', lon: 18.41, lat: 43.86, vp: 9 },
-  { id: 'belgrade', en: 'Belgrade', owner: 'SRB', lon: 20.46, lat: 44.79, vp: 10 },
-  { id: 'athens', en: 'Athens', owner: 'GRC', lon: 23.73, lat: 37.98, vp: 11 },
-  { id: 'sofia', en: 'Sofia', owner: 'BGR', lon: 23.32, lat: 42.7, vp: 10 },
-  { id: 'bucharest', en: 'Bucharest', owner: 'ROU', lon: 26.1, lat: 44.43, vp: 11 },
-  { id: 'helsinki', en: 'Helsinki', owner: 'FIN', lon: 24.94, lat: 60.17, vp: 11 },
-  { id: 'lisbon', en: 'Lisbon', owner: 'PRT', lon: -9.14, lat: 38.72, vp: 11 },
-  { id: 'ulaanbaatar', en: 'Ulaanbaatar', owner: 'MNG', lon: 106.92, lat: 47.92, vp: 11 },
-  { id: 'yangon', en: 'Yangon', owner: 'MMR', lon: 96.15, lat: 16.84, vp: 10 },
-  { id: 'hue', en: 'Hue', owner: 'INC', lon: 107.59, lat: 16.46, vp: 11 },
-  { id: 'malacca', en: 'Malacca', owner: 'MYS', lon: 102.25, lat: 2.19, vp: 10 },
-  { id: 'jerusalem', en: 'Jerusalem', owner: 'PAL', lon: 35.21, lat: 31.77, vp: 11 },
-  { id: 'jeddah', en: 'Jeddah', owner: 'HEJ', lon: 39.19, lat: 21.49, vp: 11 },
-  { id: 'baghdad', en: 'Baghdad', owner: 'IRQ', lon: 44.36, lat: 33.31, vp: 11 },
-  { id: 'tehran', en: 'Tehran', owner: 'IRN', lon: 51.39, lat: 35.69, vp: 12 },
-  { id: 'kabul', en: 'Kabul', owner: 'AFG', lon: 69.17, lat: 34.53, vp: 9 },
-  { id: 'kathmandu', en: 'Kathmandu', owner: 'NPL', lon: 85.32, lat: 27.71, vp: 9 },
-  { id: 'thimphu', en: 'Thimphu', owner: 'BTN', lon: 89.64, lat: 27.47, vp: 8 },
-  { id: 'san_jose', en: 'San Jose', owner: 'CRI', lon: -84.09, lat: 9.93, vp: 8 },
-  { id: 'panama_city', en: 'Panama City', owner: 'PAN', lon: -79.52, lat: 8.98, vp: 9 },
-  { id: 'bogota', en: 'Bogota', owner: 'COL', lon: -74.07, lat: 4.71, vp: 10 },
-  { id: 'caracas', en: 'Caracas', owner: 'VEN', lon: -66.9, lat: 10.48, vp: 10 },
-  { id: 'quito', en: 'Quito', owner: 'ECU', lon: -78.47, lat: -0.18, vp: 8 },
-  { id: 'santiago', en: 'Santiago', owner: 'CHL', lon: -70.66, lat: -33.45, vp: 11 },
-  { id: 'buenos_aires', en: 'Buenos Aires', owner: 'ARG', lon: -58.38, lat: -34.6, vp: 12 },
-  { id: 'montevideo', en: 'Montevideo', owner: 'URY', lon: -56.16, lat: -34.9, vp: 9 },
-  { id: 'asuncion', en: 'Asuncion', owner: 'PRY', lon: -57.58, lat: -25.26, vp: 8 },
-  { id: 'wellington', en: 'Wellington', owner: 'NZL', lon: 174.78, lat: -41.29, vp: 10 },
+  { id: 'london', en: 'London', owner: 'GBR', lon: -0.12, lat: 51.51, vp: 22, port: 3 },
+  { id: 'petrograd', en: 'Petrograd', owner: 'RUS', lon: 30.33, lat: 59.93, vp: 24, port: 3 },
+  { id: 'paris', en: 'Paris', owner: 'FRA', lon: 2.35, lat: 48.86, vp: 20, port: 0 },
+  { id: 'berlin', en: 'Berlin', owner: 'DEU', lon: 13.4, lat: 52.52, vp: 22, port: 0 },
+  { id: 'washington', en: 'Washington D.C.', owner: 'USA', lon: -77.04, lat: 38.91, vp: 24, port: 3 },
+  { id: 'tokyo', en: 'Tokyo', owner: 'JPN', lon: 139.69, lat: 35.69, vp: 24, port: 4 },
+  { id: 'rome', en: 'Rome', owner: 'ITA', lon: 12.49, lat: 41.9, vp: 20, port: 2 },
+  { id: 'nanjing', en: 'Nanjing', owner: 'CHI', lon: 118.8, lat: 32.06, vp: 22, port: 2 },
+  { id: 'ottawa', en: 'Ottawa', owner: 'CAN', lon: -75.7, lat: 45.42, vp: 14, port: 1 },
+  { id: 'delhi', en: 'Delhi', owner: 'IND', lon: 77.21, lat: 28.61, vp: 16, port: 0 },
+  { id: 'canberra', en: 'Canberra', owner: 'AUS', lon: 149.13, lat: -35.28, vp: 14, port: 2 },
+  { id: 'warsaw', en: 'Warsaw', owner: 'POL', lon: 21.01, lat: 52.23, vp: 15, port: 0 },
+  { id: 'antwerp', en: 'Antwerp', owner: 'BNL', lon: 4.4, lat: 51.22, vp: 14, port: 3 },
+  { id: 'mexico_city', en: 'Mexico City', owner: 'MEX', lon: -99.13, lat: 19.43, vp: 14, port: 0 },
+  { id: 'brazilia', en: 'Brazilia', owner: 'BRZ', lon: -47.9, lat: -15.79, vp: 14, port: 0 },
+  { id: 'la_paz', en: 'La Paz', owner: 'BOL', lon: -68.15, lat: -16.5, vp: 12, port: 0 },
+  { id: 'cape_town', en: 'Cape Town', owner: 'ZAF', lon: 18.42, lat: -33.92, vp: 12, port: 3 },
+  { id: 'constantinople', en: 'Constantinople', owner: 'TUR', lon: 28.98, lat: 41.01, vp: 15, port: 3 },
+  { id: 'madrid', en: 'Madrid', owner: 'ESP', lon: -3.7, lat: 40.42, vp: 14, port: 0 },
+  { id: 'bangkok', en: 'Bangkok', owner: 'THA', lon: 100.5, lat: 13.75, vp: 14, port: 3 },
+  { id: 'tegucigalpa', en: 'Tegucigalpa', owner: 'UCA', lon: -87.21, lat: 14.07, vp: 10, port: 1 },
+  { id: 'santo_domingo', en: 'Santo Domingo', owner: 'CAR', lon: -69.9, lat: 18.48, vp: 10, port: 2 },
+  { id: 'oslo', en: 'Oslo', owner: 'NOR', lon: 10.75, lat: 59.91, vp: 12, port: 2 },
+  { id: 'stockholm', en: 'Stockholm', owner: 'SWE', lon: 18.06, lat: 59.33, vp: 12, port: 2 },
+  { id: 'bern', en: 'Bern', owner: 'CHE', lon: 7.45, lat: 46.95, vp: 12, port: 0 },
+  { id: 'budapest', en: 'Budapest', owner: 'HUN', lon: 19.04, lat: 47.5, vp: 12, port: 0 },
+  { id: 'sarajevo', en: 'Sarajevo', owner: 'BIH', lon: 18.41, lat: 43.86, vp: 9, port: 0 },
+  { id: 'belgrade', en: 'Belgrade', owner: 'SRB', lon: 20.46, lat: 44.79, vp: 10, port: 0 },
+  { id: 'athens', en: 'Athens', owner: 'GRC', lon: 23.73, lat: 37.98, vp: 11, port: 3 },
+  { id: 'sofia', en: 'Sofia', owner: 'BGR', lon: 23.32, lat: 42.7, vp: 10, port: 0 },
+  { id: 'bucharest', en: 'Bucharest', owner: 'ROU', lon: 26.1, lat: 44.43, vp: 11, port: 0 },
+  { id: 'helsinki', en: 'Helsinki', owner: 'FIN', lon: 24.94, lat: 60.17, vp: 11, port: 2 },
+  { id: 'lisbon', en: 'Lisbon', owner: 'PRT', lon: -9.14, lat: 38.72, vp: 11, port: 3 },
+  { id: 'ulaanbaatar', en: 'Ulaanbaatar', owner: 'MNG', lon: 106.92, lat: 47.92, vp: 11, port: 0 },
+  { id: 'yangon', en: 'Yangon', owner: 'MMR', lon: 96.15, lat: 16.84, vp: 10, port: 2 },
+  { id: 'hue', en: 'Hue', owner: 'INC', lon: 107.59, lat: 16.46, vp: 11, port: 2 },
+  { id: 'malacca', en: 'Malacca', owner: 'MYS', lon: 102.25, lat: 2.19, vp: 10, port: 3 },
+  { id: 'jerusalem', en: 'Jerusalem', owner: 'PAL', lon: 35.21, lat: 31.77, vp: 11, port: 2 },
+  { id: 'jeddah', en: 'Jeddah', owner: 'HEJ', lon: 39.19, lat: 21.49, vp: 11, port: 2 },
+  { id: 'baghdad', en: 'Baghdad', owner: 'IRQ', lon: 44.36, lat: 33.31, vp: 11, port: 0 },
+  { id: 'tehran', en: 'Tehran', owner: 'IRN', lon: 51.39, lat: 35.69, vp: 12, port: 0 },
+  { id: 'kabul', en: 'Kabul', owner: 'AFG', lon: 69.17, lat: 34.53, vp: 9, port: 0 },
+  { id: 'kathmandu', en: 'Kathmandu', owner: 'NPL', lon: 85.32, lat: 27.71, vp: 9, port: 0 },
+  { id: 'thimphu', en: 'Thimphu', owner: 'BTN', lon: 89.64, lat: 27.47, vp: 8, port: 0 },
+  { id: 'san_jose', en: 'San Jose', owner: 'CRI', lon: -84.09, lat: 9.93, vp: 8, port: 1 },
+  { id: 'panama_city', en: 'Panama City', owner: 'PAN', lon: -79.52, lat: 8.98, vp: 9, port: 3 },
+  { id: 'bogota', en: 'Bogota', owner: 'COL', lon: -74.07, lat: 4.71, vp: 10, port: 0 },
+  { id: 'caracas', en: 'Caracas', owner: 'VEN', lon: -66.9, lat: 10.48, vp: 10, port: 2 },
+  { id: 'quito', en: 'Quito', owner: 'ECU', lon: -78.47, lat: -0.18, vp: 8, port: 0 },
+  { id: 'santiago', en: 'Santiago', owner: 'CHL', lon: -70.66, lat: -33.45, vp: 11, port: 2 },
+  { id: 'buenos_aires', en: 'Buenos Aires', owner: 'ARG', lon: -58.38, lat: -34.6, vp: 12, port: 3 },
+  { id: 'montevideo', en: 'Montevideo', owner: 'URY', lon: -56.16, lat: -34.9, vp: 9, port: 2 },
+  { id: 'asuncion', en: 'Asuncion', owner: 'PRY', lon: -57.58, lat: -25.26, vp: 8, port: 0 },
+  { id: 'wellington', en: 'Wellington', owner: 'NZL', lon: 174.78, lat: -41.29, vp: 10, port: 3 },
+];
+
+// Strategic Treaty Ports & Coastal Enclaves (eligible for HOI4 single-province Treaty Port claims!)
+const TREATY_PORTS = [
+  { id: 'tp_hong_kong', en: 'Hong Kong', owner: 'GBR', lon: 114.17, lat: 22.32, vp: 10, port: 4 },
+  { id: 'tp_singapore', en: 'Singapore', owner: 'MYS', lon: 103.82, lat: 1.35, vp: 10, port: 4 },
+  { id: 'tp_gibraltar', en: 'Gibraltar', owner: 'GBR', lon: -5.35, lat: 36.14, vp: 8, port: 4 },
+  { id: 'tp_shanghai', en: 'Shanghai', owner: 'CHI', lon: 121.47, lat: 31.23, vp: 12, port: 4 },
+  { id: 'tp_danzig', en: 'Danzig', owner: 'POL', lon: 18.65, lat: 54.35, vp: 8, port: 3 },
+  { id: 'tp_aden', en: 'Aden', owner: 'GBR', lon: 45.03, lat: 12.79, vp: 7, port: 3 },
+  { id: 'tp_alexandria', en: 'Alexandria', owner: 'GBR', lon: 29.92, lat: 31.2, vp: 9, port: 3 },
+  { id: 'tp_suez', en: 'Port Said', owner: 'GBR', lon: 32.3, lat: 31.26, vp: 9, port: 4 },
+  { id: 'tp_sevastopol', en: 'Sevastopol', owner: 'RUS', lon: 33.52, lat: 44.61, vp: 8, port: 4 },
+  { id: 'tp_vladivostok', en: 'Vladivostok', owner: 'RUS', lon: 131.89, lat: 43.12, vp: 9, port: 4 },
+  { id: 'tp_busan', en: 'Busan', owner: 'JPN', lon: 129.07, lat: 35.18, vp: 8, port: 3 },
+  { id: 'tp_kiel', en: 'Kiel', owner: 'DEU', lon: 10.12, lat: 54.32, vp: 8, port: 4 },
+  { id: 'tp_hamburg', en: 'Hamburg', owner: 'DEU', lon: 9.99, lat: 53.55, vp: 9, port: 4 },
+  { id: 'tp_marseille', en: 'Marseille', owner: 'FRA', lon: 5.37, lat: 43.3, vp: 9, port: 3 },
+  { id: 'tp_naples', en: 'Naples', owner: 'ITA', lon: 14.27, lat: 40.85, vp: 9, port: 3 },
+  { id: 'tp_bombay', en: 'Bombay', owner: 'IND', lon: 72.88, lat: 19.08, vp: 10, port: 4 },
+  { id: 'tp_calcutta', en: 'Calcutta', owner: 'IND', lon: 88.36, lat: 22.57, vp: 10, port: 3 },
+  { id: 'tp_saigon', en: 'Saigon', owner: 'INC', lon: 106.7, lat: 10.78, vp: 9, port: 3 },
+  { id: 'tp_qingdao', en: 'Qingdao', owner: 'CHI', lon: 120.38, lat: 36.07, vp: 8, port: 3 },
+  { id: 'tp_new_york', en: 'New York', owner: 'USA', lon: -74.01, lat: 40.71, vp: 14, port: 4 },
+  { id: 'tp_san_francisco', en: 'San Francisco', owner: 'USA', lon: -122.42, lat: 37.77, vp: 11, port: 4 },
+  { id: 'tp_rio', en: 'Rio de Janeiro', owner: 'BRZ', lon: -43.17, lat: -22.91, vp: 10, port: 3 },
+  { id: 'tp_sydney', en: 'Sydney', owner: 'AUS', lon: 151.21, lat: -33.87, vp: 10, port: 3 },
+  { id: 'tp_bandar_abbas', en: 'Bandar Abbas', owner: 'IRN', lon: 56.28, lat: 27.18, vp: 7, port: 3 },
 ];
 
 // Strategic island & peninsula anchor seeds to guarantee clean 1935 sovereignty on coastlines/islands
 const GEO_ANCHORS = [
-  { id: 'anc_scotland', en: 'Edinburgh', owner: 'GBR', lon: -3.2, lat: 56.2 },
-  { id: 'anc_ireland', en: 'Dublin', owner: 'GBR', lon: -7.5, lat: 53.3 },
-  { id: 'anc_brittany', en: 'Brest', owner: 'FRA', lon: -3.4, lat: 48.2 },
-  { id: 'anc_corsica', en: 'Ajaccio', owner: 'FRA', lon: 9.0, lat: 42.1 },
-  { id: 'anc_sardinia', en: 'Cagliari', owner: 'ITA', lon: 9.0, lat: 40.0 },
-  { id: 'anc_sicily', en: 'Palermo', owner: 'ITA', lon: 14.1, lat: 37.6 },
-  { id: 'anc_jutland', en: 'Copenhagen', owner: 'NOR', lon: 9.5, lat: 56.0 },
-  { id: 'anc_iceland', en: 'Reykjavik', owner: 'NOR', lon: -19.0, lat: 64.9 },
-  { id: 'anc_greenland', en: 'Nuuk', owner: 'NOR', lon: -44.0, lat: 67.5 },
-  { id: 'anc_crete', en: 'Heraklion', owner: 'GRC', lon: 24.9, lat: 35.2 },
-  { id: 'anc_cyprus', en: 'Nicosia', owner: 'GBR', lon: 33.3, lat: 35.1 },
-  { id: 'anc_gibraltar', en: 'Tangier', owner: 'FRA', lon: -5.8, lat: 35.2 },
-  { id: 'anc_sri_lanka', en: 'Colombo', owner: 'IND', lon: 80.7, lat: 7.8 },
-  { id: 'anc_taiwan', en: 'Taipei', owner: 'JPN', lon: 121.0, lat: 23.7 },
-  { id: 'anc_hokkaido', en: 'Sapporo', owner: 'JPN', lon: 142.5, lat: 43.3 },
-  { id: 'anc_kyushu', en: 'Nagasaki', owner: 'JPN', lon: 130.8, lat: 32.8 },
-  { id: 'anc_sakhalin', en: 'Toyohara', owner: 'JPN', lon: 142.8, lat: 48.5 },
-  { id: 'anc_luzon', en: 'Manila', owner: 'USA', lon: 121.0, lat: 15.5 },
-  { id: 'anc_mindanao', en: 'Davao', owner: 'USA', lon: 125.0, lat: 7.8 },
-  { id: 'anc_sumatra_n', en: 'Medan', owner: 'DEU', lon: 99.0, lat: 2.5 },
-  { id: 'anc_sumatra_s', en: 'Palembang', owner: 'DEU', lon: 103.5, lat: -2.8 },
-  { id: 'anc_java', en: 'Batavia', owner: 'BNL', lon: 110.0, lat: -7.3 },
-  { id: 'anc_borneo_n', en: 'Kuching', owner: 'GBR', lon: 115.5, lat: 4.5 },
-  { id: 'anc_borneo_s', en: 'Balikpapan', owner: 'BNL', lon: 114.5, lat: -1.5 },
-  { id: 'anc_sulawesi', en: 'Makassar', owner: 'BNL', lon: 120.2, lat: -2.0 },
-  { id: 'anc_png', en: 'Port Moresby', owner: 'GBR', lon: 145.5, lat: -6.5 },
-  { id: 'anc_madagascar', en: 'Antananarivo', owner: 'DEU', lon: 46.8, lat: -19.0 },
-  { id: 'anc_cuba', en: 'Havana', owner: 'CAR', lon: -79.5, lat: 22.0 },
-  { id: 'anc_tasmania', en: 'Hobart', owner: 'AUS', lon: 146.6, lat: -42.0 },
-  { id: 'anc_nz_south', en: 'Christchurch', owner: 'NZL', lon: 170.5, lat: -44.0 },
+  { id: 'anc_scotland', en: 'Edinburgh', owner: 'GBR', lon: -3.2, lat: 56.2, port: 2 },
+  { id: 'anc_ireland', en: 'Dublin', owner: 'GBR', lon: -7.5, lat: 53.3, port: 2 },
+  { id: 'anc_brittany', en: 'Brest', owner: 'FRA', lon: -3.4, lat: 48.2, port: 3, tp: 1 },
+  { id: 'anc_corsica', en: 'Ajaccio', owner: 'FRA', lon: 9.0, lat: 42.1, port: 2 },
+  { id: 'anc_sardinia', en: 'Cagliari', owner: 'ITA', lon: 9.0, lat: 40.0, port: 2 },
+  { id: 'anc_sicily', en: 'Palermo', owner: 'ITA', lon: 14.1, lat: 37.6, port: 2 },
+  { id: 'anc_jutland', en: 'Copenhagen', owner: 'NOR', lon: 9.5, lat: 56.0, port: 2 },
+  { id: 'anc_iceland', en: 'Reykjavik', owner: 'NOR', lon: -19.0, lat: 64.9, port: 2 },
+  { id: 'anc_greenland', en: 'Nuuk', owner: 'NOR', lon: -44.0, lat: 67.5, port: 1 },
+  { id: 'anc_crete', en: 'Heraklion', owner: 'GRC', lon: 24.9, lat: 35.2, port: 2 },
+  { id: 'anc_cyprus', en: 'Nicosia', owner: 'GBR', lon: 33.3, lat: 35.1, port: 2 },
+  { id: 'anc_gibraltar', en: 'Tangier', owner: 'FRA', lon: -5.8, lat: 35.2, port: 2 },
+  { id: 'anc_sri_lanka', en: 'Colombo', owner: 'IND', lon: 80.7, lat: 7.8, port: 3, tp: 1 },
+  { id: 'anc_taiwan', en: 'Taipei', owner: 'JPN', lon: 121.0, lat: 23.7, port: 3 },
+  { id: 'anc_hokkaido', en: 'Sapporo', owner: 'JPN', lon: 142.5, lat: 43.3, port: 2 },
+  { id: 'anc_kyushu', en: 'Nagasaki', owner: 'JPN', lon: 130.8, lat: 32.8, port: 3, tp: 1 },
+  { id: 'anc_sakhalin', en: 'Toyohara', owner: 'JPN', lon: 142.8, lat: 48.5, port: 2 },
+  { id: 'anc_luzon', en: 'Manila', owner: 'USA', lon: 121.0, lat: 15.5, port: 3, tp: 1 },
+  { id: 'anc_mindanao', en: 'Davao', owner: 'USA', lon: 125.0, lat: 7.8, port: 2 },
+  { id: 'anc_sumatra_n', en: 'Medan', owner: 'DEU', lon: 99.0, lat: 2.5, port: 2 },
+  { id: 'anc_sumatra_s', en: 'Palembang', owner: 'DEU', lon: 103.5, lat: -2.8, port: 2 },
+  { id: 'anc_java', en: 'Batavia', owner: 'BNL', lon: 110.0, lat: -7.3, port: 3, tp: 1 },
+  { id: 'anc_borneo_n', en: 'Kuching', owner: 'GBR', lon: 115.5, lat: 4.5, port: 2 },
+  { id: 'anc_borneo_s', en: 'Balikpapan', owner: 'BNL', lon: 114.5, lat: -1.5, port: 2 },
+  { id: 'anc_sulawesi', en: 'Makassar', owner: 'BNL', lon: 120.2, lat: -2.0, port: 2 },
+  { id: 'anc_png', en: 'Port Moresby', owner: 'GBR', lon: 145.5, lat: -6.5, port: 2 },
+  { id: 'anc_madagascar', en: 'Antananarivo', owner: 'DEU', lon: 46.8, lat: -19.0, port: 2 },
+  { id: 'anc_cuba', en: 'Havana', owner: 'CAR', lon: -79.5, lat: 22.0, port: 3, tp: 1 },
+  { id: 'anc_tasmania', en: 'Hobart', owner: 'AUS', lon: 146.6, lat: -42.0, port: 2 },
+  { id: 'anc_nz_south', en: 'Christchurch', owner: 'NZL', lon: 170.5, lat: -44.0, port: 2 },
 ];
 
 // Natural Earth ISO numeric -> canonical 54-nation 1935 owner (aligned with 1935 (2024).png)
@@ -145,13 +277,6 @@ const ISO_OWNER = {
   '032': 'ARG', '858': 'URY', '600': 'PRY', '076': 'BRZ', '328': 'GBR', '740': 'BNL',
 };
 
-const countryBoxes = countries.map((f) => ({
-  feature: f,
-  iso: String(f.id ?? ''),
-  name: f.properties?.name || 'Sector',
-  centroid: geoCentroid(f),
-}));
-
 function inferBiome(lon, lat) {
   const absLat = Math.abs(lat);
   if (lat > 57 || lat < -52) return 'snow';
@@ -174,39 +299,39 @@ function resolveOwner(iso, lon, lat) {
 }
 
 /**
- * Strategic Importance Density Function (target inter-province spacing in map px).
- * Dense small provinces in European Heartland, East Asia, India, and Eastern USA;
- * Massive frontier provinces in Siberia, Sahara, Northern Canada, Greenland, Outback & Amazon.
+ * Variable-Density Importance Spacing (px in 3200x1640 space) targeting >= 10,000 Provinces!
+ * High-density strategic heartlands (Europe, East Asia, SE Asia, India, Eastern USA) vs
+ * sweeping low-density frontiers (Siberia, Sahara, Amazon, Outback, Arctic Canada).
  */
 function getTargetSpacing(lon, lat) {
   // Tier 1: European Heartland (UK, France, Germany, Benelux, Italy, Poland, Balkans, Iberia)
-  if (lon >= -11 && lon <= 31 && lat >= 35.5 && lat <= 60.5) return 11;
+  if (lon >= -11 && lon <= 31 && lat >= 35.5 && lat <= 60.5) return 4.35;
   // Tier 1b: East Asia Core (Eastern China, Japan, Korea, Taiwan)
-  if (lon >= 104 && lon <= 146 && lat >= 19.5 && lat <= 43.5) return 12.5;
-  // Tier 2: India, SE Asia, Anatolia/Levant, Eastern USA/Great Lakes
-  if (lon >= 68 && lon <= 108 && lat >= 6 && lat <= 33) return 15.5;
-  if (lon >= 26 && lon <= 50 && lat >= 29 && lat <= 42) return 16;
-  if (lon >= -95 && lon <= -66 && lat >= 28 && lat <= 47) return 16;
-  // Tier 3: European Russia (west of Urals), Manchuria, Coastal North Africa, Western USA, Mexico, Brazil Coast, S. Cone
-  if (lon >= 31 && lon <= 56 && lat >= 44 && lat <= 61) return 22;
-  if (lon >= 115 && lon <= 136 && lat >= 40 && lat <= 51) return 22;
-  if (lon >= -10 && lon <= 36 && lat >= 29 && lat <= 36) return 23;
-  if (lon >= -125 && lon <= -95 && lat >= 28 && lat <= 49) return 26;
-  if (lon >= -106 && lon <= -82 && lat >= 13 && lat <= 28) return 24;
-  if (lon >= -56 && lon <= -34 && lat >= -35 && lat <= -4) return 25;
-  if (lon >= -74 && lon <= -54 && lat >= -42 && lat <= -18) return 28;
-  if (lon >= 14 && lon <= 34 && lat >= -35 && lat <= -22) return 26;
-  if (lon >= 140 && lon <= 155 && lat >= -39 && lat <= -24) return 26;
-  // Tier 5: Ultra-Sparse Frontiers (Siberia, Far North Canada, Greenland, Sahara, Outback, Deep Amazon)
-  if (lat > 62) return 72;
-  if (lon > 58 && lat > 48) return 68; // Siberia & Far East
-  if (lon < -52 && lat > 52) return 66; // Northern Canada / Yukon / Nunavut
-  if (lon >= -17 && lon <= 36 && lat >= 14 && lat < 29) return 60; // Sahara
-  if (lon >= 114 && lon <= 141 && lat >= -32 && lat <= -16) return 58; // Australian Outback
-  if (lon >= -74 && lon <= -52 && lat >= -14 && lat <= 4) return 52; // Amazon interior
-  if (lon >= 50 && lon <= 104 && lat >= 36 && lat <= 50) return 48; // Central Asian steppe & Western desert
+  if (lon >= 104 && lon <= 146 && lat >= 19.5 && lat <= 43.5) return 4.95;
+  // Tier 2: India, SE Asia (Thailand, Indochina, Burma, Malaya), Anatolia/Levant/Iran, Eastern USA
+  if (lon >= 68 && lon <= 112 && lat >= 1 && lat <= 33) return 6.05;
+  if (lon >= 26 && lon <= 61 && lat >= 25 && lat <= 42) return 6.45;
+  if (lon >= -95 && lon <= -66 && lat >= 26 && lat <= 47) return 6.45;
+  // Tier 3: European Russia, Manchuria, North Africa Coast, Western USA, Mexico, Brazil Coast, S. Cone, S. Africa, E. Australia
+  if (lon >= 31 && lon <= 56 && lat >= 44 && lat <= 61) return 8.8;
+  if (lon >= 115 && lon <= 136 && lat >= 40 && lat <= 51) return 8.8;
+  if (lon >= -10 && lon <= 36 && lat >= 29 && lat <= 36) return 9.3;
+  if (lon >= -125 && lon <= -95 && lat >= 28 && lat <= 49) return 10.2;
+  if (lon >= -106 && lon <= -82 && lat >= 13 && lat <= 28) return 9.7;
+  if (lon >= -56 && lon <= -34 && lat >= -35 && lat <= -4) return 9.9;
+  if (lon >= -74 && lon <= -54 && lat >= -42 && lat <= -18) return 10.8;
+  if (lon >= 14 && lon <= 34 && lat >= -35 && lat <= -22) return 10.2;
+  if (lon >= 140 && lon <= 155 && lat >= -39 && lat <= -24) return 10.2;
+  // Tier 5: Ultra-Sparse Frontiers (Siberia, Arctic Canada, Greenland, Sahara, Outback, Deep Amazon)
+  if (lat > 62) return 28.0;
+  if (lon > 58 && lat > 48) return 26.5; // Siberia & Far East
+  if (lon < -52 && lat > 52) return 25.5; // Northern Canada / Yukon / Nunavut
+  if (lon >= -17 && lon <= 36 && lat >= 14 && lat < 29) return 23.5; // Sahara
+  if (lon >= 114 && lon <= 141 && lat >= -32 && lat <= -16) return 23.0; // Australian Outback
+  if (lon >= -74 && lon <= -52 && lat >= -14 && lat <= 4) return 20.5; // Amazon interior
+  if (lon >= 50 && lon <= 104 && lat >= 36 && lat <= 50) return 18.5; // Central Asian steppe & Western desert
   // Tier 4: General Rest of World
-  return 32;
+  return 12.6;
 }
 
 function hashNum(s) {
@@ -218,8 +343,18 @@ function hashNum(s) {
   return (h >>> 0) / 4294967296;
 }
 
+function sanitizeSlug(str) {
+  return String(str || 'region')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 28) || 'region';
+}
+
 // Spatial hash for fast variable-density Poisson acceptance checks
-const ACCEPT_CELL = 40;
+const ACCEPT_CELL = 16;
 const acceptGrid = new Map();
 function addAcceptedPoint(x, y, spacing) {
   const cx = Math.floor(x / ACCEPT_CELL);
@@ -242,12 +377,36 @@ function isTooClose(x, y, spacing) {
       if (!arr) continue;
       for (let i = 0; i < arr.length; i++) {
         const p = arr[i];
-        const minD = Math.min(spacing, p.spacing) * 0.84;
-        if (Math.hypot(p.x - x, p.y - y) < minD) return true;
+        const minD = Math.min(spacing, p.spacing) * 0.85;
+        const dxp = p.x - x;
+        const dyp = p.y - y;
+        if (dxp * dxp + dyp * dyp < minD * minD) return true;
       }
     }
   }
   return false;
+}
+
+function resolveRawStateKey(owner, lon, lat, fallbackName) {
+  const a1 = findAdmin1(lon, lat);
+  if (a1) {
+    // Use Admin-1 region for hyper-fragmented nations (e.g. UK ceremonial counties, Thailand 77 changwats, Japan 47 prefectures -> clean strategic states!)
+    const useRegion =
+      a1.region &&
+      a1.region.length >= 3 &&
+      ['GBR', 'THA', 'FRA', 'ITA', 'ESP', 'PRT', 'POL', 'ROU', 'GRC', 'BGR', 'HUN', 'NOR', 'SWE', 'FIN', 'CHE', 'BNL', 'JPN', 'INC', 'PHL', 'USA', 'RUS', 'CHI', 'IND'].includes(owner) === false;
+    const label = (useRegion ? a1.region : a1.name) || fallbackName;
+    const key = `${owner}__${sanitizeSlug(a1.region && a1.region.length >= 3 && (a1.adm0 === 'GBR' || a1.adm0 === 'THA' || a1.adm0 === 'PHL' || a1.adm0 === 'VNM' || a1.adm0 === 'FRA') ? a1.region : a1.name)}`;
+    const niceName =
+      a1.region && a1.region.length >= 3 && (a1.adm0 === 'GBR' || a1.adm0 === 'THA' || a1.adm0 === 'PHL' || a1.adm0 === 'VNM' || a1.adm0 === 'FRA')
+        ? a1.region
+        : a1.name || label;
+    return { key, name: niceName };
+  }
+  // Spatial fallback bucket (~6 deg) when outside Admin-1 coastal sliver
+  const bx = Math.round(lon / 6);
+  const by = Math.round(lat / 6);
+  return { key: `${owner}__${sanitizeSlug(fallbackName)}_${bx}_${by}`, name: fallbackName };
 }
 
 const provinces = [];
@@ -258,11 +417,15 @@ for (const c of CAPITALS) {
   if (!pt) continue;
   const sp = getTargetSpacing(c.lon, c.lat);
   addAcceptedPoint(pt[0], pt[1], sp);
+  const st = resolveRawStateKey(c.owner, c.lon, c.lat, c.en);
   provinces.push({
     id: c.id,
     n: c.en,
     th: c.en,
     o: c.owner,
+    rawStateKey: st.key,
+    rawStateName: st.name || c.en,
+    s: '',
     b: 'urban',
     x: Math.round(pt[0] * 10) / 10,
     y: Math.round(pt[1] * 10) / 10,
@@ -276,25 +439,68 @@ for (const c of CAPITALS) {
     frt: 2,
     air: 1,
     cap: 1,
+    tp: c.port >= 3 ? 1 : 0,
+    np: c.port || 0,
     nb: [],
     sea: [],
     pg: '',
   });
 }
 
-// 2. Add strategic island & peninsula anchors
+// 2. Add Strategic Treaty Ports
+for (const tp of TREATY_PORTS) {
+  const pt = projection([tp.lon, tp.lat]);
+  if (!pt) continue;
+  const sp = getTargetSpacing(tp.lon, tp.lat);
+  if (isTooClose(pt[0], pt[1], sp * 0.45)) continue;
+  addAcceptedPoint(pt[0], pt[1], sp);
+  const st = resolveRawStateKey(tp.owner, tp.lon, tp.lat, tp.en);
+  provinces.push({
+    id: tp.id,
+    n: tp.en,
+    th: tp.en,
+    o: tp.owner,
+    rawStateKey: st.key,
+    rawStateName: st.name || tp.en,
+    s: '',
+    b: 'urban',
+    x: Math.round(pt[0] * 10) / 10,
+    y: Math.round(pt[1] * 10) / 10,
+    lon: Math.round(tp.lon * 100) / 100,
+    lat: Math.round(tp.lat * 100) / 100,
+    vp: tp.vp,
+    ic: 8,
+    mp: 6,
+    oil: 4,
+    fac: 1,
+    frt: 1,
+    air: 1,
+    cap: 0,
+    tp: 1,
+    np: tp.port || 3,
+    nb: [],
+    sea: [],
+    pg: '',
+  });
+}
+
+// 3. Add strategic island & peninsula anchors
 for (const a of GEO_ANCHORS) {
   const pt = projection([a.lon, a.lat]);
   if (!pt) continue;
   const sp = getTargetSpacing(a.lon, a.lat);
-  if (isTooClose(pt[0], pt[1], sp * 0.65)) continue;
+  if (isTooClose(pt[0], pt[1], sp * 0.55)) continue;
   addAcceptedPoint(pt[0], pt[1], sp);
   const biome = inferBiome(a.lon, a.lat);
+  const st = resolveRawStateKey(a.owner, a.lon, a.lat, a.en);
   provinces.push({
     id: a.id,
     n: a.en,
     th: a.en,
     o: a.owner,
+    rawStateKey: st.key,
+    rawStateName: st.name || a.en,
+    s: '',
     b: biome,
     x: Math.round(pt[0] * 10) / 10,
     y: Math.round(pt[1] * 10) / 10,
@@ -308,22 +514,24 @@ for (const a of GEO_ANCHORS) {
     frt: 0,
     air: 1,
     cap: 0,
+    tp: a.tp ? 1 : 0,
+    np: a.port || 1,
     nb: [],
     sea: [],
     pg: '',
   });
 }
 
-// 3. Variable-density jittered sampling over Natural Earth 50m landmasses (2,000+ provinces)
-const BASE_STEP = 9;
-const countryCounters = new Map();
+// 4. Variable-density jittered sampling over Natural Earth 50m landmasses (target >= 10,000 provinces)
+const BASE_STEP = 3.5;
+const stateSubCounters = new Map();
 
-for (let row = 0; row * BASE_STEP + 34 < MAP_HEIGHT - 30; row++) {
-  const baseY = 34 + row * BASE_STEP;
-  for (let col = 0; col * BASE_STEP + 44 < MAP_WIDTH - 40; col++) {
-    const baseX = 44 + col * BASE_STEP;
-    const jx = (hashNum(`jx_${row}_${col}`) - 0.5) * 6.5;
-    const jy = (hashNum(`jy_${row}_${col}`) - 0.5) * 6.5;
+for (let row = 0; row * BASE_STEP + 32 < MAP_HEIGHT - 28; row++) {
+  const baseY = 32 + row * BASE_STEP;
+  for (let col = 0; col * BASE_STEP + 42 < MAP_WIDTH - 38; col++) {
+    const baseX = 42 + col * BASE_STEP;
+    const jx = (hashNum(`jx_${row}_${col}`) - 0.5) * 2.8;
+    const jy = (hashNum(`jy_${row}_${col}`) - 0.5) * 2.8;
     const px = baseX + jx;
     const py = baseY + jy;
 
@@ -339,8 +547,10 @@ for (let row = 0; row * BASE_STEP + 34 < MAP_HEIGHT - 30; row++) {
 
     let matched = null;
     for (let i = 0; i < countryBoxes.length; i++) {
-      if (geoContains(countryBoxes[i].feature, [lon, lat])) {
-        matched = countryBoxes[i];
+      const cb = countryBoxes[i];
+      if (lon < cb.minLon || lon > cb.maxLon || lat < cb.minLat || lat > cb.maxLat) continue;
+      if (geoContains(cb.feature, [lon, lat])) {
+        matched = cb;
         break;
       }
     }
@@ -348,37 +558,41 @@ for (let row = 0; row * BASE_STEP + 34 < MAP_HEIGHT - 30; row++) {
 
     addAcceptedPoint(px, py, spacing);
     const owner = resolveOwner(matched.iso, lon, lat);
-    const count = (countryCounters.get(matched.name) || 0) + 1;
-    countryCounters.set(matched.name, count);
+    const st = resolveRawStateKey(owner, lon, lat, matched.name);
+    const subIdx = (stateSubCounters.get(st.key) || 0) + 1;
+    stateSubCounters.set(st.key, subIdx);
 
-    const pid = `p_${matched.iso}_${count}`;
+    const pid = `p_${matched.iso}_${provinces.length}`;
     const r = hashNum(pid);
     const biome = inferBiome(lon, lat);
-
-    // Core high-density regions carry richer IC/MP than sparse frontier provinces
-    const densityFactor = spacing <= 18 ? 1.35 : spacing <= 26 ? 1.0 : 0.7;
+    const densityFactor = spacing <= 7 ? 1.25 : spacing <= 12 ? 1.0 : 0.72;
 
     provinces.push({
       id: pid,
-      n: `${matched.name} ${count}`,
-      th: `${matched.name} #${count}`,
+      n: `${st.name} ${subIdx}`,
+      th: `${st.name} #${subIdx}`,
       o: owner,
+      rawStateKey: st.key,
+      rawStateName: st.name,
+      s: '',
       b: biome,
       x: Math.round(px * 10) / 10,
       y: Math.round(py * 10) / 10,
       lon: Math.round(lon * 100) / 100,
       lat: Math.round(lat * 100) / 100,
-      vp: r > 0.9 ? 4 : r > 0.65 ? 2 : 1,
-      ic: Math.max(1, Math.round((2 + r * 5) * densityFactor)),
-      mp: Math.max(1, Math.round((2 + ((r * 7) % 1) * 5) * densityFactor)),
+      vp: r > 0.94 ? 3 : r > 0.74 ? 2 : 1,
+      ic: Math.max(1, Math.round((1 + r * 3) * densityFactor)),
+      mp: Math.max(1, Math.round((1 + ((r * 7) % 1) * 3) * densityFactor)),
       oil:
         biome === 'desert' || ['RUS', 'USA', 'IRN', 'HEJ', 'IRQ', 'VEN', 'MEX'].includes(owner)
-          ? Math.round(3 + r * 7)
-          : Math.round(1 + r * 3),
-      fac: r > 0.87 ? 1 : 0,
+          ? Math.round(1 + r * 4)
+          : Math.round(r * 2),
+      fac: r > 0.92 ? 1 : 0,
       frt: 0,
-      air: r > 0.95 ? 1 : 0,
+      air: 0,
       cap: 0,
+      tp: 0,
+      np: 0,
       nb: [],
       sea: [],
       pg: '',
@@ -386,7 +600,9 @@ for (let row = 0; row * BASE_STEP + 34 < MAP_HEIGHT - 30; row++) {
   }
 }
 
-// 4. Compute exact Voronoi polygons & Delaunay land adjacency graph (100% land fill, ZERO gaps!)
+console.log(`Sampled ${provinces.length} total provinces across 54 nations.`);
+
+// 5. Compute exact Voronoi polygons & Delaunay land adjacency graph
 const coords = provinces.map((p) => [p.x, p.y]);
 const delaunay = Delaunay.from(coords);
 const voronoi = delaunay.voronoi([0, 0, MAP_WIDTH, MAP_HEIGHT]);
@@ -394,98 +610,250 @@ const voronoi = delaunay.voronoi([0, 0, MAP_WIDTH, MAP_HEIGHT]);
 for (let i = 0; i < provinces.length; i++) {
   const poly = voronoi.cellPolygon(i);
   if (poly && poly.length >= 3) {
-    // Drop closing duplicate vertex for compact SVG <polygon points="...">
     const pts = [];
     for (let k = 0; k < poly.length - 1; k++) {
-      pts.push(`${poly[k][0].toFixed(1)},${poly[k][1].toFixed(1)}`);
+      pts.push(`${Math.round(poly[k][0] * 10) / 10},${Math.round(poly[k][1] * 10) / 10}`);
     }
     provinces[i].pg = pts.join(' ');
   }
 
-  // Natural land neighbors via Delaunay triangulation (filtered by max reasonable overland spacing)
   const a = provinces[i];
   const spA = getTargetSpacing(a.lon, a.lat);
   for (const j of delaunay.neighbors(i)) {
     if (j <= i) continue;
     const b = provinces[j];
     const spB = getTargetSpacing(b.lon, b.lat);
-    const maxLandDist = Math.max(spA, spB) * 1.95;
+    const maxLandDist = Math.max(spA, spB) * 2.05;
     const d = Math.hypot(a.x - b.x, a.y - b.y);
     if (d <= maxLandDist) {
-      a.nb.push(b.id);
-      b.nb.push(a.id);
+      a.nb.push(j);
+      b.nb.push(i);
     }
   }
 }
 
-// 5. Key trans-oceanic sea lanes connecting major capitals/hubs
-const SEA_PAIRS = [
-  ['london', 'paris'], ['london', 'antwerp'], ['london', 'oslo'], ['london', 'ottawa'], ['london', 'washington'],
-  ['lisbon', 'brazilia'], ['madrid', 'rome'], ['rome', 'athens'], ['rome', 'constantinople'],
-  ['tokyo', 'nanjing'], ['tokyo', 'canberra'], ['tokyo', 'washington'], ['tokyo', 'malacca'],
-  ['bangkok', 'malacca'], ['malacca', 'canberra'], ['canberra', 'wellington'],
-  ['delhi', 'jeddah'], ['delhi', 'cape_town'], ['cape_town', 'buenos_aires'],
-  ['washington', 'santo_domingo'], ['santo_domingo', 'caracas'], ['panama_city', 'san_jose'],
-];
-const byId = new Map(provinces.map((p) => [p.id, p]));
-for (const [u, v] of SEA_PAIRS) {
-  const a = byId.get(u);
-  const b = byId.get(v);
-  if (a && b) {
-    if (!a.sea.includes(v)) a.sea.push(v);
-    if (!b.sea.includes(u)) b.sea.push(u);
+// 6. Consolidate raw Admin-1 divisions into clean strategic States (~700-1,100 States)
+// Any micro Admin-1 bucket with < 4 provinces merges into its closest land-adjacent same-owner State!
+const rawBuckets = new Map();
+for (let i = 0; i < provinces.length; i++) {
+  const p = provinces[i];
+  let b = rawBuckets.get(p.rawStateKey);
+  if (!b) {
+    b = { key: p.rawStateKey, name: p.rawStateName, owner: p.o, indices: [], hasCap: false };
+    rawBuckets.set(p.rawStateKey, b);
+  }
+  b.indices.push(i);
+  if (p.cap === 1) b.hasCap = true;
+}
+
+// Count total states per owner so small nations don't merge away their only state
+const ownerStateCount = new Map();
+for (const b of rawBuckets.values()) {
+  ownerStateCount.set(b.owner, (ownerStateCount.get(b.owner) || 0) + 1);
+}
+
+// Merge tiny (<5 provinces, non-capital) Admin-1 fragments into adjacent same-owner state
+const provToBucket = new Array(provinces.length);
+for (const b of rawBuckets.values()) {
+  for (const idx of b.indices) provToBucket[idx] = b.key;
+}
+
+const sortedSmall = [...rawBuckets.values()]
+  .filter((b) => b.indices.length < 5 && !b.hasCap)
+  .sort((a, b) => a.indices.length - b.indices.length);
+
+for (const small of sortedSmall) {
+  if ((ownerStateCount.get(small.owner) || 0) <= 1) continue;
+  const cur = rawBuckets.get(small.key);
+  if (!cur || cur.indices.length === 0 || cur.indices.length >= 5) continue;
+
+  // Find adjacent same-owner bucket with the most shared borders
+  const adjScore = new Map();
+  for (const idx of cur.indices) {
+    for (const nbIdx of provinces[idx].nb) {
+      const nbKey = provToBucket[nbIdx];
+      if (nbKey === small.key) continue;
+      const nbBucket = rawBuckets.get(nbKey);
+      if (!nbBucket || nbBucket.owner !== cur.owner) continue;
+      adjScore.set(nbKey, (adjScore.get(nbKey) || 0) + 1);
+    }
+  }
+  let bestKey = null;
+  let bestSc = 0;
+  for (const [k, sc] of adjScore) {
+    if (sc > bestSc) {
+      bestSc = sc;
+      bestKey = k;
+    }
+  }
+  if (bestKey) {
+    const target = rawBuckets.get(bestKey);
+    for (const idx of cur.indices) {
+      target.indices.push(idx);
+      provToBucket[idx] = bestKey;
+    }
+    rawBuckets.delete(small.key);
+    ownerStateCount.set(small.owner, (ownerStateCount.get(small.owner) || 1) - 1);
   }
 }
 
-// Connect any isolated island province to its nearest neighbor via sea lane
-for (const p of provinces) {
-  if (p.nb.length === 0 && p.sea.length === 0) {
-    let best = null;
-    let bestD = Infinity;
-    for (const q of provinces) {
-      if (q.id === p.id) continue;
-      const d = Math.hypot(p.x - q.x, p.y - q.y);
-      if (d < bestD) {
-        bestD = d;
-        best = q;
+// Also merge any oversized micro-fragment clusters (e.g. if total states > 1050, gently merge <7 province non-capital states)
+if (rawBuckets.size > 1050) {
+  const mediumSmall = [...rawBuckets.values()]
+    .filter((b) => b.indices.length < 7 && !b.hasCap)
+    .sort((a, b) => a.indices.length - b.indices.length);
+  for (const small of mediumSmall) {
+    if (rawBuckets.size <= 950) break;
+    if ((ownerStateCount.get(small.owner) || 0) <= 2) continue;
+    const cur = rawBuckets.get(small.key);
+    if (!cur || cur.indices.length === 0 || cur.indices.length >= 7) continue;
+    const adjScore = new Map();
+    for (const idx of cur.indices) {
+      for (const nbIdx of provinces[idx].nb) {
+        const nbKey = provToBucket[nbIdx];
+        if (nbKey === small.key) continue;
+        const nbBucket = rawBuckets.get(nbKey);
+        if (!nbBucket || nbBucket.owner !== cur.owner) continue;
+        adjScore.set(nbKey, (adjScore.get(nbKey) || 0) + 1);
       }
     }
-    if (best) {
-      p.sea.push(best.id);
-      if (!best.sea.includes(p.id)) best.sea.push(p.id);
+    let bestKey = null;
+    let bestSc = 0;
+    for (const [k, sc] of adjScore) {
+      if (sc > bestSc) {
+        bestSc = sc;
+        bestKey = k;
+      }
+    }
+    if (bestKey) {
+      const target = rawBuckets.get(bestKey);
+      for (const idx of cur.indices) {
+        target.indices.push(idx);
+        provToBucket[idx] = bestKey;
+      }
+      rawBuckets.delete(small.key);
+      ownerStateCount.set(small.owner, (ownerStateCount.get(small.owner) || 1) - 1);
     }
   }
 }
 
-// 6. Connected Components Bridging: ensure EVERY province & island cluster is reachable (componentCount === 1)
-function computeConnectedComponents(list, lookup) {
-  const visited = new Set();
+// Finalize clean State IDs & state-level starting buildings/stats
+const states = [];
+const usedStateIds = new Set();
+for (const b of rawBuckets.values()) {
+  if (b.indices.length === 0) continue;
+  let sid = `st_${b.owner.toLowerCase()}_${sanitizeSlug(b.name)}`;
+  let suffix = 2;
+  while (usedStateIds.has(sid)) {
+    sid = `st_${b.owner.toLowerCase()}_${sanitizeSlug(b.name)}_${suffix++}`;
+  }
+  usedStateIds.add(sid);
+
+  let sumX = 0, sumY = 0, sumVp = 0, sumIc = 0, sumMp = 0, sumOil = 0;
+  let hasCap = false;
+  let capitalProvId = null;
+  let coastalCount = 0;
+  for (const idx of b.indices) {
+    const p = provinces[idx];
+    p.s = sid;
+    sumX += p.x;
+    sumY += p.y;
+    sumVp += p.vp;
+    sumIc += p.ic;
+    sumMp += p.mp;
+    sumOil += p.oil;
+    if (p.cap === 1) {
+      hasCap = true;
+      capitalProvId = p.id;
+    }
+    if (p.np > 0 || p.tp === 1) coastalCount++;
+  }
+  const n = b.indices.length;
+  const cx = Math.round((sumX / n) * 10) / 10;
+  const cy = Math.round((sumY / n) * 10) / 10;
+  const r = hashNum(sid);
+
+  // Calibrate realistic HOI4-style starting State buildings so total national economy stays balanced with 1935 stats!
+  const civ = hasCap ? 4 : sumIc >= 22 ? 2 : r > 0.62 ? 1 : 0;
+  const mil = hasCap ? 3 : sumIc >= 24 ? 1 : r > 0.78 ? 1 : 0;
+  const infra = hasCap ? 4 : sumIc >= 20 ? 3 : sumIc >= 10 ? 2 : 1;
+  const air = hasCap ? 3 : sumVp >= 14 ? 2 : r > 0.84 ? 1 : 0;
+  const aa = hasCap ? 2 : r > 0.88 ? 1 : 0;
+  const ref = sumOil >= 28 ? 1 : 0;
+
+  states.push({
+    id: sid,
+    n: b.name,
+    th: b.name,
+    o: b.owner,
+    x: cx,
+    y: cy,
+    vp: sumVp,
+    civ,
+    mil,
+    inf: infra,
+    air,
+    aa,
+    ref,
+    cap: hasCap ? 1 : 0,
+    capId: capitalProvId,
+    p: b.indices,
+    coast: coastalCount > 0 ? 1 : 0,
+  });
+}
+
+// 7. Key trans-oceanic sea lanes connecting major capitals, treaty ports & hubs
+const SEA_PAIRS = [
+  ['london', 'paris'], ['london', 'antwerp'], ['london', 'oslo'], ['london', 'ottawa'], ['london', 'tp_new_york'],
+  ['lisbon', 'tp_rio'], ['tp_gibraltar', 'anc_gibraltar'], ['tp_gibraltar', 'tp_marseille'], ['tp_marseille', 'rome'],
+  ['rome', 'athens'], ['athens', 'constantinople'], ['constantinople', 'tp_sevastopol'], ['tp_alexandria', 'athens'],
+  ['tp_suez', 'tp_aden'], ['tp_aden', 'tp_bombay'], ['tp_bombay', 'anc_sri_lanka'], ['anc_sri_lanka', 'tp_singapore'],
+  ['tp_singapore', 'malacca'], ['tp_singapore', 'tp_saigon'], ['tp_saigon', 'tp_hong_kong'], ['tp_hong_kong', 'tp_shanghai'],
+  ['tp_shanghai', 'tokyo'], ['tokyo', 'tp_busan'], ['tokyo', 'tp_vladivostok'], ['tokyo', 'anc_taiwan'],
+  ['tokyo', 'tp_sydney'], ['tokyo', 'tp_san_francisco'], ['bangkok', 'tp_saigon'], ['bangkok', 'malacca'],
+  ['tp_singapore', 'anc_java'], ['anc_java', 'tp_sydney'], ['tp_sydney', 'wellington'], ['tp_hong_kong', 'anc_luzon'],
+  ['delhi', 'jeddah'], ['tp_bombay', 'tp_bandar_abbas'], ['tp_bombay', 'cape_town'], ['cape_town', 'buenos_aires'],
+  ['washington', 'anc_cuba'], ['anc_cuba', 'santo_domingo'], ['santo_domingo', 'caracas'], ['panama_city', 'tp_san_francisco'],
+  ['tp_kiel', 'oslo'], ['tp_danzig', 'stockholm'], ['stockholm', 'helsinki'], ['helsinki', 'petrograd'],
+];
+const idxById = new Map(provinces.map((p, idx) => [p.id, idx]));
+for (const [uId, vId] of SEA_PAIRS) {
+  const ui = idxById.get(uId);
+  const vi = idxById.get(vId);
+  if (ui !== undefined && vi !== undefined && ui !== vi) {
+    if (!provinces[ui].sea.includes(vi)) provinces[ui].sea.push(vi);
+    if (!provinces[vi].sea.includes(ui)) provinces[vi].sea.push(ui);
+    if (provinces[ui].np === 0) provinces[ui].np = 1;
+    if (provinces[vi].np === 0) provinces[vi].np = 1;
+  }
+}
+
+// 8. Connected Components Bridging: ensure EVERY province & island cluster is reachable (componentCount === 1)
+function computeConnectedComponents() {
+  const visited = new Uint8Array(provinces.length);
   const comps = [];
-  for (const start of list) {
-    if (visited.has(start.id)) continue;
+  for (let start = 0; start < provinces.length; start++) {
+    if (visited[start]) continue;
     const comp = [];
     const queue = [start];
-    visited.add(start.id);
+    visited[start] = 1;
     let head = 0;
     while (head < queue.length) {
       const cur = queue[head++];
       comp.push(cur);
-      for (const nid of cur.nb) {
-        if (!visited.has(nid)) {
-          const next = lookup.get(nid);
-          if (next) {
-            visited.add(nid);
-            queue.push(next);
-          }
+      const p = provinces[cur];
+      for (let k = 0; k < p.nb.length; k++) {
+        const nxt = p.nb[k];
+        if (!visited[nxt]) {
+          visited[nxt] = 1;
+          queue.push(nxt);
         }
       }
-      for (const sid of cur.sea) {
-        if (!visited.has(sid)) {
-          const next = lookup.get(sid);
-          if (next) {
-            visited.add(sid);
-            queue.push(next);
-          }
+      for (let k = 0; k < p.sea.length; k++) {
+        const nxt = p.sea[k];
+        if (!visited[nxt]) {
+          visited[nxt] = 1;
+          queue.push(nxt);
         }
       }
     }
@@ -495,56 +863,157 @@ function computeConnectedComponents(list, lookup) {
   return comps;
 }
 
-let components = computeConnectedComponents(provinces, byId);
+let components = computeConnectedComponents();
 let bridgedLinks = 0;
 while (components.length > 1) {
   const mainComp = components[0];
   for (let c = 1; c < components.length; c++) {
     const islandComp = components[c];
-    let bestU = null;
-    let bestV = null;
-    let bestDist = Infinity;
-    for (const u of islandComp) {
-      for (const v of mainComp) {
-        if (u.id === v.id) continue;
-        const d = Math.hypot(u.x - v.x, u.y - v.y);
-        if (d < bestDist) {
-          bestDist = d;
+    let bestU = -1;
+    let bestV = -1;
+    let bestDistSq = Infinity;
+    for (let iu = 0; iu < islandComp.length; iu++) {
+      const u = islandComp[iu];
+      const pu = provinces[u];
+      for (let iv = 0; iv < mainComp.length; iv++) {
+        const v = mainComp[iv];
+        if (u === v) continue;
+        const pv = provinces[v];
+        const dx = pu.x - pv.x;
+        const dy = pu.y - pv.y;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < bestDistSq) {
+          bestDistSq = d2;
           bestU = u;
           bestV = v;
         }
       }
     }
-    if (bestU && bestV) {
-      if (!bestU.sea.includes(bestV.id)) bestU.sea.push(bestV.id);
-      if (!bestV.sea.includes(bestU.id)) bestV.sea.push(bestU.id);
+    if (bestU !== -1 && bestV !== -1) {
+      if (!provinces[bestU].sea.includes(bestV)) provinces[bestU].sea.push(bestV);
+      if (!provinces[bestV].sea.includes(bestU)) provinces[bestV].sea.push(bestU);
+      if (provinces[bestU].np === 0) provinces[bestU].np = 1;
+      if (provinces[bestV].np === 0) provinces[bestV].np = 1;
       bridgedLinks++;
     }
   }
-  components = computeConnectedComponents(provinces, byId);
+  components = computeConnectedComponents();
 }
 
 if (components.length !== 1) {
   throw new Error(`Expected 1 connected component, got ${components.length}`);
 }
 
-// 7. Write generatedProvinces.json
-const outPath = path.join(ROOT, 'src/data/generatedProvinces.json');
-fs.writeFileSync(outPath, JSON.stringify(provinces));
+// 9. Pre-extract exact State Borders SVG path (shared edges between distinct states)
+// and emit compact quantized world data!
+const stateIndexById = new Map(states.map((st, idx) => [st.id, idx]));
+const stateBorderSegments = [];
+const edgeOwners = new Map();
+for (let i = 0; i < provinces.length; i++) {
+  const pg = provinces[i].pg;
+  if (!pg) continue;
+  const verts = pg.split(' ');
+  const n = verts.length;
+  if (n < 3) continue;
+  for (let k = 0; k < n; k++) {
+    const v1 = verts[k];
+    const v2 = verts[(k + 1) % n];
+    const key = v1 < v2 ? `${v1}|${v2}` : `${v2}|${v1}`;
+    const existing = edgeOwners.get(key);
+    if (existing !== undefined) {
+      if (provinces[existing].s !== provinces[i].s) {
+        const [x1, y1] = v1.split(',');
+        const [x2, y2] = v2.split(',');
+        stateBorderSegments.push(`M${x1} ${y1}L${x2} ${y2}`);
+      }
+    } else {
+      edgeOwners.set(key, i);
+    }
+  }
+}
 
-// 8. Build-time Coastline & Graticule SVG Bake (eliminates world-atlas/topojson/d3-geo from runtime bundle)
-// Planar Ramer-Douglas-Peucker simplification in 3200x1640 SVG space cuts ~55,945 raw vertices -> ~7,500
-// (~85% lighter) so mobile/tablet Android WebView GPUs render pure Vector SVG instantaneously with zero aliasing.
+// Compact tuple encoding for generatedProvinces.json (keeps 10,000+ provinces super fast & lean!)
+// Palette-encode owners & biomes to cut JSON size in half
+const ownerPalette = [...new Set(provinces.map((p) => p.o))].sort();
+const ownerPaletteIdx = new Map(ownerPalette.map((o, i) => [o, i]));
+const biomePalette = ['plains', 'urban', 'desert', 'steppe', 'mountain', 'jungle', 'snow'];
+const biomePaletteIdx = new Map(biomePalette.map((b, i) => [b, i]));
+
+// Compact province tuple:
+// [0:id, 1:name, 2:ownerIdx, 3:stateIdx, 4:biomeIdx, 5:x10, 6:y10, 7:lon100, 8:lat100,
+//  9:vp, 10:ic, 11:mp, 12:oil, 13:fac, 14:frt, 15:flags(cap|air|tp), 16:np, 17:nbIdx[], 18:seaIdx[], 19:pgDelta]
+const compactProvinces = provinces.map((p) => {
+  const flags = (p.cap ? 1 : 0) | (p.air ? 2 : 0) | (p.tp ? 4 : 0);
+  // Quantize polygon vertices to integer 0.5px steps ("x y ...") for ultra-compact crisp storage
+  const rawPts = p.pg ? p.pg.split(' ') : [];
+  const qPts = [];
+  for (let k = 0; k < rawPts.length; k++) {
+    const [xs, ys] = rawPts[k].split(',');
+    qPts.push(`${Math.round(parseFloat(xs) * 2)},${Math.round(parseFloat(ys) * 2)}`);
+  }
+  return [
+    p.id,
+    p.n,
+    ownerPaletteIdx.get(p.o),
+    stateIndexById.get(p.s),
+    biomePaletteIdx.get(p.b) ?? 0,
+    Math.round(p.x * 10),
+    Math.round(p.y * 10),
+    Math.round(p.lon * 100),
+    Math.round(p.lat * 100),
+    p.vp,
+    p.ic,
+    p.mp,
+    p.oil,
+    p.fac,
+    p.frt,
+    flags,
+    p.np,
+    p.nb,
+    p.sea,
+    qPts.join(' '),
+  ];
+});
+
+// Compact state tuple:
+// [0:id, 1:name, 2:ownerIdx, 3:x10, 4:y10, 5:vp, 6:civ, 7:mil, 8:inf, 9:air, 10:aa, 11:ref, 12:flags(cap|coast), 13:capId, 14:provIndices[]]
+const compactStates = states.map((s) => [
+  s.id,
+  s.n,
+  ownerPaletteIdx.get(s.o),
+  Math.round(s.x * 10),
+  Math.round(s.y * 10),
+  s.vp,
+  s.civ,
+  s.mil,
+  s.inf,
+  s.air,
+  s.aa,
+  s.ref,
+  (s.cap ? 1 : 0) | (s.coast ? 2 : 0),
+  s.capId,
+  s.p,
+]);
+
+const worldPayload = {
+  v: 3,
+  owners: ownerPalette,
+  biomes: biomePalette,
+  states: compactStates,
+  provinces: compactProvinces,
+};
+
+const outPath = path.join(ROOT, 'src/data/generatedProvinces.json');
+fs.writeFileSync(outPath, JSON.stringify(worldPayload));
+
+// 10. Build-time Coastline, Graticule & Bold State Borders SVG Bake
 function perpDistSq(p, a, b) {
   let dx = b[0] - a[0];
   let dy = b[1] - a[1];
   if (dx !== 0 || dy !== 0) {
     const t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy);
-    if (t > 1) {
-      a = b;
-    } else if (t > 0) {
-      a = [a[0] + dx * t, a[1] + dy * t];
-    }
+    if (t > 1) a = b;
+    else if (t > 0) a = [a[0] + dx * t, a[1] + dy * t];
   }
   dx = p[0] - a[0];
   dy = p[1] - a[1];
@@ -574,9 +1043,7 @@ function rdpSimplify(pts, epsSq) {
     }
   }
   const out = [];
-  for (let i = 0; i < pts.length; i++) {
-    if (keep[i]) out.push(pts[i]);
-  }
+  for (let i = 0; i < pts.length; i++) if (keep[i]) out.push(pts[i]);
   return out;
 }
 
@@ -630,31 +1097,40 @@ const mergedLandmass = merge(topology, playableGeometries);
 const rawLandmassSvgPath = svgPathGenerator(mergedLandmass) ?? '';
 const rawGraticuleSvgPath = svgPathGenerator(geoGraticule10()) ?? '';
 
-// 0.55px RDP tolerance keeps all continents & strategic islands razor-sharp while dropping 85%+ redundant vertices
 const landmassSvgPath = simplifySvgPolylinePath(rawLandmassSvgPath, 0.55, 2.5);
 const graticuleSvgPath = simplifySvgPolylinePath(rawGraticuleSvgPath, 0.9, 0);
+const stateBordersSvgPath = stateBorderSegments.join('');
 
 const bakedGeoPath = path.join(ROOT, 'src/data/bakedGeoPaths.json');
 fs.writeFileSync(
   bakedGeoPath,
-  JSON.stringify({ landmassSvgPath, graticuleSvgPath })
+  JSON.stringify({ landmassSvgPath, graticuleSvgPath, stateBordersSvgPath })
 );
 
-// 9. Auto-generate static src/data/worldStats.ts (zero imports of generatedProvinces.json or worldMap.ts)
+// 11. Auto-generate static src/data/worldStats.ts (zero imports of generatedProvinces.json or worldMap.ts)
 const factionCountsMap = new Map();
+const factionStateCountsMap = new Map();
 for (const p of provinces) {
   factionCountsMap.set(p.o, (factionCountsMap.get(p.o) || 0) + 1);
 }
+for (const s of states) {
+  factionStateCountsMap.set(s.o, (factionStateCountsMap.get(s.o) || 0) + 1);
+}
 const sortedFactions = [...factionCountsMap.keys()].sort();
 const countsLines = sortedFactions.map((fid) => `  ${fid}: ${factionCountsMap.get(fid)},`).join('\n');
+const stateCountsLines = sortedFactions.map((fid) => `  ${fid}: ${factionStateCountsMap.get(fid) || 0},`).join('\n');
 
 const worldStatsContent = `// Auto-generated by scripts/generateProvinces.mjs — DO NOT EDIT MANUALLY.
 // Static world metadata with ZERO imports of generatedProvinces.json or worldMap.ts.
 
 export const PROVINCE_COUNT: number = ${provinces.length};
+export const STATE_COUNT: number = ${states.length};
 export const TOTAL_NATIONS: number = ${sortedFactions.length};
 export const FACTION_PROVINCE_COUNTS: Record<string, number> = {
 ${countsLines}
+};
+export const FACTION_STATE_COUNTS: Record<string, number> = {
+${stateCountsLines}
 };
 `;
 const worldStatsPath = path.join(ROOT, 'src/data/worldStats.ts');
@@ -662,12 +1138,13 @@ fs.writeFileSync(worldStatsPath, worldStatsContent, 'utf8');
 
 const euCount = provinces.filter((p) => p.lon >= -11 && p.lon <= 31 && p.lat >= 35.5 && p.lat <= 60.5).length;
 const sibCount = provinces.filter((p) => p.lon > 58 && p.lat > 48).length;
-const ownerSet = new Set(provinces.map((p) => p.o));
+const tpCount = provinces.filter((p) => p.tp === 1).length;
+const sizeMB = (fs.statSync(outPath).size / (1024 * 1024)).toFixed(2);
+const bakedKB = (fs.statSync(bakedGeoPath).size / 1024).toFixed(1);
 console.log(
-  `Generated ${provinces.length} variable-density Voronoi provinces across ${ownerSet.size} nations (Europe Heartland: ${euCount}, Siberia: ${sibCount}, bridged sea links: ${bridgedLinks}, components: ${components.length}) -> ${outPath}`
+  `Generated ${provinces.length} variable-density provinces in ${states.length} administrative states across ${sortedFactions.length} nations`
 );
 console.log(
-  `Baked SVG geo paths (landmass: ${landmassSvgPath.length} chars, graticule: ${graticuleSvgPath.length} chars) -> ${bakedGeoPath}`
+  `  Europe Heartland: ${euCount}, Siberia: ${sibCount}, Treaty Ports: ${tpCount}, Bridged Sea Links: ${bridgedLinks}, Components: ${components.length}`
 );
-console.log(`Generated static world stats -> ${worldStatsPath}`);
-
+console.log(`  Output: generatedProvinces.json = ${sizeMB} MB, bakedGeoPaths.json = ${bakedKB} KB`);

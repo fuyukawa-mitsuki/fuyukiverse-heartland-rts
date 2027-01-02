@@ -18,6 +18,10 @@ export function getAppBuildNumber(): number {
   return typeof __APP_BUILD__ !== 'undefined' ? Number(__APP_BUILD__) : 1;
 }
 
+export function getAppBuildDate(): string {
+  return typeof __APP_BUILD_DATE__ !== 'undefined' ? __APP_BUILD_DATE__ : '2027-01-02';
+}
+
 /**
  * Initializes native Android immersive status bar & hardware Back button routing.
  * Guards against async listener races on quick unmount (React StrictMode / screen teardown).

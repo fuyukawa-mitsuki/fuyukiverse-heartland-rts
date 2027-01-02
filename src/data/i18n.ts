@@ -22,7 +22,7 @@ export const HOMEPAGE_I18N: { en: Record<string, string>; th: Record<string, str
     'home.fieldManual': 'FIELD MANUAL',
     'home.heroKicker': 'DUAL-LAYER 1935 GRAND RTS • WEB & OFFLINE ANDROID',
     'home.heroDesc':
-      'Command any of 54 canonical 1935 nations across 1,787 razor-sharp Voronoi SVG provinces, manage supply lines and global diplomacy, then drop straight into Company of Heroes–inspired 2D isometric tactical battles.',
+      'Command any of 54 canonical 1935 nations across 10,986 high-density provinces grouped into 842 administrative States, draft HOI4-style peace treaties, manage supply lines and global diplomacy, then drop straight into Company of Heroes–inspired 2D isometric tactical battles.',
     'home.secFeatures': '01 // DUAL-LAYER WARFARE',
     'home.secBlocs': '02 // FIVE IDEOLOGICAL BLOCS OF 1935',
     'home.secFlashpoints': '03 // INSTANT FLASHPOINT SKIRMISHES',
@@ -40,7 +40,7 @@ export const HOMEPAGE_I18N: { en: Record<string, string>; th: Record<string, str
     'home.fieldManual': 'คู่มือสนามรบ',
     'home.heroKicker': 'มหาสงครามยุทธศาสตร์สองชั้น 1935 • เว็บและแอนดรอยด์ออฟไลน์',
     'home.heroDesc':
-      'บัญชาการชาติใดก็ได้จากทั้งหมด 54 ชาติในจักรวาลปี 1935 บนแผนที่เวกเตอร์ SVG 1,787 จังหวัด คุมเส้นทางส่งกำลังบำรุงและการทูตโลก แล้วซูมเข้าสู่สมรภูมิไอโซเมตริกสไตล์ Company of Heroes แบบเรียลไทม์',
+      'บัญชาการชาติใดก็ได้จากทั้งหมด 54 ชาติในจักรวาลปี 1935 บนแผนที่ 10,986 จังหวัดใน 842 รัฐ พร้อมระบบประชุมสนธิสัญญาสันติภาพสไตล์ HOI4 การส่งกำลังบำรุงและการทูตโลก แล้วซูมเข้าสู่สมรภูมิไอโซเมตริกสไตล์ Company of Heroes แบบเรียลไทม์',
     'home.secFeatures': '01 // สงครามสองระดับ (ยุทธศาสตร์ + ยุทธวิธี)',
     'home.secBlocs': '02 // ห้ากลุ่มมหาอำนาจแห่งปี 1935',
     'home.secFlashpoints': '03 // สมรภูมิจุดปะทะด่วน (คลิกเดียวลุยทันที)',

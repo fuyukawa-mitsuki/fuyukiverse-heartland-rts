@@ -2,6 +2,7 @@ import React from 'react';
 import { Volume2, VolumeX, X, Sliders, Keyboard, Monitor, Swords, Eye } from 'lucide-react';
 import { AiDifficulty, GraphicsQuality, HealthBarMode, useGameStore } from '../store/gameStore';
 import { audioService } from '../services/audioService';
+import { VersionBadgeButton } from './ChangelogModal';
 
 const QUALITY_OPTIONS: { id: GraphicsQuality; en: string; th: string; descEn: string; descTh: string }[] = [
   {
@@ -335,6 +336,14 @@ export const SettingsDrawer: React.FC = () => {
                 </div>
               ))}
             </div>
+          </section>
+
+          {/* 6. Version & Release Changelog */}
+          <section className="border-t border-[#111111]/20 pt-4 flex items-center justify-between gap-2">
+            <span className="font-mono-num text-[10px] font-bold uppercase text-[#525252]">
+              {lang === 'th' ? '06 // เวอร์ชันและบันทึกการเปลี่ยนแปลง' : '06 // RELEASE BUILD & CHANGELOG'}
+            </span>
+            <VersionBadgeButton variant="dark" showDate />
           </section>
         </div>
       </div>

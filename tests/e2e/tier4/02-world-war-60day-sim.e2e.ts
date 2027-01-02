@@ -171,7 +171,7 @@ describe('Tier 4.2 — Scenarios 2 & 3: 60-Day 1935 World War Live Sim & 30-Day 
     expect(listSaveSlots().length).toBeGreaterThanOrEqual(1);
 
     const exportedJson = serializeCampaignJson(state);
-    expect(Buffer.byteLength(exportedJson, 'utf8'), 'Exported compact JSON should stay < 150 KB').toBeLessThan(150 * 1024);
+    expect(Buffer.byteLength(exportedJson, 'utf8'), 'Exported compact v3 JSON (10,986 provinces + 842 states) should stay < 500 KB').toBeLessThan(500 * 1024);
 
     // Import & Resume 10 more days (Day 30 -> Day 40)
     const restored = parseCampaignJson(exportedJson);

@@ -74,6 +74,9 @@ export function getProvincesWithinHops(startProvinceId: string, maxHops = 3): Se
       }
     }
   }
+  if (airRangeCache.size > 4000) {
+    airRangeCache.clear();
+  }
   airRangeCache.set(cacheKey, visited);
   return visited;
 }
@@ -143,6 +146,7 @@ export function computeCoastalNavalSupport(
  * Strategic Air Wing support within 3-hop range:
  * - Air Superiority fighters: up to +12% combat bonus (and suppresses hostile CAS)
  * - Close Air Support (CAS) bombers: up to +18% combat bonus
+ * - Defender State Anti-Air batteries: -12% per level (up to -60%) against attacking aircraft
  */
 export function computeStrategicAirSupport(
   state: StrategicState,
@@ -185,8 +189,13 @@ export function computeStrategicAirSupport(
   const atkCasBonus = atkCas > 0 ? Math.min(0.18, (atkCas / 6) * 0.18 * (0.4 + 0.6 * atkAirSupRatio)) : 0;
   const defCasBonus = defCas > 0 ? Math.min(0.18, (defCas / 6) * 0.18 * (0.4 + 0.6 * defAirSupRatio)) : 0;
 
+  // State-level Anti-Air mitigates hostile attacking air support by -12% per level (max -60%)
+  const provTpl = PROVINCE_BY_ID.get(provinceId);
+  const stateAa = provTpl ? (state.states?.[provTpl.stateId]?.antiAir ?? 0) : 0;
+  const aaMitigation = Math.max(0.4, 1 - stateAa * 0.12);
+
   return {
-    attackerAirBonus: Math.round(Math.min(0.24, atkSupBonus + atkCasBonus) * 1000) / 1000,
+    attackerAirBonus: Math.round(Math.min(0.24, (atkSupBonus + atkCasBonus) * aaMitigation) * 1000) / 1000,
     defenderAirBonus: Math.round(Math.min(0.24, defSupBonus + defCasBonus) * 1000) / 1000,
   };
 }

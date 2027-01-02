@@ -19,6 +19,7 @@ import { audioService } from '../services/audioService';
 import { deleteSaveSlot, listSaveSlots, parseCampaignJson, SaveSlot } from '../services/saveService';
 import { formatCampaignDate } from '../engine/strategic/types';
 import { getAppVersion, isNativeAndroid, openExternalUrl } from '../services/platformService';
+import { VersionBadgeButton } from './ChangelogModal';
 import { checkForAndroidUpdate, LATEST_APK_DOWNLOAD_URL, UpdateCheckResult } from '../services/updateService';
 
 export const TitleScreen: React.FC = () => {
@@ -86,9 +87,9 @@ export const TitleScreen: React.FC = () => {
           />
           <span className="truncate">FUYUKIVERSE ARCHIVE // A003 SEASON 6</span>
         </div>
-        <div className="hidden sm:flex col-span-3 px-4 items-center justify-between border-r border-[#111111] font-mono-num text-[#525252] truncate">
+        <div className="hidden sm:flex col-span-3 px-3 items-center justify-between gap-2 border-r border-[#111111] font-mono-num text-[#525252] truncate">
           <span className="truncate">CODENAME RRR</span>
-          <span className="text-[10px] font-black text-[#111111]">v{appVersion}</span>
+          <VersionBadgeButton variant="light" showDate />
         </div>
         <div className="col-span-6 sm:col-span-4 flex items-stretch justify-end">
           {!nativeAndroid && (

@@ -24,25 +24,27 @@ import {
 import { BLOCS, BlocId, FACTIONS, FactionId } from '../data/factions';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { TECH_TREE, TechBranch } from '../data/techTree';
-import { PROVINCE_BY_ID } from '../data/worldMap';
+import { PROVINCE_BY_ID, STATE_BY_ID } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { sText } from '../data/strategicI18n';
 import { useGameStore } from '../store/gameStore';
-import { AirMissionKind, FleetMissionKind, TheaterStance, formatCampaignDate } from '../engine/strategic/types';
+import { AirMissionKind, FleetMissionKind, StateBuildingKind, TheaterStance, formatCampaignDate } from '../engine/strategic/types';
 import {
   AIR_WING_BUILD_COST,
   BRIGADES_PER_DIVISION,
   BRIGADE_RECRUIT_COSTS,
-  BUILD_COSTS,
   FLEET_BUILD_COST,
   MAX_ARMIES_PER_GROUP,
   MAX_DIVISIONS_PER_ARMY,
+  PROVINCE_BUILD_COSTS,
   RECRUIT_COSTS,
   REINFORCE_COST,
+  STATE_BUILD_COSTS,
   applyBattleOutcomeToStrategic,
   assignArmyToGroup,
   assignGroupToTheater,
   buildInProvince,
+  buildInState,
   buildStrategicAirWing,
   buildStrategicFleet,
   cancelArmyMove,
@@ -50,6 +52,7 @@ import {
   createOrUpdateTheater,
   demobilizeSurplusBrigades,
   dismissCampaignOutcome,
+  ensureStatesInitialized,
   getArmyDivisionCount,
   getArmyTotalBrigades,
   getFactionDailyIncome,
@@ -57,7 +60,10 @@ import {
   getProvinceCoreOwner,
   getProvinceExtractionRates,
   getRelation,
+  getStateBuildingSlotInfo,
+  getTruceRemainingDays,
   isProvinceCore,
+  isStateDemilitarized,
   mergeArmies,
   orderArmyMove,
   orderFleetMove,
@@ -84,6 +90,7 @@ import { exportCampaignJsonFile, saveCampaignToSlot } from '../services/saveServ
 import { EventModal } from './EventModal';
 import { BattlePromptModal } from './BattlePromptModal';
 import { CampaignChronicleModal } from './CampaignChronicleModal';
+import { PeaceConferenceModal } from './PeaceConferenceModal';
 
 type LeftPanel = null | 'tech' | 'diplomacy' | 'characters' | 'save' | 'oob' | 'air_naval';
 type DipFilter = 'all' | 'war' | BlocId;
@@ -118,6 +125,7 @@ export const StrategicView: React.FC = () => {
     setSelectedAirWing,
     setMapMode,
     bumpRev,
+    openBilateralPeace,
     enterPendingIsometricBattle,
     goToScreen,
   } = useGameStore();
@@ -221,19 +229,20 @@ export const StrategicView: React.FC = () => {
       const store = useGameStore.getState();
       const st = store.strategic;
       const outcomeBlocking = Boolean(st?.campaignOutcome && !st.campaignOutcome.dismissed);
-      if (st && st.speed > 0 && !st.activeEvent && !st.pendingBattle && !outcomeBlocking) {
+      if (st && st.speed > 0 && !st.activeEvent && !st.pendingBattle && !st.activePeaceConference && !outcomeBlocking) {
         const hadEvent = Boolean(st.activeEvent);
         const hadBattle = Boolean(st.pendingBattle);
+        const hadPeace = Boolean(st.activePeaceConference);
         const dtDays = dt * st.speed * 1.2;
         tickStrategic(st, dtDays);
 
         aiAccum += dtDays;
-        if (aiAccum >= 3) {
+        if (aiAccum >= 3 && !st.activePeaceConference) {
           aiAccum = 0;
           runStrategicAI(st, store.aiDifficulty);
         }
 
-        if ((!hadEvent && st.activeEvent) || (!hadBattle && st.pendingBattle)) {
+        if ((!hadEvent && st.activeEvent) || (!hadBattle && st.pendingBattle) || (!hadPeace && st.activePeaceConference)) {
           audioService.playAlert();
           store.bumpRev();
         }
@@ -420,18 +429,27 @@ export const StrategicView: React.FC = () => {
     }
   };
 
-  const canBuildFactory =
-    Boolean(selectedProv) &&
-    playerFac.resources.industry >= BUILD_COSTS.factory.ic &&
-    (selectedProv?.factories ?? 0) < BUILD_COSTS.factory.max;
+  const statesMap = ensureStatesInitialized(strategic);
+  const selectedStateId = selectedProvTpl?.stateId ?? selectedProv?.stateId ?? null;
+  const selectedStateTpl = selectedStateId ? (STATE_BY_ID.get(selectedStateId) ?? null) : null;
+  const selectedStateRt = selectedStateId ? (statesMap[selectedStateId] ?? null) : null;
+  const selectedStateSlots = selectedStateId
+    ? getStateBuildingSlotInfo(strategic, selectedStateId)
+    : { used: 0, max: 0, free: 0 };
+
+  const selectedProvCoastal = Boolean(selectedProv && isCoastalProvince(selectedProv.id));
   const canBuildFort =
     Boolean(selectedProv) &&
-    playerFac.resources.industry >= BUILD_COSTS.fort.ic &&
-    (selectedProv?.forts ?? 0) < BUILD_COSTS.fort.max;
-  const canBuildAirbase =
+    playerFac.resources.industry >= PROVINCE_BUILD_COSTS.fort.ic &&
+    (selectedProv?.forts ?? 0) < PROVINCE_BUILD_COSTS.fort.max;
+  const canBuildNavalPort =
+    selectedProvCoastal &&
+    playerFac.resources.industry >= PROVINCE_BUILD_COSTS.naval_port.ic &&
+    (selectedProv?.navalPort ?? 0) < PROVINCE_BUILD_COSTS.naval_port.max;
+  const canBuildSupplyDepot =
     Boolean(selectedProv) &&
-    playerFac.resources.industry >= BUILD_COSTS.airbase.ic &&
-    !selectedProv?.hasAirbase;
+    playerFac.resources.industry >= PROVINCE_BUILD_COSTS.supply_depot.ic &&
+    !selectedProv?.supplyDepot;
 
   const isBankruptFreeze = (playerFac.deficitDays ?? 0) >= 5;
   const activeRecruitCosts = recruitScale === 'brigade' ? BRIGADE_RECRUIT_COSTS : RECRUIT_COSTS;
@@ -455,6 +473,7 @@ export const StrategicView: React.FC = () => {
   const mapModeButtons: { id: StrategicMapMode; label: string }[] = [
     { id: 'political', label: tText(UI_STRINGS.mapModes.political, lang) },
     { id: 'bloc', label: tText(UI_STRINGS.mapModes.bloc, lang) },
+    { id: 'state', label: lang === 'th' ? 'รัฐ' : 'STATES' },
     { id: 'resource', label: tText(UI_STRINGS.mapModes.resource, lang) },
     { id: 'supply', label: sText('mapModeSupply', lang) },
     { id: 'resistance', label: lang === 'th' ? 'การต่อต้าน' : 'RESIST' },
@@ -857,6 +876,8 @@ export const StrategicView: React.FC = () => {
                     const f = FACTIONS[fid];
                     const rel = getRelation(strategic, strategic.playerFaction, fid);
                     const liveBloc = strategic.factions[fid]?.blocId ?? f.blocId;
+                    const puppetOf = strategic.factions[fid]?.puppetOf ?? strategic.puppets?.[fid] ?? null;
+                    const truceDays = getTruceRemainingDays(strategic, strategic.playerFaction, fid);
                     const llCooldown = getLendLeaseCooldownRemaining(strategic, strategic.playerFaction, fid);
                     const canLendLease =
                       rel !== 'war' &&
@@ -866,7 +887,7 @@ export const StrategicView: React.FC = () => {
                     return (
                       <div key={fid} className="p-3 bg-[#F4F2EC] space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <div className="text-xs font-bold uppercase flex items-center gap-2 min-w-0">
+                          <div className="text-xs font-bold uppercase flex items-center gap-1.5 min-w-0">
                             <span
                               className="w-2.5 h-2.5 border border-[#111111] shrink-0"
                               style={{ backgroundColor: f.color }}
@@ -875,6 +896,16 @@ export const StrategicView: React.FC = () => {
                             <span className="font-mono-num text-[9px] text-[#525252] shrink-0">
                               {liveBloc === 'NON_ALIGNED' ? 'IND' : liveBloc.replace(/_/g, ' ')}
                             </span>
+                            {puppetOf && (
+                              <span className="font-mono-num text-[8px] font-extrabold px-1 bg-[#1B3B6F] text-white shrink-0">
+                                {lang === 'th' ? `หุ่นเชิด ${puppetOf}` : `PUPPET:${puppetOf}`}
+                              </span>
+                            )}
+                            {truceDays > 0 && (
+                              <span className="font-mono-num text-[8px] font-extrabold px-1 border border-[#111111] bg-[#FAFAF7] text-[#111111] shrink-0">
+                                {lang === 'th' ? `สงบศึก ${truceDays}ว.` : `TRUCE ${truceDays}D`}
+                              </span>
+                            )}
                           </div>
                           <span
                             className={`font-mono-num text-[9px] font-bold px-1.5 py-0.5 uppercase shrink-0 ${
@@ -895,7 +926,7 @@ export const StrategicView: React.FC = () => {
                         <div className="flex flex-wrap gap-1.5">
                           {rel !== 'war' && (
                             <button
-                              disabled={playerFac.resources.politicalPower < 25}
+                              disabled={playerFac.resources.politicalPower < 25 || truceDays > 0}
                               onClick={() => {
                                 if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'declare_war')) {
                                   audioService.playWarHorn();
@@ -904,21 +935,21 @@ export const StrategicView: React.FC = () => {
                               }}
                               className="px-2.5 py-1.5 bg-[#D92B2B] hover:bg-[#111111] disabled:opacity-35 text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
-                              {tText(UI_STRINGS.diplomacy.declareWar, lang)} (25 PP)
+                              {truceDays > 0
+                                ? `${lang === 'th' ? 'ติดสนธิสัญญาสงบศึก' : 'TRUCE ACTIVE'} (${truceDays}D)`
+                                : `${tText(UI_STRINGS.diplomacy.declareWar, lang)} (25 PP)`}
                             </button>
                           )}
                           {rel === 'war' && (
                             <button
-                              disabled={playerFac.resources.politicalPower < 40}
                               onClick={() => {
-                                if (performDiplomacyAction(strategic, strategic.playerFaction, fid, 'offer_peace')) {
+                                if (openBilateralPeace(fid)) {
                                   audioService.playOrder();
-                                  bumpRev();
                                 }
                               }}
-                              className="px-2.5 py-1.5 bg-[#1B3B6F] hover:bg-[#111111] disabled:opacity-35 text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
+                              className="px-2.5 py-1.5 bg-[#1B3B6F] hover:bg-[#111111] text-white font-mono-num text-[10px] font-bold uppercase cursor-pointer"
                             >
-                              {tText(UI_STRINGS.diplomacy.offerPeace, lang)} (40 PP)
+                              {lang === 'th' ? 'เจรจาสนธิสัญญาสันติภาพ' : 'NEGOTIATE PEACE'}
                             </button>
                           )}
                           {rel === 'neutral' && (
@@ -1528,26 +1559,34 @@ export const StrategicView: React.FC = () => {
         </aside>
       )}
 
-      {/* RIGHT PROVINCE & ARMY DOSSIER */}
+      {/* RIGHT UNIFIED SPLIT STATE + PROVINCE DOSSIER */}
       {selectedProv && selectedProvTpl && (
-        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-84 max-h-[54dvh] lg:max-h-[calc(100dvh-260px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
-          <div className="px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-start justify-between gap-2">
-            <div>
-              <div className="font-display text-sm font-black uppercase tracking-tight leading-tight">
-                {tText(selectedProvTpl.name, lang)}
+        <aside className="absolute bottom-16 lg:bottom-auto lg:top-16 left-3 right-3 sm:left-auto sm:right-4 z-20 sm:w-88 max-h-[56dvh] lg:max-h-[calc(100dvh-250px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
+          {/* TOP HEADER: STATE + PROVINCE IDENTITY */}
+          <div className="px-3.5 py-2 bg-[#111111] text-[#FAFAF7] flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="font-display text-sm font-black uppercase tracking-tight leading-tight truncate">
+                  {tText(selectedProvTpl.name, lang)}
+                </span>
+                {selectedProvTpl.isTreatyPort && (
+                  <span className="font-mono-num text-[8px] font-black px-1 py-0.5 bg-[#1B3B6F] text-white uppercase shrink-0">
+                    PORT
+                  </span>
+                )}
               </div>
-              <div className="font-mono-num text-[10px] text-[#CCCCCC] mt-0.5">
-                {selectedProvTpl.lat.toFixed(1)}°N, {selectedProvTpl.lon.toFixed(1)}°E •{' '}
+              <div className="font-mono-num text-[9.5px] text-[#CCCCCC] mt-0.5 truncate">
+                {selectedStateTpl ? `${tText(selectedStateTpl.name, lang)} • ` : ''}
                 {FACTIONS[selectedProv.owner] ? tText(FACTIONS[selectedProv.owner].shortName, lang) : selectedProv.owner}
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <span className="font-mono-num text-xs font-black px-2 py-0.5 bg-[#D92B2B] text-white">
+              <span className="font-mono-num text-[11px] font-black px-1.5 py-0.5 bg-[#D92B2B] text-white">
                 {selectedProv.vp} VP
               </span>
               <button
                 onClick={() => setSelectedProvince(null)}
-                className="p-1 hover:text-[#D92B2B] cursor-pointer"
+                className="p-0.5 hover:text-[#D92B2B] cursor-pointer"
                 aria-label="Close province sheet"
               >
                 <X className="w-4 h-4" />
@@ -1555,19 +1594,122 @@ export const StrategicView: React.FC = () => {
             </div>
           </div>
 
-          <div className="p-3.5 space-y-3">
+          <div className="p-3 space-y-2.5">
+            {/* TOP CARD: ADMINISTRATIVE STATE (HOI4 STATE-LEVEL BUILDINGS) */}
+            {selectedStateTpl && selectedStateRt && (
+              <div className="border border-[#1B3B6F] bg-[#F4F2EC]">
+                <div className="px-2.5 py-1 bg-[#1B3B6F] text-[#FAFAF7] flex items-center justify-between gap-1.5 font-mono-num text-[9px] font-extrabold uppercase">
+                  <span className="truncate">
+                    {lang === 'th' ? 'รัฐ:' : 'STATE:'} {tText(selectedStateTpl.name, lang)} ({selectedStateTpl.provinceIds.length}P)
+                  </span>
+                  <span className="shrink-0">
+                    {lang === 'th' ? 'ช่องสร้าง' : 'SLOTS'} {selectedStateSlots.used}/{selectedStateSlots.max}
+                  </span>
+                </div>
+
+                {/* Treaty Status Badges (DMZ / War Reparations) */}
+                {(isStateDemilitarized(strategic, selectedStateRt.id) ||
+                  (selectedStateRt.reparationsTo &&
+                    selectedStateRt.reparationsUntilDay &&
+                    strategic.day < selectedStateRt.reparationsUntilDay)) && (
+                  <div className="px-2 py-1 border-b border-[#111111]/20 bg-[#FFF5F5] flex flex-wrap gap-1 font-mono-num text-[8.5px] font-extrabold uppercase text-[#D92B2B]">
+                    {isStateDemilitarized(strategic, selectedStateRt.id) && (
+                      <span>
+                        DMZ ({Math.ceil((selectedStateRt.dmzUntilDay ?? 0) - strategic.day)}D)
+                      </span>
+                    )}
+                    {selectedStateRt.reparationsTo &&
+                      selectedStateRt.reparationsUntilDay &&
+                      strategic.day < selectedStateRt.reparationsUntilDay && (
+                        <span>
+                          REP 20% → {selectedStateRt.reparationsTo} ({Math.ceil(selectedStateRt.reparationsUntilDay - strategic.day)}D)
+                        </span>
+                      )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-6 divide-x divide-[#111111]/25 border-b border-[#111111]/25 text-center font-mono-num bg-[#FAFAF7]">
+                  <div className="py-1">
+                    <div className="text-[7.5px] font-bold text-[#525252]">CIV</div>
+                    <div className="text-[11px] font-black">{selectedStateRt.civFactories}</div>
+                  </div>
+                  <div className="py-1">
+                    <div className="text-[7.5px] font-bold text-[#525252]">MIL</div>
+                    <div className="text-[11px] font-black">{selectedStateRt.milFactories}</div>
+                  </div>
+                  <div className="py-1">
+                    <div className="text-[7.5px] font-bold text-[#525252]">INF</div>
+                    <div className="text-[11px] font-black">{selectedStateRt.infrastructure}/5</div>
+                  </div>
+                  <div className="py-1">
+                    <div className="text-[7.5px] font-bold text-[#525252]">AIR</div>
+                    <div className="text-[11px] font-black">{selectedStateRt.airbaseLevel}/5</div>
+                  </div>
+                  <div className="py-1">
+                    <div className="text-[7.5px] font-bold text-[#525252]">AA</div>
+                    <div className="text-[11px] font-black">{selectedStateRt.antiAir}/5</div>
+                  </div>
+                  <div className="py-1">
+                    <div className="text-[7.5px] font-bold text-[#525252]">REF</div>
+                    <div className="text-[11px] font-black">{selectedStateRt.fuelRefinery}/3</div>
+                  </div>
+                </div>
+
+                {selectedStateRt.controller === strategic.playerFaction && (
+                  <div className="p-1.5 grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { kind: 'civ_factory' as StateBuildingKind, label: '+CIV', cur: selectedStateRt.civFactories },
+                        { kind: 'mil_factory' as StateBuildingKind, label: '+MIL', cur: selectedStateRt.milFactories },
+                        { kind: 'infrastructure' as StateBuildingKind, label: '+INF', cur: selectedStateRt.infrastructure },
+                        { kind: 'airbase' as StateBuildingKind, label: '+AIR', cur: selectedStateRt.airbaseLevel },
+                        { kind: 'anti_air' as StateBuildingKind, label: '+AA', cur: selectedStateRt.antiAir },
+                        { kind: 'fuel_refinery' as StateBuildingKind, label: '+REF', cur: selectedStateRt.fuelRefinery },
+                      ] as const
+                    ).map((item) => {
+                      const spec = STATE_BUILD_COSTS[item.kind];
+                      const needsSlot = spec.usesSlot && selectedStateSlots.free <= 0;
+                      const disabled =
+                        playerFac.resources.industry < spec.ic ||
+                        item.cur >= spec.max ||
+                        needsSlot;
+                      return (
+                        <button
+                          key={item.kind}
+                          disabled={disabled}
+                          onClick={() => {
+                            if (buildInState(strategic, strategic.playerFaction, selectedStateRt.id, item.kind)) {
+                              audioService.playOrder();
+                              bumpRev();
+                            }
+                          }}
+                          title={`${item.kind.replace(/_/g, ' ')} (${spec.ic} IC${spec.usesSlot ? ', uses 1 State Slot' : ''})`}
+                          className="py-1 border border-[#111111] bg-[#FAFAF7] hover:bg-[#1B3B6F] hover:text-white disabled:opacity-30 font-mono-num text-[9.5px] font-bold cursor-pointer"
+                        >
+                          {item.label} {spec.ic}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* BOTTOM CARD: PROVINCE TACTICAL STRUCTURES */}
             <div className="grid grid-cols-3 border border-[#111111] divide-x divide-[#111111] text-center font-mono-num bg-[#F4F2EC]">
-              <div className="p-2">
-                <div className="text-[9px] font-bold text-[#525252] uppercase">FACTORIES</div>
-                <div className="text-sm font-black">{selectedProv.factories}/{BUILD_COSTS.factory.max}</div>
+              <div className="p-1.5">
+                <div className="text-[8.5px] font-bold text-[#525252] uppercase">FORTS</div>
+                <div className="text-xs font-black">LV.{selectedProv.forts}/5</div>
               </div>
-              <div className="p-2">
-                <div className="text-[9px] font-bold text-[#525252] uppercase">FORTS</div>
-                <div className="text-sm font-black">LV.{selectedProv.forts}</div>
+              <div className="p-1.5">
+                <div className="text-[8.5px] font-bold text-[#525252] uppercase">PORT</div>
+                <div className="text-xs font-black">
+                  {selectedProvCoastal ? `LV.${selectedProv.navalPort ?? 0}/5` : 'INLAND'}
+                </div>
               </div>
-              <div className="p-2">
-                <div className="text-[9px] font-bold text-[#525252] uppercase">AIRBASE</div>
-                <div className="text-sm font-black">{selectedProv.hasAirbase ? 'YES' : 'NO'}</div>
+              <div className="p-1.5">
+                <div className="text-[8.5px] font-bold text-[#525252] uppercase">DEPOT</div>
+                <div className="text-xs font-black">{selectedProv.supplyDepot ? 'ACTIVE' : 'NO'}</div>
               </div>
             </div>
 
@@ -1662,18 +1804,6 @@ export const StrategicView: React.FC = () => {
               <div className="space-y-1.5">
                 <div className="grid grid-cols-3 gap-1">
                   <button
-                    disabled={!canBuildFactory}
-                    onClick={() => {
-                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'factory')) {
-                        audioService.playOrder();
-                        bumpRev();
-                      }
-                    }}
-                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
-                  >
-                    +FAC {BUILD_COSTS.factory.ic}
-                  </button>
-                  <button
                     disabled={!canBuildFort}
                     onClick={() => {
                       if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'fort')) {
@@ -1681,21 +1811,35 @@ export const StrategicView: React.FC = () => {
                         bumpRev();
                       }
                     }}
-                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
+                    className="py-1.5 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[9.5px] font-bold cursor-pointer"
                   >
-                    +FRT {BUILD_COSTS.fort.ic}
+                    +FRT {PROVINCE_BUILD_COSTS.fort.ic}
                   </button>
                   <button
-                    disabled={!canBuildAirbase}
+                    disabled={!canBuildNavalPort}
                     onClick={() => {
-                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'airbase')) {
+                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'naval_port')) {
                         audioService.playOrder();
                         bumpRev();
                       }
                     }}
-                    className="py-2 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[10px] font-bold cursor-pointer"
+                    title={selectedProvCoastal ? 'Expand Coastal Naval Port (Lv.3+ acts as Supply Hub)' : 'Coastal provinces only'}
+                    className="py-1.5 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[9.5px] font-bold cursor-pointer"
                   >
-                    +AIR {BUILD_COSTS.airbase.ic}
+                    +PORT {PROVINCE_BUILD_COSTS.naval_port.ic}
+                  </button>
+                  <button
+                    disabled={!canBuildSupplyDepot}
+                    onClick={() => {
+                      if (buildInProvince(strategic, strategic.playerFaction, selectedProv.id, 'supply_depot')) {
+                        audioService.playOrder();
+                        bumpRev();
+                      }
+                    }}
+                    title="Construct Province Supply Depot Hub"
+                    className="py-1.5 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-white disabled:opacity-30 font-mono-num text-[9.5px] font-bold cursor-pointer"
+                  >
+                    +DEPOT {PROVINCE_BUILD_COSTS.supply_depot.ic}
                   </button>
                 </div>
 
@@ -2072,6 +2216,10 @@ export const StrategicView: React.FC = () => {
         />
       )}
 
+      {strategic.activePeaceConference && (
+        <PeaceConferenceModal strategic={strategic} />
+      )}
+
       {strategic.campaignOutcome && !strategic.campaignOutcome.dismissed && (
         <CampaignChronicleModal
           state={strategic}
@@ -2093,21 +2241,23 @@ export const StrategicView: React.FC = () => {
         />
       )}
 
-      {/* SWISS CARTOGRAPHIC HOVER PROVINCE TOOLTIP (Desktop) */}
+      {/* SWISS CARTOGRAPHIC HOVER PROVINCE + STATE TOOLTIP (Desktop) */}
       {hoverTip && (() => {
         const hp = strategic.provinces[hoverTip.pid];
         const hTpl = PROVINCE_BY_ID.get(hoverTip.pid);
         if (!hp || !hTpl) return null;
+        const hStateTpl = STATE_BY_ID.get(hTpl.stateId);
+        const hStateRt = strategic.states?.[hTpl.stateId];
         const ownerDef = FACTIONS[hp.owner];
         const blocId = strategic.factions[hp.owner]?.blocId ?? 'NON_ALIGNED';
         const coreId = getProvinceCoreOwner(hp.id);
         const isNonCore = Boolean(coreId && hp.owner !== coreId);
         return (
           <div
-            className="hidden md:block fixed z-30 pointer-events-none border-2 border-[#111111] bg-[#FAFAF7] px-2.5 py-2 text-[#111111] max-w-[240px]"
+            className="hidden md:block fixed z-30 pointer-events-none border-2 border-[#111111] bg-[#FAFAF7] px-2.5 py-2 text-[#111111] max-w-[260px]"
             style={{
-              left: Math.min(window.innerWidth - 255, hoverTip.x + 16),
-              top: Math.min(window.innerHeight - 125, hoverTip.y + 16),
+              left: Math.min(window.innerWidth - 275, hoverTip.x + 16),
+              top: Math.min(window.innerHeight - 140, hoverTip.y + 16),
             }}
           >
             <div className="flex items-center justify-between gap-2 border-b border-[#111111]/20 pb-1">
@@ -2120,18 +2270,26 @@ export const StrategicView: React.FC = () => {
                   {tText(hTpl.name, lang)}
                 </span>
               </div>
-              <span className="font-mono-num text-[9px] font-black bg-[#111111] text-[#FAFAF7] px-1">
+              <span className="font-mono-num text-[9px] font-black bg-[#111111] text-[#FAFAF7] px-1 shrink-0">
                 {hp.vp} VP
               </span>
             </div>
-            <div className="font-mono-num text-[9px] text-[#525252] mt-1 flex items-center justify-between gap-2">
+            {hStateTpl && (
+              <div className="font-mono-num text-[9px] font-bold text-[#1B3B6F] mt-0.5 truncate uppercase">
+                {lang === 'th' ? 'รัฐ' : 'STATE'}: {tText(hStateTpl.name, lang)}
+                {hTpl.isTreatyPort ? ' • TREATY PORT' : ''}
+              </div>
+            )}
+            <div className="font-mono-num text-[9px] text-[#525252] mt-0.5 flex items-center justify-between gap-2">
               <span className="truncate">
                 {ownerDef ? tText(ownerDef.shortName, lang) : hp.owner} • {blocId.replace(/_/g, ' ')}
               </span>
               <span className="uppercase font-bold">{hp.biome}</span>
             </div>
-            <div className="font-mono-num text-[9px] font-bold mt-0.5 text-[#1B3B6F]">
-              FAC:{hp.factories} • FRT:{hp.forts} • IC:{hp.baseIndustry}
+            <div className="font-mono-num text-[9px] font-bold mt-0.5 text-[#111111]">
+              {hStateRt
+                ? `CIV:${hStateRt.civFactories} MIL:${hStateRt.milFactories} INF:${hStateRt.infrastructure} • FRT:${hp.forts}`
+                : `FAC:${hp.factories} • FRT:${hp.forts} • IC:${hp.baseIndustry}`}
             </div>
             {isNonCore && (
               <div className="font-mono-num text-[9px] font-black mt-0.5 text-[#D92B2B] uppercase">

@@ -29,6 +29,7 @@ import { audioService } from '../services/audioService';
 import { listSaveSlots } from '../services/saveService';
 import { listTacticalSaves, loadTacticalBattle } from '../services/tacticalSaveService';
 import { getAppVersion, isNativeAndroid } from '../services/platformService';
+import { VersionBadgeButton } from './ChangelogModal';
 import { LATEST_APK_DOWNLOAD_URL } from '../services/updateService';
 
 const FLASHPOINTS: Array<
@@ -200,9 +201,7 @@ export const HomePage: React.FC = () => {
               alt="FuyukiVerse"
               className="h-6 sm:h-7 object-contain hidden sm:block shrink-0"
             />
-            <span className="font-mono-num text-[10px] font-bold uppercase tracking-[0.14em] px-2 py-0.5 bg-[#111111] text-[#FAFAF7] shrink-0">
-              1935 • v{appVersion}
-            </span>
+            <VersionBadgeButton prefix="1935" variant="dark" showDate />
           </div>
 
           <nav className="hidden lg:flex items-center gap-5 text-[11px] font-bold uppercase tracking-[0.14em] text-[#333333]">
@@ -840,8 +839,9 @@ export const HomePage: React.FC = () => {
               <div className="font-display text-sm font-black uppercase tracking-tight">
                 {tText(UI_STRINGS.gameTitle, lang)}
               </div>
-              <div className="font-mono-num text-[10px] text-[#AAAAAA] uppercase mt-0.5">
-                FUYUKIVERSE A003 SEASON 6 • CODENAME RRR • BUILD v{appVersion}
+              <div className="flex flex-wrap items-center gap-2 font-mono-num text-[10px] text-[#AAAAAA] uppercase mt-0.5">
+                <span>FUYUKIVERSE A003 SEASON 6 • CODENAME RRR</span>
+                <VersionBadgeButton variant="inline" showDate className="text-[#FAFAF7]" />
               </div>
             </div>
           </div>

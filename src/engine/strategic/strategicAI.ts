@@ -1,11 +1,12 @@
 import { ALL_FACTION_IDS, FACTIONS, FactionId } from '../../data/factions';
-import { PROVINCE_BY_ID } from '../../data/worldMap';
+import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../../data/worldMap';
 import { TECH_TREE } from '../../data/techTree';
 import { ArmyGroup, ProvinceState, StrategicState, relationKey } from './types';
 import {
   BRIGADES_PER_DIVISION,
   autoAssignTheaters,
   buildInProvince,
+  buildInState,
   buildStrategicAirWing,
   buildStrategicFleet,
   computeFactionUpkeep,
@@ -14,9 +15,10 @@ import {
   demobilizeSurplusBrigades,
   ensureFactionCommandStructure,
   getArmyTotalBrigades,
+  getFastProvinceArray,
   getProvinceCoreOwner,
   getRelation,
-  isProvinceCore,
+  isTruceActive,
   orderArmyMove,
   orderFleetMove,
   pacifyProvince,
@@ -241,6 +243,7 @@ function runAutonomousBotDiplomacy(
       for (const nid of neighbors) {
         if (nid === state.playerFaction && state.observeMode) continue;
         if (getRelation(state, fid, nid) !== 'neutral') continue;
+        if (isTruceActive(state, fid, nid)) continue;
         if ((ownedByFaction.get(nid)?.length ?? 0) === 0) continue;
 
         const targetDef = FACTIONS[nid];
@@ -275,9 +278,9 @@ function runAutonomousBotDiplomacy(
 }
 
 /**
- * Frontline-aware O(P + A) Strategic AI across all 54 nations and 1,787 provinces.
+ * Frontline-aware O(P + A) Strategic AI across all 54 nations and 10,986 provinces / 842 states.
  * Enforces fiscal upkeep discipline, Force Limit compliance, autonomous bot diplomacy,
- * mandatory <=24-div Army consolidation, and Strategic Theater auto-assignment.
+ * HOI4 State vs Province construction, mandatory <=24-div Army consolidation, and Theater staff automation.
  */
 export function runStrategicAI(
   state: StrategicState,
@@ -293,51 +296,66 @@ export function runStrategicAI(
 
   const ownedByFaction = new Map<FactionId, ProvinceState[]>();
   const frontlineByFaction = new Map<FactionId, ProvinceState[]>();
+  const restlessByFaction = new Map<FactionId, ProvinceState[]>();
   const neighborsByFaction = new Map<FactionId, Set<FactionId>>();
   const armiesByProvince = new Map<string, ArmyGroup[]>();
   const strengthByFaction = new Map<FactionId, number>();
+  const provArr = getFastProvinceArray(state);
 
-  for (const prov of Object.values(state.provinces)) {
-    let list = ownedByFaction.get(prov.owner);
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const prov = provArr[i];
+    if (!prov) continue;
+    const tpl = WORLD_PROVINCES[i];
+    const owner = prov.owner;
+
+    let list = ownedByFaction.get(owner);
     if (!list) {
       list = [];
-      ownedByFaction.set(prov.owner, list);
+      ownedByFaction.set(owner, list);
     }
     list.push(prov);
 
-    const tpl = PROVINCE_BY_ID.get(prov.id);
-    if (tpl) {
-      let touchesEnemy = false;
-      for (const nid of tpl.neighbors) {
-        const np = state.provinces[nid];
-        if (!np || np.owner === prov.owner) continue;
-        let nbSet = neighborsByFaction.get(prov.owner);
-        if (!nbSet) {
-          nbSet = new Set();
-          neighborsByFaction.set(prov.owner, nbSet);
-        }
-        nbSet.add(np.owner);
-        if (getRelation(state, prov.owner, np.owner) === 'war') {
+    if (owner !== tpl.owner && (prov.resistance ?? 0) >= 45) {
+      let rl = restlessByFaction.get(owner);
+      if (!rl) {
+        rl = [];
+        restlessByFaction.set(owner, rl);
+      }
+      rl.push(prov);
+    }
+
+    let touchesEnemy = false;
+    const nbs = tpl.neighborIndices;
+    for (let k = 0; k < nbs.length; k++) {
+      const np = provArr[nbs[k]];
+      if (!np || np.owner === owner) continue;
+      let nbSet = neighborsByFaction.get(owner);
+      if (!nbSet) {
+        nbSet = new Set();
+        neighborsByFaction.set(owner, nbSet);
+      }
+      nbSet.add(np.owner);
+      if (getRelation(state, owner, np.owner) === 'war') {
+        touchesEnemy = true;
+      }
+    }
+    if (!touchesEnemy) {
+      const seas = tpl.seaLinkIndices;
+      for (let k = 0; k < seas.length; k++) {
+        const np = provArr[seas[k]];
+        if (np && np.owner !== owner && getRelation(state, owner, np.owner) === 'war') {
           touchesEnemy = true;
+          break;
         }
       }
-      if (!touchesEnemy) {
-        for (const nid of tpl.seaLinks) {
-          const np = state.provinces[nid];
-          if (np && getRelation(state, prov.owner, np.owner) === 'war') {
-            touchesEnemy = true;
-            break;
-          }
-        }
+    }
+    if (touchesEnemy) {
+      let fl = frontlineByFaction.get(owner);
+      if (!fl) {
+        fl = [];
+        frontlineByFaction.set(owner, fl);
       }
-      if (touchesEnemy) {
-        let fl = frontlineByFaction.get(prov.owner);
-        if (!fl) {
-          fl = [];
-          frontlineByFaction.set(prov.owner, fl);
-        }
-        fl.push(prov);
-      }
+      fl.push(prov);
     }
   }
 
@@ -351,7 +369,7 @@ export function runStrategicAI(
   // 0. Autonomous Bot Diplomacy (Wars + Bloc Call-to-Arms, Invites, Lend-Lease, Ceasefires)
   runAutonomousBotDiplomacy(state, ownedByFaction, neighborsByFaction, strengthByFaction);
 
-  // 1. Fiscal Discipline, Peacetime Demobilization, Infrastructure, Research & Controlled Recruitment
+  // 1. Fiscal Discipline, Peacetime Demobilization, State/Province Construction, Research & Controlled Recruitment
   for (const fid of ALL_FACTION_IDS) {
     if (fid === state.playerFaction) continue;
     const fac = state.factions[fid];
@@ -362,9 +380,31 @@ export function runStrategicAI(
     const netIc = fac.lastNetIncome?.ic ?? 2;
     const netOil = fac.lastNetIncome?.oil ?? 1;
 
-    // Mandatory same-province consolidation BEFORE recruitment or movement (eliminates 40-stack pileups)
+    // Mandatory same-province consolidation BEFORE recruitment or movement (eliminates stack pileups)
     consolidateProvinceArmies(state, fid);
     ensureFactionCommandStructure(state, fid);
+
+    // If 4+ full-cap idle armies still sit on one tile, spread excess stacks across neighboring friendly provinces
+    const idleByProv = new Map<string, ArmyGroup[]>();
+    for (const a of state.armies) {
+      if (a.factionId !== fid || a.targetProvinceId) continue;
+      const list = idleByProv.get(a.provinceId);
+      if (list) list.push(a);
+      else idleByProv.set(a.provinceId, [a]);
+    }
+    for (const [pid, list] of idleByProv) {
+      if (list.length <= 3) continue;
+      const tpl = PROVINCE_BY_ID.get(pid);
+      if (!tpl) continue;
+      const friendlyNeighbors = tpl.neighbors.filter(
+        (nb) => state.provinces[nb]?.owner === fid && (idleByProv.get(nb)?.length ?? 0) < 2
+      );
+      if (friendlyNeighbors.length === 0) continue;
+      for (let i = 3; i < list.length; i++) {
+        const dest = friendlyNeighbors[(i - 3) % friendlyNeighbors.length];
+        orderArmyMove(state, list[i].id, dest);
+      }
+    }
 
     // Research (avoid bankrupting IC when in deficit)
     if (!fac.activeResearch && !upkeep.inDeficit) {
@@ -380,9 +420,8 @@ export function runStrategicAI(
 
     // Military Police pacification sweep on restless non-core provinces when holding spare PP & MP
     if (!upkeep.inDeficit && fac.resources.politicalPower >= 45 && fac.resources.manpower >= 60) {
-      const restlessProv = ownedProvs.find(
-        (p) => !isProvinceCore(p) && (p.resistance ?? 0) >= 48
-      );
+      const restlessList = restlessByFaction.get(fid);
+      const restlessProv = restlessList?.find((p) => (p.resistance ?? 0) >= 48);
       if (restlessProv) {
         pacifyProvince(state, fid, restlessProv.id);
       }
@@ -422,18 +461,42 @@ export function runStrategicAI(
         if (!recruited && recruitTarget.forts < 3 && difficulty !== 'recruit') {
           buildInProvince(state, fid, recruitTarget.id, 'fort');
         }
-      } else if (!upkeep.inDeficit && fac.resources.industry >= 160 && recruitTarget.forts < 4) {
-        buildInProvince(state, fid, recruitTarget.id, 'fort');
+      } else if (!upkeep.inDeficit && fac.resources.industry >= 160) {
+        const stId = recruitTarget.stateId ?? PROVINCE_BY_ID.get(recruitTarget.id)?.stateId;
+        const stRt = stId ? state.states?.[stId] : undefined;
+        if (stId && stRt && stRt.controller === fid && stRt.antiAir < 2 && Math.floor(state.day) % 6 === 0) {
+          buildInState(state, fid, stId, 'anti_air');
+        } else if (recruitTarget.forts < 4) {
+          buildInProvince(state, fid, recruitTarget.id, 'fort');
+        } else if (!recruitTarget.supplyDepot && recruitTarget.vp >= 3) {
+          buildInProvince(state, fid, recruitTarget.id, 'supply_depot');
+        }
       }
     } else if (fac.resources.industry > profile.icBuildThreshold + 30) {
       const targetProv = ownedProvs[Math.floor(state.day) % ownedProvs.length];
-      if (targetProv.factories < 6) {
-        buildInProvince(state, fid, targetProv.id, 'factory');
-      } else if (!targetProv.hasAirbase && targetProv.vp >= 3) {
-        buildInProvince(state, fid, targetProv.id, 'airbase');
-      } else if (targetProv.forts < 3) {
-        buildInProvince(state, fid, targetProv.id, 'fort');
-      } else if (canSustainNewTroops) {
+      const stId = targetProv.stateId ?? PROVINCE_BY_ID.get(targetProv.id)?.stateId;
+      const stRt = stId ? state.states?.[stId] : undefined;
+      let built = false;
+      if (stId && stRt && stRt.controller === fid) {
+        if (netOil < 2 && stRt.fuelRefinery < 2) {
+          built = buildInState(state, fid, stId, 'fuel_refinery');
+        } else if (stRt.civFactories < 5) {
+          built = buildInState(state, fid, stId, 'civ_factory');
+        } else if (stRt.milFactories < 4) {
+          built = buildInState(state, fid, stId, 'mil_factory');
+        } else if (stRt.infrastructure < 4) {
+          built = buildInState(state, fid, stId, 'infrastructure');
+        } else if (stRt.airbaseLevel < 2) {
+          built = buildInState(state, fid, stId, 'airbase');
+        }
+      }
+      if (!built && isCoastalProvince(targetProv.id) && (targetProv.navalPort ?? 0) < 3) {
+        built = buildInProvince(state, fid, targetProv.id, 'naval_port');
+      }
+      if (!built && targetProv.forts < 2) {
+        built = buildInProvince(state, fid, targetProv.id, 'fort');
+      }
+      if (!built && canSustainNewTroops) {
         const template = fac.resources.oil > 160 && netOil >= 1.0 ? 'armor' : 'infantry';
         recruitBrigade(state, fid, targetProv.id, template);
       }
@@ -571,23 +634,35 @@ export function runStrategicAI(
       continue;
     }
 
-    // Redeploy idle interior armies toward active frontline provinces or restless non-core garrisons
+    // Redeploy idle interior armies toward geographically NEAREST active frontline province or restless non-core garrison
     if (profile.redeployInterior) {
       const frontProvs = frontlineByFaction.get(army.factionId);
       if (frontProvs && frontProvs.length > 0 && !frontProvs.some((p) => p.id === army.provinceId)) {
-        const targetFront =
-          frontProvs.find((p) => !(armiesByProvince.get(p.id)?.some((a) => a.factionId === army.factionId))) ??
-          frontProvs[Math.floor(state.day + getArmyTotalBrigades(army)) % frontProvs.length];
-        if (targetFront) {
-          orderArmyMove(state, army.id, targetFront.id);
+        let bestFront: ProvinceState | null = null;
+        let bestDistSq = Infinity;
+        const step = Math.max(1, Math.floor(frontProvs.length / 40));
+        for (let fi = 0; fi < frontProvs.length; fi += step) {
+          const fp = frontProvs[fi];
+          const ft = PROVINCE_BY_ID.get(fp.id);
+          if (!ft) continue;
+          const dx = ft.x - tpl.x;
+          const dy = ft.y - tpl.y;
+          const dSq = dx * dx + dy * dy;
+          const hasMine = armiesByProvince.get(fp.id)?.some((a) => a.factionId === army.factionId);
+          const weighted = hasMine ? dSq * 1.6 : dSq;
+          if (weighted < bestDistSq) {
+            bestDistSq = weighted;
+            bestFront = fp;
+          }
+        }
+        // Only issue long-range redeploy if within reasonable theatre range (~550px map units)
+        if (bestFront && bestDistSq < 550 * 550) {
+          orderArmyMove(state, army.id, bestFront.id);
         }
       } else if (!frontProvs || frontProvs.length === 0) {
-        const myOwned = ownedByFaction.get(army.factionId) ?? [];
-        const unrestTarget = myOwned.find(
-          (p) =>
-            !isProvinceCore(p) &&
-            (p.resistance ?? 0) >= 45 &&
-            !(armiesByProvince.get(p.id)?.some((a) => a.factionId === army.factionId))
+        const restlessList = restlessByFaction.get(army.factionId);
+        const unrestTarget = restlessList?.find(
+          (p) => !(armiesByProvince.get(p.id)?.some((a) => a.factionId === army.factionId))
         );
         if (unrestTarget && unrestTarget.id !== army.provinceId) {
           orderArmyMove(state, army.id, unrestTarget.id);

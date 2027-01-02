@@ -4,13 +4,29 @@ import type { Language } from '../data/i18n';
 import { SPECIAL_CHARACTERS } from '../data/characters';
 import { TECH_TREE } from '../data/techTree';
 import { BiomeType, PROVINCE_BY_ID, WORLD_PROVINCES } from '../data/worldMap';
-import type { ArmyGroup, StrategicState } from '../engine/strategic/types';
+import type {
+  ArmyGroup,
+  ProvinceBuildingKind,
+  StateBuildingKind,
+  StrategicState,
+} from '../engine/strategic/types';
 import {
   applyBattleOutcomeToStrategic,
+  buildInProvince,
+  buildInState,
   createInitialStrategicState,
   getSupportingNavalAndAirForProvince,
   sanitizeAndMigrateStrategicState,
 } from '../engine/strategic/strategicEngine';
+import {
+  PeaceDemandDraft,
+  addPeaceDemand,
+  evaluateBilateralTreaty,
+  executePeaceTreaty,
+  openBilateralPeaceConference,
+  removePeaceDemand,
+  stepPeaceConferenceRound,
+} from '../engine/strategic/peaceConference';
 import { getFactionCombatModifiers } from '../engine/strategic/autoResolve';
 import type {
   TacticalBattleConfig as BaseTacticalBattleConfig,
@@ -264,6 +280,7 @@ export interface GameStore {
   volumes: AudioVolumes;
   settingsOpen: boolean;
   fieldManualOpen: boolean;
+  changelogOpen: boolean;
   dispatchTransition: DispatchTransition | null;
 
   strategic: StrategicState | null;
@@ -288,6 +305,7 @@ export interface GameStore {
   setAudioVolumes: (volumes: Partial<AudioVolumes>) => void;
   setSettingsOpen: (open: boolean) => void;
   setFieldManualOpen: (open: boolean) => void;
+  setChangelogOpen: (open: boolean) => void;
   clearDispatchTransition: () => void;
   setAnnihilationHubTab: (tab: AnnihilationHubTab) => void;
 
@@ -299,6 +317,15 @@ export interface GameStore {
   setSelectedAirWing: (wid: string | null) => void;
   setMapMode: (mode: StrategicMapMode) => void;
   bumpRev: () => void;
+
+  buildInStateAction: (stateId: string, kind: StateBuildingKind) => boolean;
+  buildInProvinceAction: (provinceId: string, kind: ProvinceBuildingKind) => boolean;
+  openBilateralPeace: (targetFaction: FactionId) => boolean;
+  addPeaceDemandAction: (draft: PeaceDemandDraft) => { ok: boolean; errorEn?: string; errorTh?: string };
+  removePeaceDemandAction: (demandId: string) => boolean;
+  stepPeaceRoundAction: () => void;
+  signPeaceTreatyAction: () => { ok: boolean; summaryEn?: string; summaryTh?: string };
+  cancelPeaceConferenceAction: () => void;
 
   enterPendingIsometricBattle: () => void;
   startSkirmishBattle: (
@@ -346,6 +373,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     volumes: initialSettings.volumes,
     settingsOpen: false,
     fieldManualOpen: false,
+    changelogOpen: false,
     dispatchTransition: null,
 
     strategic: null,
@@ -404,6 +432,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
     setSettingsOpen: (open) => set({ settingsOpen: open }),
     setFieldManualOpen: (open) => set({ fieldManualOpen: open }),
+    setChangelogOpen: (open) => set({ changelogOpen: open }),
     clearDispatchTransition: () => set({ dispatchTransition: null }),
     setAnnihilationHubTab: (annihilationHubTab) => set({ annihilationHubTab }),
     resumeSavedTacticalBattle: (savedState) => {
@@ -449,6 +478,86 @@ export const useGameStore = create<GameStore>((set, get) => {
     setSelectedAirWing: (wid) => set({ selectedAirWingId: wid }),
     setMapMode: (mode) => set({ mapMode: mode }),
     bumpRev: () => set((s) => ({ rev: s.rev + 1 })),
+
+    buildInStateAction: (stateId, kind) => {
+      const st = get().strategic;
+      if (!st) return false;
+      const ok = buildInState(st, st.playerFaction, stateId, kind);
+      if (ok) set((s) => ({ rev: s.rev + 1 }));
+      return ok;
+    },
+
+    buildInProvinceAction: (provinceId, kind) => {
+      const st = get().strategic;
+      if (!st) return false;
+      const ok = buildInProvince(st, st.playerFaction, provinceId, kind);
+      if (ok) set((s) => ({ rev: s.rev + 1 }));
+      return ok;
+    },
+
+    openBilateralPeace: (targetFaction) => {
+      const st = get().strategic;
+      if (!st) return false;
+      const conf = openBilateralPeaceConference(st, st.playerFaction, targetFaction);
+      if (!conf) return false;
+      set((s) => ({ rev: s.rev + 1 }));
+      return true;
+    },
+
+    addPeaceDemandAction: (draft) => {
+      const st = get().strategic;
+      const conf = st?.activePeaceConference;
+      if (!st || !conf) return { ok: false, errorEn: 'No active peace conference.', errorTh: 'ไม่มีการประชุมสันติภาพที่เปิดอยู่' };
+      const res = addPeaceDemand(st, conf, draft);
+      if (res.ok) set((s) => ({ rev: s.rev + 1 }));
+      return res;
+    },
+
+    removePeaceDemandAction: (demandId) => {
+      const st = get().strategic;
+      const conf = st?.activePeaceConference;
+      if (!st || !conf) return false;
+      const ok = removePeaceDemand(conf, demandId);
+      if (ok) set((s) => ({ rev: s.rev + 1 }));
+      return ok;
+    },
+
+    stepPeaceRoundAction: () => {
+      const st = get().strategic;
+      const conf = st?.activePeaceConference;
+      if (!st || !conf) return;
+      stepPeaceConferenceRound(st, conf, false);
+      set((s) => ({ rev: s.rev + 1 }));
+    },
+
+    signPeaceTreatyAction: () => {
+      const st = get().strategic;
+      const conf = st?.activePeaceConference;
+      if (!st || !conf) return { ok: false };
+      if (conf.mode === 'bilateral') {
+        const evalRes = evaluateBilateralTreaty(st, conf);
+        if (!evalRes.accepted) {
+          return {
+            ok: false,
+            summaryEn: `Opponent rejected the treaty (score ${evalRes.score} < 0). Reduce demands or add concessions.`,
+            summaryTh: `ฝ่ายตรงข้ามปฏิเสธสนธิสัญญา (คะแนน ${evalRes.score} < 0) กรุณาลดข้อเรียกร้องหรือเพิ่มข้อแลกเปลี่ยน`,
+          };
+        }
+      }
+      const res = executePeaceTreaty(st, conf);
+      set((s) => ({ rev: s.rev + 1 }));
+      return { ok: true, summaryEn: res.summaryEn, summaryTh: res.summaryTh };
+    },
+
+    cancelPeaceConferenceAction: () => {
+      const st = get().strategic;
+      if (!st || !st.activePeaceConference) return;
+      // Only bilateral mid-war negotiations can be cancelled without signing; capitulation conferences require settlement
+      if (st.activePeaceConference.mode === 'bilateral') {
+        st.activePeaceConference = null;
+        set((s) => ({ rev: s.rev + 1 }));
+      }
+    },
 
     enterPendingIsometricBattle: () => {
       const st = get().strategic;

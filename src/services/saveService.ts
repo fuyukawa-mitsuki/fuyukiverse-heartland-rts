@@ -7,6 +7,7 @@ import type {
   NewsEntry,
   PendingBattle,
   ProvinceState,
+  StateRuntime,
   StrategicAirWing,
   StrategicFleet,
   StrategicState,
@@ -71,13 +72,27 @@ export interface ExportCampaignResult {
   error?: string;
 }
 
-// Compact v2 self-contained packed province & faction format (~6x smaller than raw JSON,
+// Compact self-contained packed province & faction format (~6x smaller than raw JSON,
 // zero runtime dependency on generatedProvinces.json so Homepage/TitleScreen stays lightweight!)
 interface CompactProvincesV2 {
   o: string[]; // owner palette
   b: BiomeType[]; // biome palette
   p: string; // semicolon-separated prefix-compressed records
 }
+
+type CompactStateTuple = [
+  FactionId, // 0: controller
+  FactionId, // 1: coreOwner
+  number, // 2: civFactories
+  number, // 3: milFactories
+  number, // 4: infrastructure
+  number, // 5: airbaseLevel
+  number, // 6: antiAir
+  number, // 7: fuelRefinery
+  number?, // 8: dmzUntilDay
+  (FactionId | null)?, // 9: reparationsTo
+  number?, // 10: reparationsUntilDay
+];
 
 type CompactFactionTuple = [
   BlocId,
@@ -90,6 +105,7 @@ type CompactFactionTuple = [
   string[]?, // activeCharacterIds (omitted when empty)
   number?, // stability (default 82)
   number?, // deficitDays (default 0)
+  (FactionId | null)?, // puppetOf (default null)
 ];
 
 type CompactArmyTuple = [
@@ -136,11 +152,12 @@ type CompactAirWingTuple = [
 ];
 
 interface CompactStrategicStateV2 {
-  v: 2;
+  v: 2 | 3;
   day: number;
   playerFaction: FactionId;
   speed: 0 | 1 | 2 | 4;
   provinces: CompactProvincesV2;
+  states?: Record<string, CompactStateTuple>;
   factions: Record<FactionId, CompactFactionTuple>;
   armies: Array<CompactArmyTuple | ArmyGroup>;
   relations: Record<string, 'war' | 'ally' | 'neutral'>;
@@ -150,6 +167,9 @@ interface CompactStrategicStateV2 {
   newsLog: NewsEntry[];
   nextId: number;
   lendLeaseCooldowns?: Record<string, number>;
+  truces?: Record<string, number>;
+  warScores?: Record<string, number>;
+  puppets?: Record<string, FactionId>;
   campaignOutcome?: StrategicState['campaignOutcome'];
   battlesWon?: number;
   battlesLost?: number;
@@ -169,7 +189,7 @@ interface StoredSlotEnvelope {
   savedAt: string;
   playerFaction: FactionId;
   day: number;
-  v?: 2;
+  v?: 2 | 3;
   packedState?: CompactStrategicStateV2;
   state?: StrategicState;
 }
@@ -236,13 +256,17 @@ function packProvincesV2(provinces: Record<string, ProvinceState>): CompactProvi
 
     const resVal = typeof p.resistance === 'number' && p.resistance > 0 ? Math.round(p.resistance) : 0;
     const cmpVal = typeof p.compliance === 'number' && p.compliance > 0 ? Math.round(p.compliance) : 0;
+    const npVal = typeof p.navalPort === 'number' && p.navalPort > 0 ? Math.round(p.navalPort) : 0;
+    const sdVal = p.supplyDepot ? 1 : 0;
 
-    const tail =
-      resVal > 0 || cmpVal > 0
-        ? `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0},${resVal},${cmpVal}`
-        : p.factories !== 0 || p.forts !== 0 || p.hasAirbase
-          ? `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0}`
-          : '';
+    let tail = '';
+    if (npVal > 0 || sdVal > 0) {
+      tail = `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0},${resVal},${cmpVal},${npVal},${sdVal}`;
+    } else if (resVal > 0 || cmpVal > 0) {
+      tail = `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0},${resVal},${cmpVal}`;
+    } else if (p.factories !== 0 || p.forts !== 0 || p.hasAirbase) {
+      tail = `,${p.factories},${p.forts},${p.hasAirbase ? 1 : 0}`;
+    }
 
     entries.push(
       `${idTok},${oIdx.toString(36)},${bIdx},${p.vp},${p.baseIndustry},${p.baseManpower},${p.baseOil}${tail}`
@@ -299,6 +323,8 @@ function unpackProvincesV2(packed: unknown): Record<string, ProvinceState> | nul
     const hasAirbase = parts.length > 9 ? parts[9] === '1' : false;
     const resistance = parts.length > 10 ? Number(parts[10]) : 0;
     const compliance = parts.length > 11 ? Number(parts[11]) : 0;
+    const navalPort = parts.length > 12 ? Number(parts[12]) : 0;
+    const supplyDepot = parts.length > 13 ? parts[13] === '1' : false;
 
     if (
       !Number.isFinite(vp) ||
@@ -329,10 +355,107 @@ function unpackProvincesV2(packed: unknown): Record<string, ProvinceState> | nul
     if (Number.isFinite(compliance) && compliance > 0) {
       prov.compliance = Math.min(100, Math.max(0, compliance));
     }
+    if (Number.isFinite(navalPort) && navalPort > 0) {
+      prov.navalPort = Math.min(5, Math.max(0, Math.round(navalPort)));
+    }
+    if (supplyDepot) {
+      prov.supplyDepot = true;
+    }
     result[id] = prov;
   }
 
   return Object.keys(result).length > 0 ? result : null;
+}
+
+function packStatesV3(states?: Record<string, StateRuntime>): Record<string, CompactStateTuple> | undefined {
+  if (!states) return undefined;
+  const out: Record<string, CompactStateTuple> = {};
+  let count = 0;
+  for (const [sid, s] of Object.entries(states)) {
+    if (!s) continue;
+    const tuple: CompactStateTuple = [
+      s.controller,
+      s.coreOwner,
+      s.civFactories,
+      s.milFactories,
+      s.infrastructure,
+      s.airbaseLevel,
+      s.antiAir,
+      s.fuelRefinery,
+    ];
+    const hasRep = Boolean(s.reparationsTo && typeof s.reparationsUntilDay === 'number' && s.reparationsUntilDay > 0);
+    const hasDmz = typeof s.dmzUntilDay === 'number' && s.dmzUntilDay > 0;
+    if (hasDmz || hasRep) {
+      tuple.push(hasDmz ? s.dmzUntilDay! : 0);
+    }
+    if (hasRep) {
+      tuple.push(s.reparationsTo ?? null);
+      tuple.push(s.reparationsUntilDay ?? 0);
+    }
+    out[sid] = tuple;
+    count++;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function unpackStatesV3(raw: unknown): Record<string, StateRuntime> | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const out: Record<string, StateRuntime> = {};
+  let count = 0;
+  for (const [sid, val] of Object.entries(raw)) {
+    if (Array.isArray(val) && val.length >= 8) {
+      const [
+        controller,
+        coreOwner,
+        civ,
+        mil,
+        infra,
+        air,
+        aa,
+        ref,
+        dmzUntilDay,
+        reparationsTo,
+        reparationsUntilDay,
+      ] = val;
+      if (typeof controller !== 'string' || typeof coreOwner !== 'string') continue;
+      const st: StateRuntime = {
+        id: sid,
+        controller: controller as FactionId,
+        coreOwner: coreOwner as FactionId,
+        civFactories: isFiniteNum(civ) ? Math.max(0, Math.round(civ)) : 0,
+        milFactories: isFiniteNum(mil) ? Math.max(0, Math.round(mil)) : 0,
+        infrastructure: isFiniteNum(infra) ? Math.max(1, Math.min(5, Math.round(infra))) : 1,
+        airbaseLevel: isFiniteNum(air) ? Math.max(0, Math.min(5, Math.round(air))) : 0,
+        antiAir: isFiniteNum(aa) ? Math.max(0, Math.min(5, Math.round(aa))) : 0,
+        fuelRefinery: isFiniteNum(ref) ? Math.max(0, Math.min(3, Math.round(ref))) : 0,
+      };
+      if (isFiniteNum(dmzUntilDay) && dmzUntilDay > 0) st.dmzUntilDay = dmzUntilDay;
+      if (typeof reparationsTo === 'string' && reparationsTo.length > 0 && isFiniteNum(reparationsUntilDay) && reparationsUntilDay > 0) {
+        st.reparationsTo = reparationsTo as FactionId;
+        st.reparationsUntilDay = reparationsUntilDay;
+      }
+      out[sid] = st;
+      count++;
+    } else if (isPlainObject(val) && typeof val.controller === 'string' && typeof val.coreOwner === 'string') {
+      out[sid] = {
+        id: sid,
+        controller: val.controller as FactionId,
+        coreOwner: val.coreOwner as FactionId,
+        civFactories: isFiniteNum(val.civFactories) ? Math.max(0, Math.round(val.civFactories)) : 0,
+        milFactories: isFiniteNum(val.milFactories) ? Math.max(0, Math.round(val.milFactories)) : 0,
+        infrastructure: isFiniteNum(val.infrastructure) ? Math.max(1, Math.min(5, Math.round(val.infrastructure))) : 1,
+        airbaseLevel: isFiniteNum(val.airbaseLevel) ? Math.max(0, Math.min(5, Math.round(val.airbaseLevel))) : 0,
+        antiAir: isFiniteNum(val.antiAir) ? Math.max(0, Math.min(5, Math.round(val.antiAir))) : 0,
+        fuelRefinery: isFiniteNum(val.fuelRefinery) ? Math.max(0, Math.min(3, Math.round(val.fuelRefinery))) : 0,
+        ...(isFiniteNum(val.dmzUntilDay) && val.dmzUntilDay > 0 ? { dmzUntilDay: val.dmzUntilDay } : {}),
+        ...(typeof val.reparationsTo === 'string' && isFiniteNum(val.reparationsUntilDay)
+          ? { reparationsTo: val.reparationsTo as FactionId, reparationsUntilDay: val.reparationsUntilDay }
+          : {}),
+      };
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
 }
 
 function packFactionsV2(
@@ -348,25 +471,29 @@ function packFactionsV2(
       f.resources.oil,
       f.resources.politicalPower,
     ];
+    const hasPuppet = typeof f.puppetOf === 'string' && f.puppetOf.length > 0;
     const hasDeficit = typeof f.deficitDays === 'number' && f.deficitDays > 0;
     const hasStab = typeof f.stability === 'number' && f.stability !== 82;
     const hasChars = f.activeCharacterIds && f.activeCharacterIds.length > 0;
     const hasResearch = f.activeResearch !== null && f.activeResearch !== undefined;
     const hasTechs = f.unlockedTechs && f.unlockedTechs.length > 0;
-    if (hasTechs || hasResearch || hasChars || hasStab || hasDeficit) {
+    if (hasTechs || hasResearch || hasChars || hasStab || hasDeficit || hasPuppet) {
       tuple.push(hasTechs ? [...f.unlockedTechs] : []);
     }
-    if (hasResearch || hasChars || hasStab || hasDeficit) {
+    if (hasResearch || hasChars || hasStab || hasDeficit || hasPuppet) {
       tuple.push(hasResearch && f.activeResearch ? { ...f.activeResearch } : null);
     }
-    if (hasChars || hasStab || hasDeficit) {
+    if (hasChars || hasStab || hasDeficit || hasPuppet) {
       tuple.push(hasChars ? [...f.activeCharacterIds] : []);
     }
-    if (hasStab || hasDeficit) {
+    if (hasStab || hasDeficit || hasPuppet) {
       tuple.push(typeof f.stability === 'number' ? f.stability : 82);
     }
-    if (hasDeficit) {
+    if (hasDeficit || hasPuppet) {
       tuple.push(f.deficitDays ?? 0);
+    }
+    if (hasPuppet) {
+      tuple.push(f.puppetOf ?? null);
     }
     out[fid] = tuple;
   }
@@ -390,6 +517,7 @@ function unpackFactionsV2(raw: unknown): Record<FactionId, FactionRuntimeState> 
       activeCharacterIds,
       stability,
       deficitDays,
+      puppetOf,
     ] = val;
     if (
       typeof blocId !== 'string' ||
@@ -414,6 +542,7 @@ function unpackFactionsV2(raw: unknown): Record<FactionId, FactionRuntimeState> 
         : [],
       stability: isFiniteNum(stability) ? Math.max(0, Math.min(100, stability)) : 82,
       deficitDays: isFiniteNum(deficitDays) ? Math.max(0, deficitDays) : 0,
+      ...(typeof puppetOf === 'string' && puppetOf.length > 0 ? { puppetOf: puppetOf as FactionId } : {}),
     };
   }
 
@@ -480,12 +609,14 @@ function packArmiesV2(armies: ArmyGroup[]): CompactArmyTuple[] {
 }
 
 function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
+  const packedStates = packStatesV3(state.states);
   return {
-    v: 2,
+    v: packedStates ? 3 : 2,
     day: state.day,
     playerFaction: state.playerFaction,
     speed: state.speed,
     provinces: packProvincesV2(state.provinces),
+    ...(packedStates ? { states: packedStates } : {}),
     factions: packFactionsV2(state.factions),
     armies: packArmiesV2(state.armies),
     relations: { ...state.relations },
@@ -495,6 +626,9 @@ function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
     newsLog: state.newsLog.map((n) => ({ ...n })),
     nextId: state.nextId,
     ...(state.lendLeaseCooldowns ? { lendLeaseCooldowns: { ...state.lendLeaseCooldowns } } : {}),
+    ...(state.truces && Object.keys(state.truces).length > 0 ? { truces: { ...state.truces } } : {}),
+    ...(state.warScores && Object.keys(state.warScores).length > 0 ? { warScores: { ...state.warScores } } : {}),
+    ...(state.puppets && Object.keys(state.puppets).length > 0 ? { puppets: { ...state.puppets } } : {}),
     ...(state.campaignOutcome !== undefined ? { campaignOutcome: state.campaignOutcome ? { ...state.campaignOutcome } : null } : {}),
     ...(typeof state.battlesWon === 'number' ? { battlesWon: state.battlesWon } : {}),
     ...(typeof state.battlesLost === 'number' ? { battlesLost: state.battlesLost } : {}),
@@ -601,6 +735,12 @@ function validateProvincesMap(raw: unknown): Record<string, ProvinceState> | nul
     }
     if (isFiniteNum(val.compliance) && val.compliance > 0) {
       prov.compliance = Math.min(100, Math.max(0, val.compliance));
+    }
+    if (isFiniteNum(val.navalPort) && val.navalPort > 0) {
+      prov.navalPort = Math.min(5, Math.max(0, Math.round(val.navalPort)));
+    }
+    if (val.supplyDepot === true) {
+      prov.supplyDepot = true;
     }
     provinces[id] = prov;
   }
@@ -853,15 +993,18 @@ function hydrateAndValidateState(candidate: unknown): StrategicState | null {
   if (!isFiniteNum(day) || day < 0) return null;
   if (typeof playerFaction !== 'string' || playerFaction.trim().length === 0) return null;
 
-  const isV2 = candidate.v === 2 && isPlainObject(candidate.provinces) && typeof candidate.provinces.p === 'string';
+  const isPacked =
+    (candidate.v === 2 || candidate.v === 3) &&
+    isPlainObject(candidate.provinces) &&
+    typeof candidate.provinces.p === 'string';
 
-  const provinces = isV2
+  const provinces = isPacked
     ? unpackProvincesV2(candidate.provinces)
     : validateProvincesMap(candidate.provinces);
   if (!provinces) return null;
 
   const factions =
-    isV2 && isPlainObject(candidate.factions) && Array.isArray(Object.values(candidate.factions)[0])
+    isPacked && isPlainObject(candidate.factions) && Array.isArray(Object.values(candidate.factions)[0])
       ? unpackFactionsV2(candidate.factions)
       : validateFactionsMap(candidate.factions);
   if (!factions) return null;
@@ -896,12 +1039,14 @@ function hydrateAndValidateState(candidate: unknown): StrategicState | null {
       : null;
 
   const pendingBattle = validatePendingBattle(candidate.pendingBattle);
+  const states = unpackStatesV3(candidate.states);
 
   const hydrated: StrategicState = {
     day,
     playerFaction,
     speed,
     provinces,
+    ...(states ? { states } : {}),
     factions,
     armies,
     relations,
@@ -912,12 +1057,36 @@ function hydrateAndValidateState(candidate: unknown): StrategicState | null {
     nextId,
   };
 
+  if (!states) {
+    hydrated.needsOobMigration = true;
+  }
   if (isPlainObject(candidate.lendLeaseCooldowns)) {
     const llc: Record<string, number> = {};
     for (const [k, v] of Object.entries(candidate.lendLeaseCooldowns)) {
       if (isFiniteNum(v)) llc[k] = v;
     }
     hydrated.lendLeaseCooldowns = llc;
+  }
+  if (isPlainObject(candidate.truces)) {
+    const tr: Record<string, number> = {};
+    for (const [k, v] of Object.entries(candidate.truces)) {
+      if (isFiniteNum(v)) tr[k] = v;
+    }
+    hydrated.truces = tr;
+  }
+  if (isPlainObject(candidate.warScores)) {
+    const ws: Record<string, number> = {};
+    for (const [k, v] of Object.entries(candidate.warScores)) {
+      if (isFiniteNum(v)) ws[k] = v;
+    }
+    hydrated.warScores = ws;
+  }
+  if (isPlainObject(candidate.puppets)) {
+    const pp: Record<string, FactionId> = {};
+    for (const [k, v] of Object.entries(candidate.puppets)) {
+      if (typeof v === 'string' && v.length > 0) pp[k] = v as FactionId;
+    }
+    hydrated.puppets = pp;
   }
   if (candidate.campaignOutcome === null || isPlainObject(candidate.campaignOutcome)) {
     hydrated.campaignOutcome = candidate.campaignOutcome as StrategicState['campaignOutcome'];
@@ -1242,11 +1411,12 @@ export function deleteSaveSlot(slotId: string): DeleteSlotResult {
  * 100% lossless round-trip via parseCampaignJson().
  */
 export function serializeCampaignJson(state: StrategicState): string {
+  const packed = packStrategicStateV2(state);
   return JSON.stringify({
     format: SAVE_FORMAT,
-    version: 2,
+    version: packed.v,
     exportedAt: new Date().toISOString(),
-    state: packStrategicStateV2(state),
+    state: packed,
   });
 }
 

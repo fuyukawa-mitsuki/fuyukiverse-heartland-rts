@@ -10,13 +10,52 @@ export interface Resources {
   politicalPower: number;
 }
 
+export type StateBuildingKind =
+  | 'civ_factory'
+  | 'mil_factory'
+  | 'infrastructure'
+  | 'airbase'
+  | 'anti_air'
+  | 'fuel_refinery';
+
+export type ProvinceBuildingKind = 'fort' | 'naval_port' | 'supply_depot';
+
+export interface StateRuntime {
+  id: string;
+  controller: FactionId;
+  coreOwner: FactionId;
+  /** Civilian Factories (0..10): drives IC output & construction speed */
+  civFactories: number;
+  /** Military Factories (0..10): drives Force Limit & upkeep efficiency */
+  milFactories: number;
+  /** State Infrastructure (1..5): +15%/lvl extraction, +10%/lvl march speed & supply */
+  infrastructure: number;
+  /** State Airbase Level (0..5): hosts air wings & repair speed */
+  airbaseLevel: number;
+  /** State Anti-Air Batteries (0..5): -12%/lvl enemy strategic bombing & CAS damage */
+  antiAir: number;
+  /** Synthetic Fuel Refineries (0..3): +4 Oil/day per level */
+  fuelRefinery: number;
+  /** Campaign day until which this state is a Demilitarized Zone (DMZ) */
+  dmzUntilDay?: number;
+  /** Faction receiving War Reparations (20% IC/Oil) from this state */
+  reparationsTo?: FactionId | null;
+  /** Campaign day until which War Reparations apply */
+  reparationsUntilDay?: number;
+}
+
 export interface ProvinceState {
   id: string;
+  stateId?: string;
   owner: FactionId;
   biome: BiomeType;
   factories: number;
   forts: number;
   hasAirbase: boolean;
+  /** Coastal Naval Port & Coastal Fortifications (0..5, province-level) */
+  navalPort?: number;
+  /** Constructed Province Supply Depot hub (province-level) */
+  supplyDepot?: boolean;
   vp: number;
   baseIndustry: number;
   baseManpower: number;
@@ -25,6 +64,67 @@ export interface ProvinceState {
   resistance?: number;
   /** Non-core occupation compliance (0..100; raises non-core yield and lowers resistance target) */
   compliance?: number;
+}
+
+export type PeaceConferenceMode = 'capitulation' | 'bilateral';
+
+export type PeaceDemandKind =
+  | 'take_state'
+  | 'take_province'
+  | 'puppet'
+  | 'liberate'
+  | 'return_core'
+  | 'war_reparations'
+  | 'demilitarize'
+  | 'force_bloc';
+
+export interface PeaceDemand {
+  id: string;
+  kind: PeaceDemandKind;
+  /** Faction making the demand / receiving the benefit */
+  claimant: FactionId;
+  /** Target defeated/opposing faction yielding the concession */
+  targetFaction: FactionId;
+  /** State ID for take_state / war_reparations / demilitarize / return_core */
+  stateId?: string;
+  /** Single Province ID for legal Treaty Port or contiguous border claims */
+  provinceId?: string;
+  /** Liberated or core-recipient faction ID for liberate / return_core */
+  beneficiaryFaction?: FactionId;
+  /** Peace Point cost of this clause */
+  cost: number;
+  /** Side in bilateral negotiations ('A' = initiator/player side, 'B' = opposing side) */
+  side: 'A' | 'B';
+}
+
+export interface PeaceRoundLogEntry {
+  round: number;
+  textEn: string;
+  textTh: string;
+}
+
+export interface PeaceConferenceState {
+  id: string;
+  mode: PeaceConferenceMode;
+  titleEn: string;
+  titleTh: string;
+  round: number;
+  /** Side A (Winning coalition or bilateral initiator side) */
+  sideA: FactionId[];
+  /** Side B (Capitulated/losing coalition or bilateral opposing side) */
+  sideB: FactionId[];
+  /** War participation share (0..100%) per faction */
+  participation: Record<string, number>;
+  /** Remaining Peace Points budget per faction */
+  scoreBudget: Record<string, number>;
+  /** Initial Peace Points budget per faction */
+  initialBudget: Record<string, number>;
+  /** Active draft demands & concessions */
+  demands: PeaceDemand[];
+  /** Factions that have passed in the current conference */
+  passedFactions: FactionId[];
+  /** Round-by-round chronicle log */
+  log: PeaceRoundLogEntry[];
 }
 
 export type TheaterStance = 'garrison' | 'defend' | 'advance';
@@ -164,6 +264,8 @@ export interface FactionRuntimeState {
   lastUpkeep?: FactionUpkeepReport;
   /** Latest daily gross/net income snapshot computed by tickStrategic() */
   lastNetIncome?: FactionNetIncome;
+  /** Overlord faction ID if this nation is a Peace-Treaty Puppet / Satellite */
+  puppetOf?: FactionId | null;
 }
 
 export interface PendingBattle {
@@ -206,6 +308,8 @@ export interface StrategicState {
   playerFaction: FactionId;
   speed: 0 | 1 | 2 | 4;
   provinces: Record<string, ProvinceState>;
+  /** Administrative States (~842 states grouping 10,986 provinces) holding State-level buildings & treaties */
+  states?: Record<string, StateRuntime>;
   factions: Record<FactionId, FactionRuntimeState>;
   armies: ArmyGroup[];
   /** Independent Grand Strategy Naval Fleets operating on coastal ports & sea-lanes */
@@ -217,10 +321,18 @@ export interface StrategicState {
   triggeredEventIds: string[];
   activeEvent: LoreEvent | null;
   pendingBattle: PendingBattle | null;
+  /** Active HOI4-style Peace Conference or Bilateral Negotiated Treaty modal state */
+  activePeaceConference?: PeaceConferenceState | null;
   newsLog: NewsEntry[];
   nextId: number;
   /** `${actor}|${target}` -> day when lend-lease becomes available again */
   lendLeaseCooldowns?: Record<string, number>;
+  /** Sorted relationKey -> campaign day until which a signed Peace Treaty Truce blocks war */
+  truces?: Record<string, number>;
+  /** Cumulative War Participation Score per faction (battles, captures, VPs) */
+  warScores?: Record<string, number>;
+  /** Satellite/Puppet map: subjectFactionId -> overlordFactionId */
+  puppets?: Record<string, FactionId>;
   battlesWon?: number;
   battlesLost?: number;
   campaignOutcome?: CampaignOutcome | null;
@@ -236,7 +348,7 @@ export interface StrategicState {
   observeMode?: boolean;
   /** Last day a recurring post-1939 dynamic crisis fired */
   lastDynamicCrisisDay?: number;
-  /** Flag set on legacy v2 save import so StrategicView/loader triggers OOB compaction */
+  /** Flag set on legacy v2 save import so StrategicView/loader triggers OOB & 10k map migration */
   needsOobMigration?: boolean;
 }
 

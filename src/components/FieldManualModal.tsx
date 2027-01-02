@@ -2,7 +2,7 @@ import React from 'react';
 import { X, Shield, Crosshair, Globe2, BookOpen, Keyboard } from 'lucide-react';
 import { useGameStore } from '../store/gameStore';
 import { PROVINCE_COUNT, TOTAL_NATIONS } from '../data/worldStats';
-import { getAppVersion } from '../services/platformService';
+import { VersionBadgeButton } from './ChangelogModal';
 
 /**
  * Offline-safe Swiss Editorial Field Manual & Lore Briefing modal.
@@ -31,8 +31,9 @@ export const FieldManualModal: React.FC = () => {
               className="w-6 h-6 object-contain invert shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-mono-num text-[10px] tracking-[0.18em] text-[#D92B2B] font-bold uppercase">
-                FUYUKIVERSE // FIELD MANUAL v{getAppVersion()}
+              <div className="flex items-center gap-2 font-mono-num text-[10px] tracking-[0.18em] text-[#D92B2B] font-bold uppercase">
+                <span>FUYUKIVERSE // FIELD MANUAL</span>
+                <VersionBadgeButton variant="inline" showDate className="text-[#FAFAF7]" />
               </div>
               <h2 className="font-display text-base sm:text-lg font-black uppercase truncate">
                 {isTh ? 'คู่มือยุทธศาสตร์และประวัติศาสตร์ปี 1935' : '1935 FIELD MANUAL & LORE DOSSIER'}

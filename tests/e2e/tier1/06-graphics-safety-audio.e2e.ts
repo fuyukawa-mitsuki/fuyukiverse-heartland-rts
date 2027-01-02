@@ -115,13 +115,15 @@ describe('Tier 1.6 — Graphics Memory Safety, Cartographic Overhaul & Web Audio
     expect(src, 'StrategicMapRenderer must highlight active war frontlines in Signal Red #D92B2B').toMatch(/#D92B2B/i);
   });
 
-  it('prevents mobile/tablet SVG GPU freezes (zero <clipPath> over 1,787 polygons, batched color <path>s, RDP-simplified landmass)', () => {
+  it('prevents mobile/tablet SVG GPU freezes (zero <clipPath> over 10k+ polygons, Hybrid Canvas fills + Vector SVG borders, RDP-simplified landmass)', () => {
     const src = readRepoFile('src/renderers/StrategicMapRenderer.ts');
     expect(src, 'StrategicMapRenderer must NOT use heavy SVG <clipPath> over province polygons on mobile GPUs').not.toContain(
       "svgEl('clipPath'"
     );
     expect(src, 'StrategicMapRenderer must use flat Even-Odd Inverse Ocean Mask').toContain("'fill-rule': 'evenodd'");
-    expect(src, 'StrategicMapRenderer must batch province fills into grouped color <path>s').toContain('getProvincePathDMap');
+    expect(src, 'StrategicMapRenderer must rasterize 10k+ province fills on a Hybrid Canvas + crisp State SVG borders').toContain(
+      'STATE_BORDERS_SVG_PATH'
+    );
     expect(src, 'StrategicMapRenderer must avoid geometricPrecision Skia slowdown').not.toMatch(
       /shape-rendering['"]?\s*[:=]\s*['"]geometricPrecision/
     );

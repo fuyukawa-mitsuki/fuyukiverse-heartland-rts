@@ -47,8 +47,8 @@ function findMultiHopProvince(
 }
 
 describe('Tier 1.4 — Grand Strategy Engine Core, Connectivity, GDD v2.0 Wiring & Upgrades', () => {
-  it('enforces 1,787 provinces, 54 nations, valid capitals, and 1 connected graph component (HIGH-07)', () => {
-    expect(WORLD_PROVINCES.length).toBe(1787);
+  it('enforces 10,000+ provinces, 54 nations, valid capitals, and 1 connected graph component (HIGH-07)', () => {
+    expect(WORLD_PROVINCES.length).toBeGreaterThanOrEqual(10000);
     expect(ALL_FACTION_IDS.length).toBe(54);
 
     // Every canonical nation must have a valid capital province and own >= 1 province
@@ -357,19 +357,19 @@ describe('Tier 1.4 — Grand Strategy Engine Core, Connectivity, GDD v2.0 Wiring
     ).toBeGreaterThanOrEqual(1);
   });
 
-  it('produces compact serialized campaign saves (< 150 KB vs legacy 290 KB) and round-trips faithfully (HIGH-12)', () => {
+  it('produces compact serialized v3 campaign saves (< 500 KB for 10,000+ provinces & 842 States) and round-trips faithfully (HIGH-12)', () => {
     const state = createInitialStrategicState('GBR');
     tickStrategic(state, 3);
     const json = serializeCampaignJson(state);
 
     expect(
       Buffer.byteLength(json, 'utf8'),
-      `Compact save JSON should be < 150 KB (got ${(Buffer.byteLength(json, 'utf8') / 1024).toFixed(1)} KB)`,
-    ).toBeLessThan(150 * 1024);
+      `Compact v3 save JSON should be < 500 KB (got ${(Buffer.byteLength(json, 'utf8') / 1024).toFixed(1)} KB)`,
+    ).toBeLessThan(500 * 1024);
 
     const parsed = parseCampaignJson(json);
     expect(parsed, 'parseCampaignJson must restore compact save cleanly').not.toBeNull();
-    expect(Object.keys(parsed!.provinces).length).toBe(1787);
+    expect(Object.keys(parsed!.provinces).length).toBe(WORLD_PROVINCES.length);
     expect(parsed!.playerFaction).toBe('GBR');
     expect(parsed!.day).toBe(state.day);
     expect(parsed!.armies.length).toBe(state.armies.length);

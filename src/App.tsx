@@ -5,6 +5,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { SettingsDrawer } from './components/SettingsDrawer';
 import { DispatchCurtain } from './components/DispatchCurtain';
 import { FieldManualModal } from './components/FieldManualModal';
+import { ChangelogModal } from './components/ChangelogModal';
 import { audioService } from './services/audioService';
 import { initNativeAndroidShell, isNativeAndroid } from './services/platformService';
 
@@ -130,6 +131,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     return initNativeAndroidShell(() => {
       const st = useGameStore.getState();
+      if (st.changelogOpen) {
+        st.setChangelogOpen(false);
+        return true;
+      }
       if (st.fieldManualOpen) {
         st.setFieldManualOpen(false);
         return true;
@@ -201,6 +206,7 @@ export const App: React.FC = () => {
       <Suspense fallback={<SwissLoader />}>{content}</Suspense>
       <SettingsDrawer />
       <FieldManualModal />
+      <ChangelogModal />
       <DispatchCurtain />
 
       {/* Android Hardware Back Battle Forfeit Confirmation Modal */}

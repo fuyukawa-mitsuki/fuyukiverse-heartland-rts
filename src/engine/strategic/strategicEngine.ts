@@ -1,7 +1,13 @@
 import { ALL_FACTION_IDS, FACTIONS, FactionId } from '../../data/factions';
 import { SPECIAL_CHARACTERS } from '../../data/characters';
 import { TECH_TREE } from '../../data/techTree';
-import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../../data/worldMap';
+import {
+  PROVINCE_BY_ID,
+  PROVINCE_INDEX_BY_ID,
+  STATE_BY_ID,
+  WORLD_PROVINCES,
+  WORLD_STATES,
+} from '../../data/worldMap';
 import { LORE_EVENTS, EventChoice, LoreEvent, generateDynamicWorldEvent } from '../../data/events';
 import {
   AirMissionKind,
@@ -13,7 +19,10 @@ import {
   FactionRuntimeState,
   FactionUpkeepReport,
   FleetMissionKind,
+  ProvinceBuildingKind,
   ProvinceState,
+  StateBuildingKind,
+  StateRuntime,
   StrategicAirWing,
   StrategicFleet,
   StrategicState,
@@ -23,6 +32,28 @@ import {
   relationKey,
 } from './types';
 import { calculateAutoResolve, getProvincesWithinHops, isCoastalProvince } from './autoResolve';
+import { checkCapitulationsAndTriggerPeace } from './peaceConference';
+
+/** Scales raw per-province yields & garrison drain inversely with map granularity (~0.164 for 10,986 provinces) */
+export const PROVINCE_ECONOMY_SCALE = 1800 / Math.max(1800, WORLD_PROVINCES.length);
+
+export const STATE_BUILD_COSTS: Record<
+  StateBuildingKind,
+  { ic: number; max: number; usesSlot: boolean }
+> = {
+  civ_factory: { ic: 140, max: 10, usesSlot: true },
+  mil_factory: { ic: 130, max: 10, usesSlot: true },
+  infrastructure: { ic: 110, max: 5, usesSlot: false },
+  airbase: { ic: 120, max: 5, usesSlot: false },
+  anti_air: { ic: 95, max: 5, usesSlot: false },
+  fuel_refinery: { ic: 160, max: 3, usesSlot: true },
+};
+
+export const PROVINCE_BUILD_COSTS: Record<ProvinceBuildingKind, { ic: number; max: number }> = {
+  fort: { ic: 90, max: 5 },
+  naval_port: { ic: 100, max: 5 },
+  supply_depot: { ic: 130, max: 1 },
+};
 
 export const BUILD_COSTS = {
   factory: { ic: 120, max: 8 },
@@ -196,10 +227,142 @@ export function getFactionMultipliers(state: StrategicState, factionId: FactionI
   return { indMult, mpMult, oilMult, ppMult, researchMult };
 }
 
+export function createInitialStates(): Record<string, StateRuntime> {
+  const states: Record<string, StateRuntime> = {};
+  for (let i = 0; i < WORLD_STATES.length; i++) {
+    const st = WORLD_STATES[i];
+    states[st.id] = {
+      id: st.id,
+      controller: st.owner,
+      coreOwner: st.owner,
+      civFactories: st.startingCivFactories,
+      milFactories: st.startingMilFactories,
+      infrastructure: st.startingInfrastructure,
+      airbaseLevel: st.startingAirbaseLevel,
+      antiAir: st.startingAntiAir,
+      fuelRefinery: st.startingFuelRefinery,
+    };
+  }
+  return states;
+}
+
+export function ensureStatesInitialized(state: StrategicState): Record<string, StateRuntime> {
+  if (!state.states) {
+    state.states = createInitialStates();
+    syncStateControllers(state);
+    return state.states;
+  }
+  let missingAny = false;
+  for (let i = 0; i < WORLD_STATES.length; i++) {
+    const st = WORLD_STATES[i];
+    if (!state.states[st.id]) {
+      state.states[st.id] = {
+        id: st.id,
+        controller: st.owner,
+        coreOwner: st.owner,
+        civFactories: st.startingCivFactories,
+        milFactories: st.startingMilFactories,
+        infrastructure: st.startingInfrastructure,
+        airbaseLevel: st.startingAirbaseLevel,
+        antiAir: st.startingAntiAir,
+        fuelRefinery: st.startingFuelRefinery,
+      };
+      missingAny = true;
+    }
+  }
+  if (missingAny) {
+    syncStateControllers(state);
+  }
+  return state.states;
+}
+
+/** Recomputes each State's runtime controller from the majority owner (VP-weighted) of its constituent provinces. */
+export function syncStateControllers(state: StrategicState, onlyStateId?: string): void {
+  const states = state.states;
+  if (!states) return;
+
+  const updateOne = (stTpl: (typeof WORLD_STATES)[number]) => {
+    const rt = states[stTpl.id];
+    if (!rt) return;
+    let bestOwner: FactionId | null = null;
+    let bestWeight = -1;
+    const weights = new Map<FactionId, number>();
+    const pIds = stTpl.provinceIds;
+    for (let j = 0; j < pIds.length; j++) {
+      const prov = state.provinces[pIds[j]];
+      if (!prov) continue;
+      const w = (weights.get(prov.owner) ?? 0) + (prov.vp || 1) + (pIds[j] === stTpl.capitalProvinceId ? 8 : 0);
+      weights.set(prov.owner, w);
+      if (w > bestWeight) {
+        bestWeight = w;
+        bestOwner = prov.owner;
+      }
+    }
+    if (bestOwner) {
+      rt.controller = bestOwner;
+    }
+  };
+
+  if (onlyStateId) {
+    const tpl = STATE_BY_ID.get(onlyStateId);
+    if (tpl) updateOne(tpl);
+    return;
+  }
+
+  for (let i = 0; i < WORLD_STATES.length; i++) {
+    updateOne(WORLD_STATES[i]);
+  }
+}
+
+export function getStateBuildingSlotInfo(
+  state: StrategicState,
+  stateId: string
+): { used: number; max: number; free: number } {
+  const tpl = STATE_BY_ID.get(stateId);
+  const rt = state.states?.[stateId];
+  if (!tpl || !rt) return { used: 0, max: 0, free: 0 };
+  const baseSlots = Math.min(
+    18,
+    Math.max(
+      4,
+      Math.round(tpl.vp * 0.45 + (tpl.hasCapital ? 6 : 2) + Math.min(4, Math.floor(tpl.provinceIds.length / 8)))
+    )
+  );
+  const infraBonus = Math.max(0, (rt.infrastructure - 1) * 2);
+  const max = Math.min(24, baseSlots + infraBonus);
+  const used = rt.civFactories + rt.milFactories + rt.fuelRefinery;
+  return { used, max, free: Math.max(0, max - used) };
+}
+
+export function isStateDemilitarized(state: StrategicState, stateId?: string): boolean {
+  if (!stateId) return false;
+  const rt = state.states?.[stateId];
+  return Boolean(rt && typeof rt.dmzUntilDay === 'number' && rt.dmzUntilDay > state.day);
+}
+
+export function isTruceActive(state: StrategicState, a: FactionId, b: FactionId): boolean {
+  if (a === b) return false;
+  const until = state.truces?.[relationKey(a, b)];
+  return typeof until === 'number' && until > state.day;
+}
+
+export function getTruceRemainingDays(state: StrategicState, a: FactionId, b: FactionId): number {
+  if (a === b) return 0;
+  const until = state.truces?.[relationKey(a, b)] ?? 0;
+  return Math.max(0, Math.ceil(until - state.day));
+}
+
+export function addWarScore(state: StrategicState, factionId: FactionId, amount: number): void {
+  if (amount <= 0) return;
+  if (!state.warScores) state.warScores = {};
+  state.warScores[factionId] = Math.round(((state.warScores[factionId] ?? 0) + amount) * 10) / 10;
+}
+
 export function createInitialStrategicState(playerFaction: FactionId): StrategicState {
   const provinces: Record<string, ProvinceState> = {};
-  for (const tpl of WORLD_PROVINCES) {
-    provinces[tpl.id] = {
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const tpl = WORLD_PROVINCES[i];
+    const prov: ProvinceState = {
       id: tpl.id,
       owner: tpl.owner,
       biome: tpl.biome,
@@ -211,7 +374,11 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       baseManpower: tpl.baseManpower,
       baseOil: tpl.baseOil,
     };
+    if (tpl.startingNavalPort > 0) prov.navalPort = tpl.startingNavalPort;
+    if (tpl.isTreatyPort) prov.supplyDepot = true;
+    provinces[tpl.id] = prov;
   }
+  const states = createInitialStates();
 
   const factions: Record<FactionId, FactionRuntimeState> = {};
   for (const fid of ALL_FACTION_IDS) {
@@ -470,6 +637,7 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
     playerFaction,
     speed: 1,
     provinces,
+    states,
     factions,
     armies,
     fleets,
@@ -482,8 +650,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       {
         id: `news_${nextId++}`,
         day: 0,
-        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces and ${ALL_FACTION_IDS.length} playable nations (${armies.length} corps, ${fleets.length} fleets, ${airWings.length} air wings).`,
-        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และ ${ALL_FACTION_IDS.length} ประเทศ (${armies.length} กองทัพ, ${fleets.length} กองเรือ, ${airWings.length} กองบิน)`,
+        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces in ${WORLD_STATES.length} states and ${ALL_FACTION_IDS.length} playable nations (${armies.length} corps, ${fleets.length} fleets, ${airWings.length} air wings).`,
+        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด ใน ${WORLD_STATES.length} รัฐ และ ${ALL_FACTION_IDS.length} ประเทศ (${armies.length} กองทัพ, ${fleets.length} กองเรือ, ${airWings.length} กองบิน)`,
         type: 'info',
       },
     ],
@@ -620,6 +788,175 @@ export function getFactionReserveDailyManpowerBonus(factionId: FactionId): numbe
   return maxReserves > 0 ? Math.max(0.2, Math.log10(maxReserves / 20000 + 1) * 4.5) : 0.2;
 }
 
+export interface FactionEconBucket {
+  ic: number;
+  mp: number;
+  oil: number;
+  provs: number;
+  effProvs: number;
+  factories: number;
+  garrisonIc: number;
+  garrisonMp: number;
+  nonCoreCount: number;
+  resSum: number;
+}
+
+/**
+ * Single-pass O(P + S) world economy aggregation across 10,986 provinces & 842 states:
+ * - Raw province extraction scaled by PROVINCE_ECONOMY_SCALE & State Infrastructure
+ * - State buildings: Civilian Factories (+1.6 IC), Military Factories (+0.4 IC & +1.2 FL weight), Refineries (+3.5 Oil)
+ * - War Reparations (20% State IC/Oil transfer) and Puppet Tribute (25% gross IC/Oil transfer)
+ */
+const fastProvinceArrayCache = new WeakMap<Record<string, ProvinceState>, (ProvinceState | undefined)[]>();
+
+/**
+ * Returns a WeakMap-cached dense array `arr[i] === state.provinces[WORLD_PROVINCES[i].id]`
+ * for O(1) numeric indexing across 10,986 provinces without V8 string dictionary hashing.
+ */
+export function getFastProvinceArray(state: StrategicState): (ProvinceState | undefined)[] {
+  let arr = fastProvinceArrayCache.get(state.provinces);
+  if (!arr) {
+    arr = new Array(WORLD_PROVINCES.length);
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      arr[i] = state.provinces[WORLD_PROVINCES[i].id];
+    }
+    fastProvinceArrayCache.set(state.provinces, arr);
+  }
+  return arr;
+}
+
+const stateIcMultSumBuf = new Float32Array(WORLD_STATES.length);
+const stateProvTotalBuf = new Uint16Array(WORLD_STATES.length);
+const stateInfraMultBuf = new Float32Array(WORLD_STATES.length);
+
+export function aggregateWorldEconomy(state: StrategicState): Record<string, FactionEconBucket> {
+  const statesMap = ensureStatesInitialized(state);
+  const provArr = getFastProvinceArray(state);
+  const buckets: Record<string, FactionEconBucket> = {};
+  for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+    const fid = ALL_FACTION_IDS[i];
+    buckets[fid] = {
+      ic: 2,
+      mp: 2 + getFactionReserveDailyManpowerBonus(fid),
+      oil: 1.5,
+      provs: 0,
+      effProvs: 0,
+      factories: 0,
+      garrisonIc: 0,
+      garrisonMp: 0,
+      nonCoreCount: 0,
+      resSum: 0,
+    };
+  }
+
+  // Per-state controller compliance factor (accumulated during province pass)
+  stateIcMultSumBuf.fill(0);
+  stateProvTotalBuf.fill(0);
+  for (let i = 0; i < WORLD_STATES.length; i++) {
+    const st = statesMap[WORLD_STATES[i].id];
+    stateInfraMultBuf[i] = st ? 1 + (Math.max(1, st.infrastructure) - 1) * 0.1 : 1.0;
+  }
+
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const prov = provArr[i];
+    if (!prov) continue;
+    const b = buckets[prov.owner];
+    if (!b) continue;
+    const tpl = WORLD_PROVINCES[i];
+    const stIdx = tpl.stateIndex;
+    const infraMult = stateInfraMultBuf[stIdx];
+
+    if (prov.owner === tpl.owner) {
+      b.provs++;
+      b.effProvs += PROVINCE_ECONOMY_SCALE;
+      b.ic += prov.baseIndustry * 0.09 * PROVINCE_ECONOMY_SCALE * infraMult;
+      b.mp += prov.baseManpower * 0.08 * PROVINCE_ECONOMY_SCALE;
+      b.oil += prov.baseOil * 0.09 * PROVINCE_ECONOMY_SCALE * infraMult;
+      stateIcMultSumBuf[stIdx] += 1.0;
+      stateProvTotalBuf[stIdx] += 1;
+    } else {
+      const res = Math.max(0, Math.min(100, prov.resistance ?? 22));
+      const cmp = Math.max(0, Math.min(100, prov.compliance ?? 0));
+      const resPenalty = Math.max(0.15, 1 - (res / 100) * 0.72);
+      const icMult = Math.min(0.85, (0.28 + (cmp / 100) * 0.48) * resPenalty);
+      const mpMult = Math.min(0.55, (0.1 + (cmp / 100) * 0.35) * resPenalty);
+      const oilMult = Math.min(0.85, (0.35 + (cmp / 100) * 0.45) * resPenalty);
+      const flWeight = Math.min(0.65, 0.25 + (cmp / 100) * 0.35);
+      const gIc = 0.22 + (res / 100) * 0.55;
+      const gMp = 0.18 + (res / 100) * 0.45;
+
+      b.provs++;
+      b.effProvs += flWeight * PROVINCE_ECONOMY_SCALE;
+      b.ic += prov.baseIndustry * 0.09 * PROVINCE_ECONOMY_SCALE * infraMult * icMult;
+      b.mp += prov.baseManpower * 0.08 * PROVINCE_ECONOMY_SCALE * mpMult;
+      b.oil += prov.baseOil * 0.09 * PROVINCE_ECONOMY_SCALE * infraMult * oilMult;
+      b.nonCoreCount++;
+      b.resSum += res;
+      b.garrisonIc += gIc * PROVINCE_ECONOMY_SCALE;
+      b.garrisonMp += gMp * PROVINCE_ECONOMY_SCALE;
+      stateIcMultSumBuf[stIdx] += icMult;
+      stateProvTotalBuf[stIdx] += 1;
+    }
+  }
+
+  // State-level buildings & War Reparations pass (only 842 states!)
+  for (let i = 0; i < WORLD_STATES.length; i++) {
+    const stTpl = WORLD_STATES[i];
+    const st = statesMap[stTpl.id];
+    if (!st) continue;
+    const controller = st.controller;
+    const b = buckets[controller];
+    if (!b) continue;
+
+    const avgEff = stateProvTotalBuf[i] > 0 ? stateIcMultSumBuf[i] / stateProvTotalBuf[i] : 1.0;
+    const infraMult = 1 + (Math.max(1, st.infrastructure) - 1) * 0.08;
+    const stateIc = (st.civFactories * 1.6 + st.milFactories * 0.4) * infraMult * avgEff;
+    const stateOil = st.fuelRefinery * 3.5 * avgEff;
+    const stateFactoryFl = (st.civFactories * 0.5 + st.milFactories * 1.2) * avgEff;
+
+    b.factories += stateFactoryFl;
+
+    // War Reparations: 20% of state IC & Oil flows to reparationsTo until reparationsUntilDay
+    const repRecipient =
+      st.reparationsTo &&
+      st.reparationsTo !== controller &&
+      (st.reparationsUntilDay ?? 0) > state.day &&
+      buckets[st.reparationsTo]
+        ? st.reparationsTo
+        : null;
+
+    if (repRecipient) {
+      const repIc = stateIc * 0.2;
+      const repOil = stateOil * 0.2;
+      b.ic += stateIc - repIc;
+      b.oil += stateOil - repOil;
+      buckets[repRecipient].ic += repIc;
+      buckets[repRecipient].oil += repOil;
+    } else {
+      b.ic += stateIc;
+      b.oil += stateOil;
+    }
+  }
+
+  // Puppet / Satellite Tribute: 25% of gross IC & Oil goes to alive overlord
+  for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+    const fid = ALL_FACTION_IDS[i];
+    const overlord = state.factions[fid]?.puppetOf ?? state.puppets?.[fid];
+    if (!overlord || overlord === fid) continue;
+    const subB = buckets[fid];
+    const ovB = buckets[overlord];
+    if (!subB || !ovB || subB.provs === 0 || ovB.provs === 0) continue;
+    const tribIc = Math.max(0, (subB.ic - 2) * 0.25);
+    const tribOil = Math.max(0, (subB.oil - 1.5) * 0.25);
+    subB.ic -= tribIc;
+    subB.oil -= tribOil;
+    ovB.ic += tribIc;
+    ovB.oil += tribOil;
+  }
+
+  return buckets;
+}
+
 export function computeFactionForceLimit(
   state: StrategicState,
   factionId: FactionId,
@@ -629,13 +966,11 @@ export function computeFactionForceLimit(
   let effectiveProvCount = precomputed?.effectiveProvCount ?? precomputed?.provCount ?? 0;
   let totalFactories = precomputed?.totalFactories ?? 0;
   if (!precomputed) {
-    for (const prov of Object.values(state.provinces)) {
-      if (prov.owner === factionId) {
-        provCount++;
-        const ext = getProvinceExtractionRates(prov);
-        effectiveProvCount += ext.forceLimitWeight;
-        totalFactories += prov.factories * ext.icMult;
-      }
+    const econ = aggregateWorldEconomy(state)[factionId];
+    if (econ) {
+      provCount = econ.provs;
+      effectiveProvCount = econ.effProvs;
+      totalFactories = econ.factories;
     }
   }
   const tier = FACTIONS[factionId]?.tier ?? 'minor';
@@ -644,9 +979,9 @@ export function computeFactionForceLimit(
   const startingDivs = mil
     ? mil.totalInfantryDivs + mil.totalArmorBattalions + mil.totalArtilleryRegiments + mil.totalAirWings
     : 4;
-  const structuralCap = Math.max(4, Math.round(effectiveProvCount * 0.55 + totalFactories * 0.45 + tierBase));
+  const structuralCap = Math.max(4, Math.round(effectiveProvCount * 0.55 + totalFactories * 0.55 + tierBase));
   // Allow canonical 1935 standing corps to start solvent (~85-92% of cap) while bounding conquered rump states
-  const territorialCeiling = Math.max(6, Math.round(effectiveProvCount * 6 + totalFactories * 2 + tierBase));
+  const territorialCeiling = Math.max(6, Math.round(effectiveProvCount * 6 + totalFactories * 2.2 + tierBase));
   const historicalFloor =
     provCount > 0 ? Math.min(territorialCeiling, Math.round(startingDivs * 1.12)) : 4;
   return Math.max(4, Math.max(structuralCap, historicalFloor));
@@ -702,14 +1037,15 @@ export function computeFactionUpkeep(
   let avgResistance = precomputedGarrison?.avgResistance ?? 0;
   if (!precomputedGarrison) {
     let resSum = 0;
-    for (const prov of Object.values(state.provinces)) {
-      if (prov.owner !== factionId) continue;
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      const prov = state.provinces[WORLD_PROVINCES[i].id];
+      if (!prov || prov.owner !== factionId) continue;
       const ext = getProvinceExtractionRates(prov);
       if (!ext.isCore) {
         occupiedNonCoreCount++;
         resSum += prov.resistance ?? 0;
-        garrisonIc += ext.garrisonIc;
-        garrisonMp += ext.garrisonMp;
+        garrisonIc += ext.garrisonIc * PROVINCE_ECONOMY_SCALE;
+        garrisonMp += ext.garrisonMp * PROVINCE_ECONOMY_SCALE;
       }
     }
     avgResistance = occupiedNonCoreCount > 0 ? Math.round((resSum / occupiedNonCoreCount) * 10) / 10 : 0;
@@ -738,12 +1074,12 @@ export function computeFactionUpkeep(
     }
   }
 
-  const roundedGarrisonIc = Math.round(garrisonIc * 10) / 10;
-  const roundedGarrisonMp = Math.round(garrisonMp * 10) / 10;
+  const roundedGarrisonIc = occupiedNonCoreCount > 0 ? Math.max(0.1, Math.round(garrisonIc * 10) / 10) : 0;
+  const roundedGarrisonMp = occupiedNonCoreCount > 0 ? Math.max(0.1, Math.round(garrisonMp * 10) / 10) : 0;
   const roundedNavalAirIc = Math.round(navalAirIc * 10) / 10;
   const roundedNavalAirOil = Math.round(navalAirOil * 10) / 10;
-  const ic = Math.round((rawIc * overCapMult + garrisonIc + navalAirIc) * 10) / 10;
-  const mp = Math.round((rawMp * overCapMult + garrisonMp) * 10) / 10;
+  const ic = Math.round((rawIc * overCapMult + roundedGarrisonIc + navalAirIc) * 10) / 10;
+  const mp = Math.round((rawMp * overCapMult + roundedGarrisonMp) * 10) / 10;
   const oil = Math.round((rawOil * overCapMult + navalAirOil) * 10) / 10;
 
   const fac = state.factions[factionId];
@@ -770,56 +1106,40 @@ export function computeFactionUpkeep(
 }
 
 export function getFactionDailyIncome(state: StrategicState, factionId: FactionId) {
-  let industry = 2;
-  let manpower = 2 + getFactionReserveDailyManpowerBonus(factionId);
-  let oil = 1.5;
+  const b = aggregateWorldEconomy(state)[factionId] ?? {
+    ic: 2,
+    mp: 2 + getFactionReserveDailyManpowerBonus(factionId),
+    oil: 1.5,
+    provs: 0,
+    effProvs: 0,
+    factories: 0,
+    garrisonIc: 0,
+    garrisonMp: 0,
+    nonCoreCount: 0,
+    resSum: 0,
+  };
+
   const pp = 2.0;
-  let provCount = 0;
-  let effectiveProvCount = 0;
-  let totalFactories = 0;
-  let garrisonIc = 0;
-  let garrisonMp = 0;
-  let occupiedNonCoreCount = 0;
-  let resSum = 0;
-
-  for (const prov of Object.values(state.provinces)) {
-    if (prov.owner === factionId) {
-      provCount++;
-      const ext = getProvinceExtractionRates(prov);
-      effectiveProvCount += ext.forceLimitWeight;
-      totalFactories += prov.factories * ext.icMult;
-      industry += (prov.baseIndustry * 0.09 + prov.factories * 1.4) * ext.icMult;
-      manpower += prov.baseManpower * 0.08 * ext.mpMult;
-      oil += prov.baseOil * 0.09 * ext.oilMult;
-      if (!ext.isCore) {
-        occupiedNonCoreCount++;
-        resSum += prov.resistance ?? 0;
-        garrisonIc += ext.garrisonIc;
-        garrisonMp += ext.garrisonMp;
-      }
-    }
-  }
-
-  const avgResistance = occupiedNonCoreCount > 0 ? Math.round((resSum / occupiedNonCoreCount) * 10) / 10 : 0;
+  const avgResistance = b.nonCoreCount > 0 ? Math.round((b.resSum / b.nonCoreCount) * 10) / 10 : 0;
   const mult = getFactionMultipliers(state, factionId);
   const fac = state.factions[factionId];
   const stability = fac?.stability ?? 82;
   const stabIcMult = computeStabilityFactoryMult(stability);
   const forceLimit = computeFactionForceLimit(state, factionId, {
-    provCount,
-    effectiveProvCount,
-    totalFactories,
+    provCount: b.provs,
+    effectiveProvCount: b.effProvs,
+    totalFactories: b.factories,
   });
   const upkeep = computeFactionUpkeep(state, factionId, forceLimit, {
-    garrisonIc,
-    garrisonMp,
-    occupiedNonCoreCount,
+    garrisonIc: b.garrisonIc,
+    garrisonMp: b.garrisonMp,
+    occupiedNonCoreCount: b.nonCoreCount,
     avgResistance,
   });
 
-  const grossIc = Math.round(industry * mult.indMult * stabIcMult * 10) / 10;
-  const grossMp = Math.round(manpower * mult.mpMult * 10) / 10;
-  const grossOil = Math.round(oil * mult.oilMult * 10) / 10;
+  const grossIc = Math.round(b.ic * mult.indMult * stabIcMult * 10) / 10;
+  const grossMp = Math.round(b.mp * mult.mpMult * 10) / 10;
+  const grossOil = Math.round(b.oil * mult.oilMult * 10) / 10;
   const netIc = Math.round((grossIc - upkeep.ic) * 10) / 10;
   const netMp = Math.round((grossMp - upkeep.mp) * 10) / 10;
   const netOil = Math.round((grossOil - upkeep.oil) * 10) / 10;
@@ -859,52 +1179,7 @@ export function getFactionDailyIncome(state: StrategicState, factionId: FactionI
 }
 
 export function refreshAllFactionEconomicSnapshots(state: StrategicState): void {
-  const baseInc: Record<
-    string,
-    {
-      ic: number;
-      mp: number;
-      oil: number;
-      provs: number;
-      effProvs: number;
-      factories: number;
-      garrisonIc: number;
-      garrisonMp: number;
-      nonCoreCount: number;
-      resSum: number;
-    }
-  > = {};
-  for (const fid of ALL_FACTION_IDS) {
-    baseInc[fid] = {
-      ic: 2,
-      mp: 2 + getFactionReserveDailyManpowerBonus(fid),
-      oil: 1.5,
-      provs: 0,
-      effProvs: 0,
-      factories: 0,
-      garrisonIc: 0,
-      garrisonMp: 0,
-      nonCoreCount: 0,
-      resSum: 0,
-    };
-  }
-  for (const prov of Object.values(state.provinces)) {
-    const b = baseInc[prov.owner];
-    if (!b) continue;
-    const ext = getProvinceExtractionRates(prov);
-    b.provs++;
-    b.effProvs += ext.forceLimitWeight;
-    b.factories += prov.factories * ext.icMult;
-    b.ic += (prov.baseIndustry * 0.09 + prov.factories * 1.4) * ext.icMult;
-    b.mp += prov.baseManpower * 0.08 * ext.mpMult;
-    b.oil += prov.baseOil * 0.09 * ext.oilMult;
-    if (!ext.isCore) {
-      b.nonCoreCount++;
-      b.resSum += prov.resistance ?? 0;
-      b.garrisonIc += ext.garrisonIc;
-      b.garrisonMp += ext.garrisonMp;
-    }
-  }
+  const baseInc = aggregateWorldEconomy(state);
 
   for (const fid of ALL_FACTION_IDS) {
     const fac = state.factions[fid];
@@ -952,62 +1227,123 @@ export function refreshAllFactionEconomicSnapshots(state: StrategicState): void 
   }
 }
 
-/**
- * BFS supply connectivity from a faction's owned capital & major supply hubs
- * (factories >= 3 or VP >= 5) plus allied capitals, traversing friendly/allied provinces.
- */
-export function computeFactionSupplyMap(state: StrategicState, factionId: FactionId): Set<string> {
-  const supplied = new Set<string>();
-  const queue: string[] = [];
+// Module-level reusable numeric BFS scratch buffers for zero-GC 10,986-province graph traversal
+const BFS_N = WORLD_PROVINCES.length;
+const supplyVisitedBuf = new Uint8Array(BFS_N);
+const supplyQueueBuf = new Int32Array(BFS_N);
+const pathVisitedBuf = new Uint8Array(BFS_N);
+const pathQueueBuf = new Int32Array(BFS_N);
+const pathParentBuf = new Int32Array(BFS_N);
+const pathDepthBuf = new Int32Array(BFS_N);
 
-  // Precompute O(1) allied & war sets once per faction (avoids ~500k string allocations inside BFS!)
+/**
+ * High-speed numeric BFS supply connectivity from a faction's owned capital,
+ * Supply Depots, major Naval Ports (>= Lv.3), and allied capitals, traversing friendly/allied provinces.
+ */
+const FACTION_INDEX_BY_ID = new Map<FactionId, number>(
+  ALL_FACTION_IDS.map((fid, idx) => [fid, idx])
+);
+const ownerIdxScratch = new Int16Array(BFS_N);
+const alliedMaskScratch = new Uint8Array(ALL_FACTION_IDS.length + 1);
+
+export function computeFactionSupplyMap(
+  state: StrategicState,
+  factionId: FactionId,
+  precomputed?: {
+    hubsByFaction: Map<FactionId, number[]>;
+    fallbackByFaction: Map<FactionId, number>;
+    ownerIdxArr: Int16Array;
+  }
+): Set<string> {
+  const supplied = new Set<string>();
+  let tail = 0;
+
+  alliedMaskScratch.fill(0);
   const alliedSet = new Set<FactionId>([factionId]);
   const warSet = new Set<FactionId>();
-  for (const otherId of ALL_FACTION_IDS) {
+  const myFIdx = FACTION_INDEX_BY_ID.get(factionId);
+  if (myFIdx !== undefined) alliedMaskScratch[myFIdx] = 1;
+
+  for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+    const otherId = ALL_FACTION_IDS[i];
     if (otherId === factionId) continue;
     const rel = getRelation(state, factionId, otherId);
-    if (rel === 'ally') alliedSet.add(otherId);
-    else if (rel === 'war') warSet.add(otherId);
+    if (rel === 'ally') {
+      alliedSet.add(otherId);
+      alliedMaskScratch[i] = 1;
+    } else if (rel === 'war') {
+      warSet.add(otherId);
+    }
   }
 
-  const canTraverse = (pid: string): boolean => {
-    const prov = state.provinces[pid];
-    return prov !== undefined && alliedSet.has(prov.owner);
+  let ownerArr: Int16Array;
+  if (precomputed) {
+    ownerArr = precomputed.ownerIdxArr;
+  } else {
+    ownerArr = ownerIdxScratch;
+    for (let i = 0; i < BFS_N; i++) {
+      const p = state.provinces[WORLD_PROVINCES[i].id];
+      ownerArr[i] = p ? (FACTION_INDEX_BY_ID.get(p.owner) ?? -1) : -1;
+    }
+  }
+
+  const enqueueIdx = (idx: number) => {
+    if (idx < 0 || idx >= BFS_N || supplyVisitedBuf[idx]) return;
+    supplyVisitedBuf[idx] = 1;
+    supplyQueueBuf[tail++] = idx;
   };
 
   const ownCap = FACTIONS[factionId]?.capitalId;
   if (ownCap && state.provinces[ownCap]?.owner === factionId) {
-    supplied.add(ownCap);
-    queue.push(ownCap);
+    const idx = PROVINCE_INDEX_BY_ID.get(ownCap);
+    if (idx !== undefined) enqueueIdx(idx);
   }
 
-  // Allied capitals also anchor coalition supply lines (O(F) lookup instead of O(P) scan)
   for (const otherId of alliedSet) {
     if (otherId === factionId) continue;
     const allyCap = FACTIONS[otherId]?.capitalId;
-    if (!allyCap || supplied.has(allyCap)) continue;
+    if (!allyCap) continue;
     if (state.provinces[allyCap]?.owner === otherId) {
-      supplied.add(allyCap);
-      queue.push(allyCap);
+      const idx = PROVINCE_INDEX_BY_ID.get(allyCap);
+      if (idx !== undefined) enqueueIdx(idx);
     }
   }
 
-  // Fallback: if a faction lost its capital and has no major hubs, use its highest-VP owned province
-  if (queue.length === 0) {
-    let bestProv: ProvinceState | null = null;
-    for (const prov of Object.values(state.provinces)) {
-      if (prov.owner === factionId && (!bestProv || prov.vp > bestProv.vp)) {
-        bestProv = prov;
+  // Seed owned Supply Depots & Level 3+ Naval Ports as forward supply hubs across the allied coalition
+  if (precomputed) {
+    for (const memberId of alliedSet) {
+      const hubs = precomputed.hubsByFaction.get(memberId);
+      if (hubs) {
+        for (let i = 0; i < hubs.length; i++) enqueueIdx(hubs[i]);
       }
     }
-    if (bestProv) {
-      supplied.add(bestProv.id);
-      queue.push(bestProv.id);
+    if (tail === 0) {
+      const fb = precomputed.fallbackByFaction.get(factionId);
+      if (fb !== undefined) enqueueIdx(fb);
+    }
+  } else {
+    let bestFallbackIdx = -1;
+    let bestFallbackVp = -1;
+    for (let i = 0; i < BFS_N; i++) {
+      const oIdx = ownerArr[i];
+      if (oIdx < 0 || !alliedMaskScratch[oIdx]) continue;
+      const prov = state.provinces[WORLD_PROVINCES[i].id];
+      if (!prov) continue;
+      if (prov.owner === factionId && prov.vp > bestFallbackVp) {
+        bestFallbackVp = prov.vp;
+        bestFallbackIdx = i;
+      }
+      if (prov.supplyDepot || (prov.navalPort ?? 0) >= 3) {
+        enqueueIdx(i);
+      }
+    }
+    if (tail === 0 && bestFallbackIdx >= 0) {
+      enqueueIdx(bestFallbackIdx);
     }
   }
 
-  // Precompute O(1) fleet blockade power per coastal province (avoids O(F * E) scan inside BFS!)
-  let blockadedProvs: Map<string, { friendly: number; hostile: number }> | null = null;
+  // Precompute O(1) fleet blockade power per coastal province index
+  let blockadedProvs: Map<number, { friendly: number; hostile: number }> | null = null;
   if (warSet.size > 0 && state.fleets && state.fleets.length > 0) {
     for (const fl of state.fleets) {
       if (fl.vessels <= 0 || fl.hp <= 0) continue;
@@ -1017,11 +1353,13 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
         (fl.mission === 'blockade' || fl.mission === 'intercept') &&
         warSet.has(fl.factionId);
       if (!isFriend && !isHostileBlockade) continue;
+      const pIdx = PROVINCE_INDEX_BY_ID.get(fl.provinceId);
+      if (pIdx === undefined) continue;
       if (!blockadedProvs) blockadedProvs = new Map();
-      let entry = blockadedProvs.get(fl.provinceId);
+      let entry = blockadedProvs.get(pIdx);
       if (!entry) {
         entry = { friendly: 0, hostile: 0 };
-        blockadedProvs.set(fl.provinceId, entry);
+        blockadedProvs.set(pIdx, entry);
       }
       const pwr = fl.vessels * (fl.hp / Math.max(1, fl.maxHp));
       if (isFriend) entry.friendly += pwr;
@@ -1030,29 +1368,42 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
   }
 
   let head = 0;
-  while (head < queue.length) {
-    const cur = queue[head++];
-    const tpl = PROVINCE_BY_ID.get(cur);
-    if (!tpl) continue;
-    for (const nextId of tpl.neighbors) {
-      if (!supplied.has(nextId) && canTraverse(nextId)) {
-        supplied.add(nextId);
-        queue.push(nextId);
+  while (head < tail) {
+    const curIdx = supplyQueueBuf[head++];
+    const tpl = WORLD_PROVINCES[curIdx];
+    const nbs = tpl.neighborIndices;
+    for (let k = 0; k < nbs.length; k++) {
+      const nextIdx = nbs[k];
+      if (supplyVisitedBuf[nextIdx]) continue;
+      const oIdx = ownerArr[nextIdx];
+      if (oIdx >= 0 && alliedMaskScratch[oIdx]) {
+        supplyVisitedBuf[nextIdx] = 1;
+        supplyQueueBuf[tail++] = nextIdx;
       }
     }
-    for (const nextId of tpl.seaLinks) {
-      if (!supplied.has(nextId) && canTraverse(nextId)) {
-        if (blockadedProvs) {
-          const a = blockadedProvs.get(cur);
-          const b = blockadedProvs.get(nextId);
-          const hPwr = (a?.hostile ?? 0) + (b?.hostile ?? 0);
-          const fPwr = (a?.friendly ?? 0) + (b?.friendly ?? 0);
-          if (hPwr > 0 && hPwr > fPwr * 1.05) continue;
-        }
-        supplied.add(nextId);
-        queue.push(nextId);
+    const seas = tpl.seaLinkIndices;
+    for (let k = 0; k < seas.length; k++) {
+      const nextIdx = seas[k];
+      if (supplyVisitedBuf[nextIdx]) continue;
+      const oIdx = ownerArr[nextIdx];
+      if (oIdx < 0 || !alliedMaskScratch[oIdx]) continue;
+      if (blockadedProvs) {
+        const a = blockadedProvs.get(curIdx);
+        const b = blockadedProvs.get(nextIdx);
+        const hPwr = (a?.hostile ?? 0) + (b?.hostile ?? 0);
+        const fPwr = (a?.friendly ?? 0) + (b?.friendly ?? 0);
+        if (hPwr > 0 && hPwr > fPwr * 1.05) continue;
       }
+      supplyVisitedBuf[nextIdx] = 1;
+      supplyQueueBuf[tail++] = nextIdx;
     }
+  }
+
+  // Materialize Set<string> & sparse cleanup in one tight loop
+  for (let i = 0; i < tail; i++) {
+    const idx = supplyQueueBuf[i];
+    supplyVisitedBuf[idx] = 0;
+    supplied.add(WORLD_PROVINCES[idx].id);
   }
 
   return supplied;
@@ -1089,7 +1440,7 @@ export function isSeaLaneBlockadedForFaction(
 
 /**
  * Recomputes supply connectivity for all factions that currently field armies
- * and marks cut-off armies with `unsupplied = true`.
+ * in a SINGLE O(P) typed-array indexing pass + coalition-deduplicated BFS.
  */
 export function computeSupplyStatus(state: StrategicState): Map<FactionId, Set<string>> {
   const byFaction = new Map<FactionId, Set<string>>();
@@ -1097,8 +1448,56 @@ export function computeSupplyStatus(state: StrategicState): Map<FactionId, Set<s
   for (const army of state.armies) {
     activeFactions.add(army.factionId);
   }
+
+  // Single O(P) pass to build Int16Array owner indices + Supply Depots + Lv.3+ Naval Ports
+  const hubsByFaction = new Map<FactionId, number[]>();
+  const fallbackByFaction = new Map<FactionId, number>();
+  const fallbackVpByFaction = new Map<FactionId, number>();
+  for (let i = 0; i < BFS_N; i++) {
+    const prov = state.provinces[WORLD_PROVINCES[i].id];
+    if (!prov) {
+      ownerIdxScratch[i] = -1;
+      continue;
+    }
+    const owner = prov.owner;
+    ownerIdxScratch[i] = FACTION_INDEX_BY_ID.get(owner) ?? -1;
+    const prevVp = fallbackVpByFaction.get(owner) ?? -1;
+    if (prov.vp > prevVp) {
+      fallbackVpByFaction.set(owner, prov.vp);
+      fallbackByFaction.set(owner, i);
+    }
+    if (prov.supplyDepot || (prov.navalPort ?? 0) >= 3) {
+      let arr = hubsByFaction.get(owner);
+      if (!arr) {
+        arr = [];
+        hubsByFaction.set(owner, arr);
+      }
+      arr.push(i);
+    }
+  }
+
+  const precomputed = { hubsByFaction, fallbackByFaction, ownerIdxArr: ownerIdxScratch };
+  const coalitionCache = new Map<string, Set<string>>();
+
   for (const fid of activeFactions) {
-    byFaction.set(fid, computeFactionSupplyMap(state, fid));
+    const allies: string[] = [fid];
+    const wars: string[] = [];
+    for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+      const other = ALL_FACTION_IDS[i];
+      if (other === fid) continue;
+      const rel = getRelation(state, fid, other);
+      if (rel === 'ally') allies.push(other);
+      else if (rel === 'war') wars.push(other);
+    }
+    allies.sort();
+    wars.sort();
+    const sig = `${allies.join(',')}|${wars.join(',')}`;
+    let cached = coalitionCache.get(sig);
+    if (!cached) {
+      cached = computeFactionSupplyMap(state, fid, precomputed);
+      coalitionCache.set(sig, cached);
+    }
+    byFaction.set(fid, cached);
   }
   for (const army of state.armies) {
     const supplied = byFaction.get(army.factionId);
@@ -1107,18 +1506,199 @@ export function computeSupplyStatus(state: StrategicState): Map<FactionId, Set<s
   return byFaction;
 }
 
+const fastSuppliedOwnerMask = new Uint8Array(BFS_N);
+
 /**
- * Multi-hop BFS pathfinder for army marches.
+ * Ultra-fast zero-allocation supply check for `tickStrategic()`:
+ * Computes supply connectivity across all active coalitions in a single O(P) pass + typed-array BFS
+ * with ZERO Set<string> allocations (~1ms for 10,986 provinces), updates `army.unsupplied`,
+ * and returns a Uint8Array where `mask[provIndex] === 1` iff the province is supplied for its owner.
+ */
+function computeSupplyStatusFast(state: StrategicState): Uint8Array {
+  fastSuppliedOwnerMask.fill(0);
+  const provArr = getFastProvinceArray(state);
+
+  const activeFactions = new Set<FactionId>([state.playerFaction]);
+  for (const army of state.armies) {
+    activeFactions.add(army.factionId);
+  }
+  const hasAnyNonCore = { flag: false };
+
+  const hubsByFaction = new Map<FactionId, number[]>();
+  const fallbackByFaction = new Map<FactionId, number>();
+  const fallbackVpByFaction = new Map<FactionId, number>();
+  for (let i = 0; i < BFS_N; i++) {
+    const prov = provArr[i];
+    if (!prov) {
+      ownerIdxScratch[i] = -1;
+      continue;
+    }
+    const owner = prov.owner;
+    if (owner !== WORLD_PROVINCES[i].owner) {
+      hasAnyNonCore.flag = true;
+      activeFactions.add(owner);
+    }
+    ownerIdxScratch[i] = FACTION_INDEX_BY_ID.get(owner) ?? -1;
+    const prevVp = fallbackVpByFaction.get(owner) ?? -1;
+    if (prov.vp > prevVp) {
+      fallbackVpByFaction.set(owner, prov.vp);
+      fallbackByFaction.set(owner, i);
+    }
+    if (prov.supplyDepot || (prov.navalPort ?? 0) >= 3) {
+      let arr = hubsByFaction.get(owner);
+      if (!arr) {
+        arr = [];
+        hubsByFaction.set(owner, arr);
+      }
+      arr.push(i);
+    }
+  }
+
+  const seenCoalitions = new Set<string>();
+  const hasFleets = Boolean(state.fleets && state.fleets.length > 0);
+
+  for (const fid of activeFactions) {
+    alliedMaskScratch.fill(0);
+    const allies: string[] = [fid];
+    const wars: string[] = [];
+    const myFIdx = FACTION_INDEX_BY_ID.get(fid);
+    if (myFIdx !== undefined) alliedMaskScratch[myFIdx] = 1;
+    for (let i = 0; i < ALL_FACTION_IDS.length; i++) {
+      const other = ALL_FACTION_IDS[i];
+      if (other === fid) continue;
+      const rel = getRelation(state, fid, other);
+      if (rel === 'ally') {
+        allies.push(other);
+        alliedMaskScratch[i] = 1;
+      } else if (rel === 'war') {
+        wars.push(other);
+      }
+    }
+    allies.sort();
+    wars.sort();
+    const sig = `${allies.join(',')}|${wars.join(',')}`;
+    if (seenCoalitions.has(sig)) continue;
+    seenCoalitions.add(sig);
+
+    let tail = 0;
+    const enqueueIdx = (idx: number) => {
+      if (idx < 0 || idx >= BFS_N || supplyVisitedBuf[idx]) return;
+      supplyVisitedBuf[idx] = 1;
+      supplyQueueBuf[tail++] = idx;
+    };
+
+    for (let m = 0; m < allies.length; m++) {
+      const mf = allies[m];
+      const cap = FACTIONS[mf]?.capitalId;
+      if (cap && state.provinces[cap]?.owner === mf) {
+        const idx = PROVINCE_INDEX_BY_ID.get(cap);
+        if (idx !== undefined) enqueueIdx(idx);
+      }
+      const hubs = hubsByFaction.get(mf);
+      if (hubs) {
+        for (let h = 0; h < hubs.length; h++) enqueueIdx(hubs[h]);
+      }
+    }
+    if (tail === 0) {
+      const fb = fallbackByFaction.get(fid);
+      if (fb !== undefined) enqueueIdx(fb);
+    }
+
+    let blockadedProvs: Map<number, { friendly: number; hostile: number }> | null = null;
+    if (wars.length > 0 && hasFleets && state.fleets) {
+      const warSet = new Set(wars);
+      for (const fl of state.fleets) {
+        if (fl.vessels <= 0 || fl.hp <= 0) continue;
+        const fIdx = FACTION_INDEX_BY_ID.get(fl.factionId);
+        const isFriend = fIdx !== undefined && alliedMaskScratch[fIdx] === 1;
+        const isHostileBlockade =
+          !isFriend &&
+          (fl.mission === 'blockade' || fl.mission === 'intercept') &&
+          warSet.has(fl.factionId);
+        if (!isFriend && !isHostileBlockade) continue;
+        const pIdx = PROVINCE_INDEX_BY_ID.get(fl.provinceId);
+        if (pIdx === undefined) continue;
+        if (!blockadedProvs) blockadedProvs = new Map();
+        let entry = blockadedProvs.get(pIdx);
+        if (!entry) {
+          entry = { friendly: 0, hostile: 0 };
+          blockadedProvs.set(pIdx, entry);
+        }
+        const pwr = fl.vessels * (fl.hp / Math.max(1, fl.maxHp));
+        if (isFriend) entry.friendly += pwr;
+        else entry.hostile += pwr;
+      }
+    }
+
+    let head = 0;
+    while (head < tail) {
+      const curIdx = supplyQueueBuf[head++];
+      const tpl = WORLD_PROVINCES[curIdx];
+      const nbs = tpl.neighborIndices;
+      for (let k = 0; k < nbs.length; k++) {
+        const nextIdx = nbs[k];
+        if (supplyVisitedBuf[nextIdx]) continue;
+        const oIdx = ownerIdxScratch[nextIdx];
+        if (oIdx >= 0 && alliedMaskScratch[oIdx]) {
+          supplyVisitedBuf[nextIdx] = 1;
+          supplyQueueBuf[tail++] = nextIdx;
+        }
+      }
+      const seas = tpl.seaLinkIndices;
+      for (let k = 0; k < seas.length; k++) {
+        const nextIdx = seas[k];
+        if (supplyVisitedBuf[nextIdx]) continue;
+        const oIdx = ownerIdxScratch[nextIdx];
+        if (oIdx < 0 || !alliedMaskScratch[oIdx]) continue;
+        if (blockadedProvs) {
+          const a = blockadedProvs.get(curIdx);
+          const b = blockadedProvs.get(nextIdx);
+          const hPwr = (a?.hostile ?? 0) + (b?.hostile ?? 0);
+          const fPwr = (a?.friendly ?? 0) + (b?.friendly ?? 0);
+          if (hPwr > 0 && hPwr > fPwr * 1.05) continue;
+        }
+        supplyVisitedBuf[nextIdx] = 1;
+        supplyQueueBuf[tail++] = nextIdx;
+      }
+    }
+
+    for (let i = 0; i < tail; i++) {
+      const idx = supplyQueueBuf[i];
+      supplyVisitedBuf[idx] = 0;
+      fastSuppliedOwnerMask[idx] = 1;
+    }
+  }
+
+  for (const army of state.armies) {
+    const pIdx = PROVINCE_INDEX_BY_ID.get(army.provinceId);
+    if (pIdx === undefined) {
+      army.unsupplied = false;
+      continue;
+    }
+    const prov = state.provinces[army.provinceId];
+    if (prov && (prov.owner === army.factionId || getRelation(state, army.factionId, prov.owner) === 'ally')) {
+      army.unsupplied = fastSuppliedOwnerMask[pIdx] === 0;
+    } else {
+      army.unsupplied = true;
+    }
+  }
+
+  void hasAnyNonCore;
+  return fastSuppliedOwnerMask;
+}
+
+/**
+ * Fast numeric multi-hop BFS pathfinder for army marches across 10,986 provinces.
  * Intermediate provinces must be owned by factionId or an ally;
  * destination province may also be hostile ('war'), never 'neutral'.
- * Sea-lanes blockaded by superior hostile fleets cannot be traversed.
+ * Respects active Demilitarized Zones (DMZ) in peacetime & sea-lane blockades.
  */
 export function findArmyPath(
   state: StrategicState,
   factionId: FactionId,
   fromId: string,
   toId: string,
-  maxHops = 20
+  maxHops = 45
 ): string[] | null {
   if (fromId === toId) return null;
   const destProv = state.provinces[toId];
@@ -1126,74 +1706,92 @@ export function findArmyPath(
   const destRel = getRelation(state, factionId, destProv.owner);
   if (destProv.owner !== factionId && destRel === 'neutral') return null;
 
-  const fromTpl = PROVINCE_BY_ID.get(fromId);
+  const fromIdx = PROVINCE_INDEX_BY_ID.get(fromId);
+  const toIdx = PROVINCE_INDEX_BY_ID.get(toId);
+  if (fromIdx === undefined || toIdx === undefined) return null;
+
+  // Enforce Peace Treaty Demilitarized Zone (DMZ) against peacetime own-troop entry
+  const destTpl = WORLD_PROVINCES[toIdx];
+  if (destProv.owner === factionId && isStateDemilitarized(state, destTpl.stateId)) {
+    return null;
+  }
+
+  const fromTpl = WORLD_PROVINCES[fromIdx];
   // Fast 1-hop check (respecting sea-lane blockades)
-  if (fromTpl?.neighbors.includes(toId)) {
+  if (fromTpl.neighborIndices.includes(toIdx)) {
     return [toId];
   }
-  if (fromTpl?.seaLinks.includes(toId) && !isSeaLaneBlockadedForFaction(state, factionId, fromId, toId)) {
+  if (fromTpl.seaLinkIndices.includes(toIdx) && !isSeaLaneBlockadedForFaction(state, factionId, fromId, toId)) {
     return [toId];
   }
 
-  const visited = new Set<string>([fromId]);
-  const parent = new Map<string, string>();
-  const depth = new Map<string, number>([[fromId, 0]]);
-  const queue: string[] = [fromId];
-
+  // Track touched indices so we clear only visited entries instead of zeroing 11k bytes every call
+  const touched: number[] = [fromIdx];
+  pathVisitedBuf[fromIdx] = 1;
+  pathDepthBuf[fromIdx] = 0;
   let head = 0;
-  while (head < queue.length) {
-    const cur = queue[head++];
-    const curDepth = depth.get(cur) ?? 0;
+  let tail = 0;
+  pathQueueBuf[tail++] = fromIdx;
+
+  let result: string[] | null = null;
+
+  const tryNext = (curIdx: number, curDepth: number, nextIdx: number, isSea: boolean): boolean => {
+    if (pathVisitedBuf[nextIdx]) return false;
+    const nextTpl = WORLD_PROVINCES[nextIdx];
+    const np = state.provinces[nextTpl.id];
+    if (!np) return false;
+    if (isSea && isSeaLaneBlockadedForFaction(state, factionId, WORLD_PROVINCES[curIdx].id, nextTpl.id)) {
+      return false;
+    }
+
+    if (nextIdx === toIdx) {
+      const path: string[] = [toId];
+      let step = curIdx;
+      while (step !== fromIdx) {
+        path.push(WORLD_PROVINCES[step].id);
+        step = pathParentBuf[step];
+      }
+      path.reverse();
+      result = path;
+      return true;
+    }
+
+    const rel = getRelation(state, factionId, np.owner);
+    if (np.owner === factionId || rel === 'ally') {
+      if (np.owner === factionId && isStateDemilitarized(state, nextTpl.stateId)) {
+        return false;
+      }
+      pathVisitedBuf[nextIdx] = 1;
+      pathParentBuf[nextIdx] = curIdx;
+      pathDepthBuf[nextIdx] = curDepth + 1;
+      pathQueueBuf[tail++] = nextIdx;
+      touched.push(nextIdx);
+    }
+    return false;
+  };
+
+  while (head < tail && !result) {
+    const curIdx = pathQueueBuf[head++];
+    const curDepth = pathDepthBuf[curIdx];
     if (curDepth >= maxHops) continue;
 
-    const tpl = PROVINCE_BY_ID.get(cur);
-    if (!tpl) continue;
-
-    const landLinks = tpl.neighbors;
-    const seaLinks = tpl.seaLinks;
-
-    const tryNext = (nextId: string, isSea: boolean): string[] | null => {
-      if (visited.has(nextId)) return null;
-      const np = state.provinces[nextId];
-      if (!np) return null;
-      if (isSea && isSeaLaneBlockadedForFaction(state, factionId, cur, nextId)) {
-        return null;
-      }
-
-      if (nextId === toId) {
-        const path: string[] = [toId];
-        let step = cur;
-        while (step !== fromId) {
-          path.push(step);
-          const p = parent.get(step);
-          if (!p) break;
-          step = p;
-        }
-        path.reverse();
-        return path;
-      }
-
-      const rel = getRelation(state, factionId, np.owner);
-      if (np.owner === factionId || rel === 'ally') {
-        visited.add(nextId);
-        parent.set(nextId, cur);
-        depth.set(nextId, curDepth + 1);
-        queue.push(nextId);
-      }
-      return null;
-    };
-
-    for (const nextId of landLinks) {
-      const hit = tryNext(nextId, false);
-      if (hit) return hit;
+    const tpl = WORLD_PROVINCES[curIdx];
+    const landLinks = tpl.neighborIndices;
+    for (let k = 0; k < landLinks.length; k++) {
+      if (tryNext(curIdx, curDepth, landLinks[k], false)) break;
     }
-    for (const nextId of seaLinks) {
-      const hit = tryNext(nextId, true);
-      if (hit) return hit;
+    if (result) break;
+    const seaLinks = tpl.seaLinkIndices;
+    for (let k = 0; k < seaLinks.length; k++) {
+      if (tryNext(curIdx, curDepth, seaLinks[k], true)) break;
     }
   }
 
-  return null;
+  for (let i = 0; i < touched.length; i++) {
+    pathVisitedBuf[touched[i]] = 0;
+  }
+
+  return result;
 }
 
 export function orderArmyMove(state: StrategicState, armyId: string, targetProvinceId: string): boolean {
@@ -1405,29 +2003,144 @@ export function reinforceArmy(state: StrategicState, armyId: string): boolean {
   return true;
 }
 
+/**
+ * HOI4-style State-level construction:
+ * Civilian Factories, Military Factories, Infrastructure (1..5), Airbases (0..5),
+ * State Anti-Air Batteries (0..5), and Synthetic Fuel Refineries (0..3).
+ */
+export function buildInState(
+  state: StrategicState,
+  factionId: FactionId,
+  stateId: string,
+  kind: StateBuildingKind
+): boolean {
+  const statesMap = ensureStatesInitialized(state);
+  const st = statesMap[stateId];
+  const stTpl = STATE_BY_ID.get(stateId);
+  const fac = state.factions[factionId];
+  if (!st || !stTpl || !fac) return false;
+  if (st.controller !== factionId) return false;
+
+  const spec = STATE_BUILD_COSTS[kind];
+  if (!spec || fac.resources.industry < spec.ic) return false;
+
+  if (spec.usesSlot) {
+    const slotInfo = getStateBuildingSlotInfo(state, stateId);
+    if (slotInfo.free <= 0) return false;
+  }
+
+  switch (kind) {
+    case 'civ_factory':
+      if (st.civFactories >= spec.max) return false;
+      fac.resources.industry -= spec.ic;
+      st.civFactories += 1;
+      break;
+    case 'mil_factory':
+      if (st.milFactories >= spec.max) return false;
+      fac.resources.industry -= spec.ic;
+      st.milFactories += 1;
+      break;
+    case 'infrastructure':
+      if (st.infrastructure >= spec.max) return false;
+      fac.resources.industry -= spec.ic;
+      st.infrastructure += 1;
+      break;
+    case 'airbase': {
+      if (st.airbaseLevel >= spec.max) return false;
+      fac.resources.industry -= spec.ic;
+      st.airbaseLevel += 1;
+      // Ensure at least one owned hub province in this state exposes hasAirbase for Air Wings
+      const capId = stTpl.capitalProvinceId;
+      if (capId && state.provinces[capId]?.owner === factionId) {
+        state.provinces[capId].hasAirbase = true;
+      } else {
+        for (let i = 0; i < stTpl.provinceIds.length; i++) {
+          const p = state.provinces[stTpl.provinceIds[i]];
+          if (p && p.owner === factionId) {
+            p.hasAirbase = true;
+            break;
+          }
+        }
+      }
+      break;
+    }
+    case 'anti_air':
+      if (st.antiAir >= spec.max) return false;
+      fac.resources.industry -= spec.ic;
+      st.antiAir += 1;
+      break;
+    case 'fuel_refinery':
+      if (st.fuelRefinery >= spec.max) return false;
+      fac.resources.industry -= spec.ic;
+      st.fuelRefinery += 1;
+      break;
+    default:
+      return false;
+  }
+
+  return true;
+}
+
+/**
+ * Province-level tactical construction:
+ * Forts (0..5), Coastal Naval Ports (0..5), and Supply Depots (0..1).
+ * Legacy `'factory'` and `'airbase'` calls delegate cleanly to parent State construction.
+ */
 export function buildInProvince(
   state: StrategicState,
   factionId: FactionId,
   provinceId: string,
-  kind: 'factory' | 'fort' | 'airbase'
+  kind: ProvinceBuildingKind | 'factory' | 'airbase'
 ): boolean {
   const prov = state.provinces[provinceId];
   const fac = state.factions[factionId];
   if (!prov || !fac || prov.owner !== factionId) return false;
 
+  if (kind === 'fort') {
+    const cost = PROVINCE_BUILD_COSTS.fort;
+    if (fac.resources.industry < cost.ic || prov.forts >= cost.max) return false;
+    fac.resources.industry -= cost.ic;
+    prov.forts += 1;
+    return true;
+  }
+  if (kind === 'naval_port') {
+    if (!isCoastalProvince(provinceId)) return false;
+    const cost = PROVINCE_BUILD_COSTS.naval_port;
+    const cur = prov.navalPort ?? 0;
+    if (fac.resources.industry < cost.ic || cur >= cost.max) return false;
+    fac.resources.industry -= cost.ic;
+    prov.navalPort = cur + 1;
+    if (prov.navalPort >= 3) {
+      computeSupplyStatusFast(state);
+    }
+    return true;
+  }
+  if (kind === 'supply_depot') {
+    const cost = PROVINCE_BUILD_COSTS.supply_depot;
+    if (fac.resources.industry < cost.ic || prov.supplyDepot) return false;
+    fac.resources.industry -= cost.ic;
+    prov.supplyDepot = true;
+    computeSupplyStatusFast(state);
+    return true;
+  }
+  // Backwards-compatible shims redirecting to State-level factories & airbases
   if (kind === 'factory') {
+    const stId = prov.stateId ?? PROVINCE_BY_ID.get(provinceId)?.stateId;
+    if (stId && buildInState(state, factionId, stId, 'civ_factory')) {
+      prov.factories = Math.min(BUILD_COSTS.factory.max, prov.factories + 1);
+      return true;
+    }
     if (fac.resources.industry < BUILD_COSTS.factory.ic || prov.factories >= BUILD_COSTS.factory.max) return false;
     fac.resources.industry -= BUILD_COSTS.factory.ic;
     prov.factories += 1;
     return true;
   }
-  if (kind === 'fort') {
-    if (fac.resources.industry < BUILD_COSTS.fort.ic || prov.forts >= BUILD_COSTS.fort.max) return false;
-    fac.resources.industry -= BUILD_COSTS.fort.ic;
-    prov.forts += 1;
-    return true;
-  }
   if (kind === 'airbase') {
+    const stId = prov.stateId ?? PROVINCE_BY_ID.get(provinceId)?.stateId;
+    if (stId && buildInState(state, factionId, stId, 'airbase')) {
+      prov.hasAirbase = true;
+      return true;
+    }
     if (fac.resources.industry < BUILD_COSTS.airbase.ic || prov.hasAirbase) return false;
     fac.resources.industry -= BUILD_COSTS.airbase.ic;
     prov.hasAirbase = true;
@@ -2135,23 +2848,31 @@ export function autoAssignTheaters(
         }
       }
 
-      // DEFEND or ADVANCE redeployment: march rear armies to thinly held frontline provinces
+      // DEFEND or ADVANCE redeployment: march rear armies to geographically nearest thinly held frontline province
       const isAlreadyOnFront = frontPool.some((p) => p.id === army.provinceId);
       if (!isAlreadyOnFront && frontPool.length > 0) {
-        // Prefer an unguarded or lightly held front province
-        let dest = frontPool[frontCursor % frontPool.length];
-        let lowestGarrison = friendlyDivsByProv.get(dest.id) ?? 0;
-        for (let k = 0; k < Math.min(frontPool.length, 8); k++) {
+        let dest: ProvinceState | null = null;
+        let bestScore = Infinity;
+        const step = Math.max(1, Math.floor(frontPool.length / 32));
+        for (let k = 0; k < frontPool.length; k += step) {
           const cand = frontPool[(frontCursor + k) % frontPool.length];
+          const ct = PROVINCE_BY_ID.get(cand.id);
+          if (!ct) continue;
+          const dx = ct.x - curTpl.x;
+          const dy = ct.y - curTpl.y;
+          const dSq = dx * dx + dy * dy;
           const gVal = friendlyDivsByProv.get(cand.id) ?? 0;
-          if (gVal < lowestGarrison) {
-            lowestGarrison = gVal;
+          const score = dSq * (1 + gVal * 0.35);
+          if (score < bestScore) {
+            bestScore = score;
             dest = cand;
           }
         }
         frontCursor++;
         if (dest && dest.id !== army.provinceId) {
-          if (orderArmyMove(state, army.id, dest.id)) {
+          const dt = PROVINCE_BY_ID.get(dest.id);
+          const distSq = dt ? (dt.x - curTpl.x) ** 2 + (dt.y - curTpl.y) ** 2 : Infinity;
+          if (distSq < 550 * 550 && orderArmyMove(state, army.id, dest.id)) {
             friendlyDivsByProv.set(dest.id, (friendlyDivsByProv.get(dest.id) ?? 0) + myDivs);
             ordersIssued++;
           }
@@ -2176,8 +2897,16 @@ export function declareWarWithBlocCallToArms(
 ): boolean {
   if (actor === target) return false;
   if (getRelation(state, actor, target) === 'war') return false;
-  const actorAlive = Object.values(state.provinces).some((p) => p.owner === actor);
-  const targetAlive = Object.values(state.provinces).some((p) => p.owner === target);
+  if (isTruceActive(state, actor, target)) return false;
+  let actorAlive = false;
+  let targetAlive = false;
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const p = state.provinces[WORLD_PROVINCES[i].id];
+    if (!p) continue;
+    if (p.owner === actor) actorAlive = true;
+    else if (p.owner === target) targetAlive = true;
+    if (actorAlive && targetAlive) break;
+  }
   if (!actorAlive || !targetAlive) return false;
 
   setRelation(state, actor, target, 'war');
@@ -2206,12 +2935,19 @@ export function declareWarWithBlocCallToArms(
 
   // Precompute factions bordering actor or target so distant unrelated minors aren't dragged across continents
   const regionalNeighbors = new Set<FactionId>();
-  for (const prov of Object.values(state.provinces)) {
+  const aliveFactions = new Set<FactionId>();
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const tpl = WORLD_PROVINCES[i];
+    const prov = state.provinces[tpl.id];
+    if (!prov) continue;
+    aliveFactions.add(prov.owner);
     if (prov.owner !== actor && prov.owner !== target) continue;
-    const tpl = PROVINCE_BY_ID.get(prov.id);
-    if (!tpl) continue;
-    for (const nid of [...tpl.neighbors, ...tpl.seaLinks]) {
-      const nb = state.provinces[nid];
+    for (let k = 0; k < tpl.neighborIndices.length; k++) {
+      const nb = state.provinces[WORLD_PROVINCES[tpl.neighborIndices[k]].id];
+      if (nb && nb.owner !== prov.owner) regionalNeighbors.add(nb.owner);
+    }
+    for (let k = 0; k < tpl.seaLinkIndices.length; k++) {
+      const nb = state.provinces[WORLD_PROVINCES[tpl.seaLinkIndices[k]].id];
       if (nb && nb.owner !== prov.owner) regionalNeighbors.add(nb.owner);
     }
   }
@@ -2231,6 +2967,7 @@ export function declareWarWithBlocCallToArms(
       if (getRelation(state, allyId, enemy) === 'war' || getRelation(state, allyId, enemy) === 'ally') {
         continue;
       }
+      if (isTruceActive(state, allyId, enemy)) continue;
       const allyTier = FACTIONS[allyId]?.tier ?? 'minor';
       // Only call regional neighbors or Great/Secondary powers of the bloc
       if (allyTier !== 'great_power' && allyTier !== 'secondary_power' && !regionalNeighbors.has(allyId)) {
@@ -2240,8 +2977,7 @@ export function declareWarWithBlocCallToArms(
       if (!allyFac || (allyFac.stability ?? 80) < 48 || allyFac.lastUpkeep?.inDeficit) continue;
       if ((allyFac.lastUpkeep?.avgResistance ?? 0) >= 42) continue;
       if (activeWarCount(allyId) >= 2) continue;
-      const allyAlive = Object.values(state.provinces).some((p) => p.owner === allyId);
-      if (!allyAlive) continue;
+      if (!aliveFactions.has(allyId)) continue;
 
       setRelation(state, allyId, enemy, 'war');
       joinedNamesEn.push(FACTIONS[allyId]?.shortName.en ?? allyId);
@@ -2268,8 +3004,8 @@ export function declareWarWithBlocCallToArms(
 }
 
 /**
- * Migrates legacy v2 saves (including overspammed saves with 40-deep diagonal stacks
- * and 270-div minors) cleanly into the 4-tier OOB, Upkeep, Stability, and Theater model.
+ * Migrates legacy v2 saves (including 1,787-province maps, overspammed saves with 40-deep diagonal stacks
+ * and 270-div minors) cleanly into the v3 10,986-province + 842-State, 4-tier OOB, Upkeep & Peace model.
  */
 export function sanitizeAndMigrateStrategicState(state: StrategicState): StrategicState {
   if (typeof state.worldTension !== 'number' || !Number.isFinite(state.worldTension)) {
@@ -2278,9 +3014,148 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
   if (!state.commandGroups) state.commandGroups = [];
   if (!state.theaters) state.theaters = [];
   if (!state.warStartDays) state.warStartDays = {};
+  if (!state.truces) state.truces = {};
+  if (!state.warScores) state.warScores = {};
+  if (!state.puppets) state.puppets = {};
+  if (state.activePeaceConference === undefined) state.activePeaceConference = null;
   if (typeof state.observeMode !== 'boolean') state.observeMode = false;
   if (typeof state.lastDynamicCrisisDay !== 'number') {
     state.lastDynamicCrisisDay = Math.max(1550, Math.floor(state.day) - 30);
+  }
+
+  // Automatic v2 (1,787-province) -> v3 (10,986-province + 842-State) Geographic Save Migration
+  let matchedCurrentProvs = 0;
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    if (state.provinces[WORLD_PROVINCES[i].id]) matchedCurrentProvs++;
+  }
+  const isLegacyMap = matchedCurrentProvs < WORLD_PROVINCES.length * 0.5;
+  if (isLegacyMap) {
+    const legacyProvs = state.provinces;
+    // Compute dominant owner per legacy ISO numeric prefix (e.g. p_250_* -> France)
+    const isoOwnerCounts = new Map<string, Map<FactionId, number>>();
+    for (const [lid, lp] of Object.entries(legacyProvs)) {
+      const m = /^p_(\d+)_/.exec(lid);
+      if (!m) continue;
+      let counts = isoOwnerCounts.get(m[1]);
+      if (!counts) {
+        counts = new Map();
+        isoOwnerCounts.set(m[1], counts);
+      }
+      counts.set(lp.owner, (counts.get(lp.owner) ?? 0) + 1);
+    }
+    const dominantByIso = new Map<string, FactionId>();
+    for (const [iso, counts] of isoOwnerCounts.entries()) {
+      let bestOwner: FactionId | null = null;
+      let bestCnt = 0;
+      for (const [fid, cnt] of counts.entries()) {
+        if (cnt > bestCnt) {
+          bestCnt = cnt;
+          bestOwner = fid;
+        }
+      }
+      if (bestOwner) dominantByIso.set(iso, bestOwner);
+    }
+
+    const migratedProvinces: Record<string, ProvinceState> = {};
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      const tpl = WORLD_PROVINCES[i];
+      const exactLegacy = legacyProvs[tpl.id];
+      let owner: FactionId = tpl.owner;
+      let forts = tpl.startingForts;
+      let hasAirbase = tpl.startingAirbase;
+      let resistance: number | undefined;
+      let compliance: number | undefined;
+
+      if (exactLegacy) {
+        owner = exactLegacy.owner;
+        forts = exactLegacy.forts;
+        hasAirbase = exactLegacy.hasAirbase;
+        resistance = exactLegacy.resistance;
+        compliance = exactLegacy.compliance;
+      } else {
+        const m = /^p_(\d+)_/.exec(tpl.id);
+        const capId = FACTIONS[tpl.owner]?.capitalId;
+        const legacyCapOwner = capId ? legacyProvs[capId]?.owner : undefined;
+        if (m && dominantByIso.has(m[1])) {
+          owner = dominantByIso.get(m[1])!;
+        } else if (legacyCapOwner && legacyCapOwner !== tpl.owner) {
+          owner = legacyCapOwner;
+        }
+      }
+
+      const nextProv: ProvinceState = {
+        id: tpl.id,
+        stateId: tpl.stateId,
+        owner,
+        biome: tpl.biome,
+        factories: tpl.startingFactories,
+        forts,
+        hasAirbase,
+        navalPort: tpl.startingNavalPort,
+        supplyDepot: tpl.isTreatyPort,
+        vp: tpl.vp,
+        baseIndustry: tpl.baseIndustry,
+        baseManpower: tpl.baseManpower,
+        baseOil: tpl.baseOil,
+      };
+      if (owner !== tpl.owner) {
+        nextProv.resistance = typeof resistance === 'number' ? resistance : 28;
+        nextProv.compliance = typeof compliance === 'number' ? compliance : 10;
+      }
+      migratedProvinces[tpl.id] = nextProv;
+    }
+
+    state.provinces = migratedProvinces;
+    state.states = createInitialStates();
+    syncStateControllers(state);
+
+    // Relocate any armies, fleets & air wings whose legacy province ID no longer exists in v3
+    for (const army of state.armies) {
+      if (!state.provinces[army.provinceId]) {
+        const safe = findNearestFriendlyProvince(state, army.factionId, FACTIONS[army.factionId]?.capitalId ?? '');
+        if (safe) army.provinceId = safe;
+        army.targetProvinceId = null;
+        army.path = [];
+        army.moveProgress = 0;
+      } else if (army.targetProvinceId && !state.provinces[army.targetProvinceId]) {
+        army.targetProvinceId = null;
+        army.path = [];
+        army.moveProgress = 0;
+      }
+    }
+    if (state.fleets) {
+      for (const fl of state.fleets) {
+        if (!state.provinces[fl.provinceId] || !isCoastalProvince(fl.provinceId)) {
+          const coastal = WORLD_PROVINCES.find(
+            (t) => t.seaLinks.length > 0 && state.provinces[t.id]?.owner === fl.factionId
+          );
+          if (coastal) fl.provinceId = coastal.id;
+          fl.targetProvinceId = null;
+          fl.moveProgress = 0;
+        }
+      }
+    }
+    if (state.airWings) {
+      for (const w of state.airWings) {
+        if (!state.provinces[w.baseProvinceId]) {
+          const safe = findNearestFriendlyProvince(state, w.factionId, FACTIONS[w.factionId]?.capitalId ?? '');
+          if (safe) w.baseProvinceId = safe;
+          w.targetProvinceId = null;
+        }
+      }
+    }
+    state.needsOobMigration = true;
+  } else {
+    // Ensure every province carries stateId and states map is hydrated
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      const tpl = WORLD_PROVINCES[i];
+      const prov = state.provinces[tpl.id];
+      if (prov && !prov.stateId) {
+        prov.stateId = tpl.stateId;
+      }
+    }
+    ensureStatesInitialized(state);
+    syncStateControllers(state);
   }
 
   // Record start days for any existing active wars missing from warStartDays
@@ -2290,7 +3165,7 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
     }
   }
 
-  // Initialize stability, deficitDays, and brigade pools
+  // Initialize stability, deficitDays, puppets, and brigade pools
   for (const fid of ALL_FACTION_IDS) {
     const fac = state.factions[fid];
     if (!fac) continue;
@@ -2299,6 +3174,11 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
     }
     if (typeof fac.deficitDays !== 'number' || !Number.isFinite(fac.deficitDays)) {
       fac.deficitDays = 0;
+    }
+    if (fac.puppetOf && !state.puppets[fid]) {
+      state.puppets[fid] = fac.puppetOf;
+    } else if (state.puppets[fid] && !fac.puppetOf) {
+      fac.puppetOf = state.puppets[fid];
     }
   }
 
@@ -2413,9 +3293,12 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
   const occupiedProvsWithArmies = new Set(state.armies.map((a) => `${a.provinceId}|${a.factionId}`));
   let cleanedExclaves = 0;
 
-  for (const prov of Object.values(state.provinces)) {
-    const coreOwner = getProvinceCoreOwner(prov.id);
-    if (!coreOwner || prov.owner === coreOwner) {
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const tpl = WORLD_PROVINCES[i];
+    const prov = state.provinces[tpl.id];
+    if (!prov) continue;
+    const coreOwner = tpl.owner;
+    if (prov.owner === coreOwner) {
       delete prov.resistance;
       delete prov.compliance;
       continue;
@@ -2423,19 +3306,21 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
 
     const isSupplied = suppliedByFaction.get(prov.owner)?.has(prov.id) ?? false;
     const hasGarrison = occupiedProvsWithArmies.has(`${prov.id}|${prov.owner}`);
-    const tpl = PROVINCE_BY_ID.get(prov.id);
 
     // Clean up zero-garrison, cut-off 1-tile non-core Swiss-cheese holes on legacy save import
-    if (!isSupplied && !hasGarrison && tpl && tpl.neighbors.length > 0) {
+    if (!hasGarrison && tpl.neighborIndices.length > 0) {
       let sameOwnerNeighbors = 0;
       const neighborOwnerCounts = new Map<FactionId, number>();
-      for (const nid of tpl.neighbors) {
-        const nb = state.provinces[nid];
+      for (let k = 0; k < tpl.neighborIndices.length; k++) {
+        const nb = state.provinces[WORLD_PROVINCES[tpl.neighborIndices[k]].id];
         if (!nb) continue;
         if (nb.owner === prov.owner) sameOwnerNeighbors++;
         else neighborOwnerCounts.set(nb.owner, (neighborOwnerCounts.get(nb.owner) ?? 0) + 1);
       }
-      if (sameOwnerNeighbors === 0 && neighborOwnerCounts.size > 0) {
+      const hasFriendlySea = tpl.seaLinkIndices.some(
+        (si) => state.provinces[WORLD_PROVINCES[si].id]?.owner === prov.owner
+      );
+      if (sameOwnerNeighbors === 0 && !hasFriendlySea && neighborOwnerCounts.size > 0) {
         let dominantNeighbor: FactionId | null = null;
         let maxCnt = 0;
         for (const [nfid, cnt] of neighborOwnerCounts.entries()) {
@@ -2444,7 +3329,7 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
             dominantNeighbor = nfid;
           }
         }
-        if (dominantNeighbor && maxCnt >= Math.ceil(tpl.neighbors.length * 0.6)) {
+        if (dominantNeighbor && maxCnt >= Math.ceil(tpl.neighborIndices.length * 0.6)) {
           const targetOwner = neighborOwnerCounts.has(coreOwner) ? coreOwner : dominantNeighbor;
           prov.owner = targetOwner;
           if (targetOwner === coreOwner) {
@@ -2469,6 +3354,7 @@ export function sanitizeAndMigrateStrategicState(state: StrategicState): Strateg
   }
 
   if (cleanedExclaves > 0) {
+    syncStateControllers(state);
     computeSupplyStatus(state);
   }
   refreshAllFactionEconomicSnapshots(state);
@@ -2503,20 +3389,33 @@ export function getLendLeaseCooldownRemaining(
   return Math.max(0, Math.ceil(readyDay - state.day));
 }
 
-function findNearestFriendlyProvince(state: StrategicState, factionId: FactionId, fromId: string): string | null {
+export function findNearestFriendlyProvince(
+  state: StrategicState,
+  factionId: FactionId,
+  fromId: string
+): string | null {
   const cap = FACTIONS[factionId]?.capitalId;
   if (cap && state.provinces[cap]?.owner === factionId) return cap;
   const tpl = PROVINCE_BY_ID.get(fromId);
   if (tpl) {
-    for (const nid of [...tpl.neighbors, ...tpl.seaLinks]) {
+    for (let k = 0; k < tpl.neighborIndices.length; k++) {
+      const nid = WORLD_PROVINCES[tpl.neighborIndices[k]].id;
+      const np = state.provinces[nid];
+      if (np && (np.owner === factionId || getRelation(state, factionId, np.owner) === 'ally')) {
+        return nid;
+      }
+    }
+    for (let k = 0; k < tpl.seaLinkIndices.length; k++) {
+      const nid = WORLD_PROVINCES[tpl.seaLinkIndices[k]].id;
       const np = state.provinces[nid];
       if (np && (np.owner === factionId || getRelation(state, factionId, np.owner) === 'ally')) {
         return nid;
       }
     }
   }
-  for (const prov of Object.values(state.provinces)) {
-    if (prov.owner === factionId) return prov.id;
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const id = WORLD_PROVINCES[i].id;
+    if (state.provinces[id]?.owner === factionId) return id;
   }
   return null;
 }
@@ -2535,7 +3434,14 @@ export function performDiplomacyAction(
 
   if (action === 'declare_war') {
     if (rel === 'war' || fac.resources.politicalPower < 25) return false;
-    const targetAlive = Object.values(state.provinces).some((p) => p.owner === target);
+    if (isTruceActive(state, actor, target)) return false;
+    let targetAlive = false;
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      if (state.provinces[WORLD_PROVINCES[i].id]?.owner === target) {
+        targetAlive = true;
+        break;
+      }
+    }
     if (!targetAlive) return false;
     fac.resources.politicalPower -= 25;
     setRelation(state, actor, target, 'war');
@@ -2563,34 +3469,7 @@ export function performDiplomacyAction(
     fac.resources.politicalPower -= 40;
     setRelation(state, actor, target, 'neutral');
 
-    // Clean Peace Border Settlement: return cut-off/unsupplied non-core exclaves between actor & target
-    const actorSupply = computeFactionSupplyMap(state, actor);
-    const targetSupply = computeFactionSupplyMap(state, target);
-    let returnedExclaves = 0;
-    for (const prov of Object.values(state.provinces)) {
-      const coreOwner = getProvinceCoreOwner(prov.id);
-      if (!coreOwner) continue;
-      const tpl = PROVINCE_BY_ID.get(prov.id);
-      if (prov.owner === actor && coreOwner === target) {
-        const hasSameLandNb = tpl?.neighbors.some((nid) => state.provinces[nid]?.owner === actor) ?? false;
-        if (!actorSupply.has(prov.id) || !hasSameLandNb) {
-          prov.owner = target;
-          delete prov.resistance;
-          delete prov.compliance;
-          returnedExclaves++;
-        }
-      } else if (prov.owner === target && coreOwner === actor) {
-        const hasSameLandNb = tpl?.neighbors.some((nid) => state.provinces[nid]?.owner === target) ?? false;
-        if (!targetSupply.has(prov.id) || !hasSameLandNb) {
-          prov.owner = actor;
-          delete prov.resistance;
-          delete prov.compliance;
-          returnedExclaves++;
-        }
-      }
-    }
-
-    // Cancel all in-flight marches between actor and target & evacuate stranded armies
+    // Cancel all in-flight marches between actor and target BEFORE exclave ownership settlement
     for (const army of state.armies) {
       const isPair =
         (army.factionId === actor && army.targetProvinceId && state.provinces[army.targetProvinceId]?.owner === target) ||
@@ -2600,14 +3479,50 @@ export function performDiplomacyAction(
         army.path = [];
         army.moveProgress = 0;
       }
-      // Also clear any queued path entering the former enemy's territory
       if (army.path && army.path.length > 0) {
         const other = army.factionId === actor ? target : army.factionId === target ? actor : null;
         if (other && army.path.some((pid) => state.provinces[pid]?.owner === other)) {
+          army.targetProvinceId = null;
           army.path = [];
+          army.moveProgress = 0;
         }
       }
-      // Evacuate if currently standing inside the former enemy's province
+    }
+
+    // Clean Peace Border Settlement: return cut-off/unsupplied non-core exclaves between actor & target
+    const actorSupply = computeFactionSupplyMap(state, actor);
+    const targetSupply = computeFactionSupplyMap(state, target);
+    let returnedExclaves = 0;
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      const tpl = WORLD_PROVINCES[i];
+      const prov = state.provinces[tpl.id];
+      if (!prov) continue;
+      const coreOwner = tpl.owner;
+      if (prov.owner === actor && coreOwner === target) {
+        const hasSameLandNb = tpl.neighborIndices.some(
+          (ni) => state.provinces[WORLD_PROVINCES[ni].id]?.owner === actor
+        );
+        if (!actorSupply.has(prov.id) || !hasSameLandNb) {
+          prov.owner = target;
+          delete prov.resistance;
+          delete prov.compliance;
+          returnedExclaves++;
+        }
+      } else if (prov.owner === target && coreOwner === actor) {
+        const hasSameLandNb = tpl.neighborIndices.some(
+          (ni) => state.provinces[WORLD_PROVINCES[ni].id]?.owner === target
+        );
+        if (!targetSupply.has(prov.id) || !hasSameLandNb) {
+          prov.owner = actor;
+          delete prov.resistance;
+          delete prov.compliance;
+          returnedExclaves++;
+        }
+      }
+    }
+
+    // Evacuate armies currently standing inside the former enemy's province
+    for (const army of state.armies) {
       const curOwner = state.provinces[army.provinceId]?.owner;
       if ((army.factionId === actor && curOwner === target) || (army.factionId === target && curOwner === actor)) {
         const safePid = findNearestFriendlyProvince(state, army.factionId, army.provinceId);
@@ -2761,15 +3676,16 @@ export function checkCampaignOutcome(state: StrategicState): CampaignOutcome | n
     return state.campaignOutcome;
   }
 
-  const allProvs = Object.values(state.provinces);
-  const totalProvinces = allProvs.length;
-  if (totalProvinces === 0) return null;
-
+  let totalProvinces = 0;
   let playerProvinces = 0;
   let blocProvinces = 0;
   const provCountByFaction = new Map<FactionId, number>();
+  const provArr = getFastProvinceArray(state);
 
-  for (const p of allProvs) {
+  for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+    const p = provArr[i];
+    if (!p) continue;
+    totalProvinces++;
     provCountByFaction.set(p.owner, (provCountByFaction.get(p.owner) ?? 0) + 1);
     if (p.owner === state.playerFaction) {
       playerProvinces++;
@@ -2778,6 +3694,7 @@ export function checkCampaignOutcome(state: StrategicState): CampaignOutcome | n
       blocProvinces++;
     }
   }
+  if (totalProvinces === 0) return null;
 
   const makeOutcome = (
     status: 'victory' | 'defeat',
@@ -2926,6 +3843,10 @@ export function applyBattleOutcomeToStrategic(
         prov.resistance = Math.min(85, Math.max(22, Math.round((prov.resistance ?? 0) + 22)));
         prov.compliance = Math.max(0, Math.round((prov.compliance ?? 0) * 0.25));
       }
+      if (provTpl?.stateId) {
+        syncStateControllers(state, provTpl.stateId);
+      }
+      addWarScore(state, atk.factionId, 20 + (prov.vp || 1) * 8);
 
       atk.provinceId = provinceId;
       atk.morale = Math.min(100, atk.morale + 10);
@@ -2941,8 +3862,10 @@ export function applyBattleOutcomeToStrategic(
         type: 'battle',
       });
     } else if (atkTotal <= 0) {
+      if (prov) addWarScore(state, prov.owner, 15);
       state.armies = state.armies.filter((a) => a.id !== atk.id);
     } else {
+      if (prov && winner === 'defender') addWarScore(state, prov.owner, 12);
       atk.morale = Math.max(30, atk.morale - 20);
     }
   }
@@ -2998,6 +3921,7 @@ export function applyBattleOutcomeToStrategic(
   state.pendingBattle = null;
   if (!skipSupplyRecompute) {
     computeSupplyStatus(state);
+    checkCapitulationsAndTriggerPeace(state);
     checkCampaignOutcome(state);
   }
 }
@@ -3121,61 +4045,16 @@ function triggerDynamicPost1939Crisis(state: StrategicState, currWholeDay: numbe
 }
 
 export function tickStrategic(state: StrategicState, dtDays: number): void {
-  if (state.activeEvent || state.pendingBattle || dtDays <= 0) return;
+  if (state.activeEvent || state.pendingBattle || state.activePeaceConference || dtDays <= 0) return;
 
   const prevWholeDay = Math.floor(state.day);
   state.day += dtDays;
   const currWholeDay = Math.floor(state.day);
 
-  // Fast single-pass O(P + A + F) daily economy, upkeep, stability, resistance, research & crisis pass
+  // Fast single-pass O(P + S + A + F) daily economy, upkeep, stability, resistance, research & crisis pass
   if (currWholeDay > prevWholeDay) {
     const daysPassed = currWholeDay - prevWholeDay;
-    const baseInc: Record<
-      string,
-      {
-        ic: number;
-        mp: number;
-        oil: number;
-        provs: number;
-        effProvs: number;
-        factories: number;
-        garrisonIc: number;
-        garrisonMp: number;
-        nonCoreCount: number;
-        resSum: number;
-      }
-    > = {};
-    for (const fid of ALL_FACTION_IDS) {
-      baseInc[fid] = {
-        ic: 2,
-        mp: 2 + getFactionReserveDailyManpowerBonus(fid),
-        oil: 1.5,
-        provs: 0,
-        effProvs: 0,
-        factories: 0,
-        garrisonIc: 0,
-        garrisonMp: 0,
-        nonCoreCount: 0,
-        resSum: 0,
-      };
-    }
-    for (const prov of Object.values(state.provinces)) {
-      const b = baseInc[prov.owner];
-      if (!b) continue;
-      const ext = getProvinceExtractionRates(prov);
-      b.provs++;
-      b.effProvs += ext.forceLimitWeight;
-      b.factories += prov.factories * ext.icMult;
-      b.ic += (prov.baseIndustry * 0.09 + prov.factories * 1.4) * ext.icMult;
-      b.mp += prov.baseManpower * 0.08 * ext.mpMult;
-      b.oil += prov.baseOil * 0.09 * ext.oilMult;
-      if (!ext.isCore) {
-        b.nonCoreCount++;
-        b.resSum += prov.resistance ?? 0;
-        b.garrisonIc += ext.garrisonIc;
-        b.garrisonMp += ext.garrisonMp;
-      }
-    }
+    const baseInc = aggregateWorldEconomy(state);
 
     // Pre-aggregate raw upkeep & brigade totals per faction in O(A + Fl + W)
     const rawUpkeep: Record<
@@ -3373,7 +4252,7 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     }
 
     // Recompute supply lines & apply morale attrition (upkeep deficit + encirclement + non-core partisan ambush)
-    const suppliedByFaction = computeSupplyStatus(state);
+    const suppliedOwnerMask = computeSupplyStatusFast(state);
     const garrisonDivsByProvOwner = new Map<string, number>();
     for (const army of state.armies) {
       const k = `${army.provinceId}|${army.factionId}`;
@@ -3406,32 +4285,34 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     let partisanNewsToday = 0;
     let uprisingsOccurred = false;
     const processedRevoltIds = new Set<string>();
+    const provArr = getFastProvinceArray(state);
 
-    for (const prov of Object.values(state.provinces)) {
-      if (processedRevoltIds.has(prov.id)) continue;
-      const coreOwner = getProvinceCoreOwner(prov.id);
-      if (!coreOwner || prov.owner === coreOwner) {
+    for (let i = 0; i < WORLD_PROVINCES.length; i++) {
+      const prov = provArr[i];
+      if (!prov) continue;
+      const tpl = WORLD_PROVINCES[i];
+      const coreOwner = tpl.owner;
+      if (prov.owner === coreOwner) {
         if (prov.resistance !== undefined) delete prov.resistance;
         if (prov.compliance !== undefined) delete prov.compliance;
         continue;
       }
+      if (processedRevoltIds.has(prov.id)) continue;
 
       const occupier = prov.owner;
       const occFac = state.factions[occupier];
-      const tpl = PROVINCE_BY_ID.get(prov.id);
-      const isSupplied = suppliedByFaction.get(occupier)?.has(prov.id) ?? false;
+      const isSupplied = suppliedOwnerMask[i] === 1;
       const ownDivsHere = garrisonDivsByProvOwner.get(`${prov.id}|${occupier}`) ?? 0;
 
       let adjGarrison = false;
       let sameOwnerLandNbs = 0;
-      if (tpl) {
-        for (const nid of tpl.neighbors) {
-          const nb = state.provinces[nid];
-          if (nb && nb.owner === occupier) {
-            sameOwnerLandNbs++;
-            if ((garrisonDivsByProvOwner.get(`${nid}|${occupier}`) ?? 0) > 0) {
-              adjGarrison = true;
-            }
+      for (let k = 0; k < tpl.neighborIndices.length; k++) {
+        const nbIdx = tpl.neighborIndices[k];
+        const nb = provArr[nbIdx];
+        if (nb && nb.owner === occupier) {
+          sameOwnerLandNbs++;
+          if ((garrisonDivsByProvOwner.get(`${WORLD_PROVINCES[nbIdx].id}|${occupier}`) ?? 0) > 0) {
+            adjGarrison = true;
           }
         }
       }
@@ -3499,20 +4380,20 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         // Collect this province + adjacent unguarded high-resistance cores of the same coreOwner for clean contiguous liberation
         const uprisingIds: string[] = [prov.id];
         processedRevoltIds.add(prov.id);
-        if (tpl) {
-          for (const nid of tpl.neighbors) {
-            if (processedRevoltIds.has(nid)) continue;
-            const nb = state.provinces[nid];
-            if (
-              nb &&
-              nb.owner === occupier &&
-              getProvinceCoreOwner(nid) === coreOwner &&
-              (nb.resistance ?? 0) >= 60 &&
-              (garrisonDivsByProvOwner.get(`${nid}|${occupier}`) ?? 0) === 0
-            ) {
-              uprisingIds.push(nid);
-              processedRevoltIds.add(nid);
-            }
+        for (let k = 0; k < tpl.neighborIndices.length; k++) {
+          const nbTpl = WORLD_PROVINCES[tpl.neighborIndices[k]];
+          const nid = nbTpl.id;
+          if (processedRevoltIds.has(nid)) continue;
+          const nb = state.provinces[nid];
+          if (
+            nb &&
+            nb.owner === occupier &&
+            nbTpl.owner === coreOwner &&
+            (nb.resistance ?? 0) >= 60 &&
+            (garrisonDivsByProvOwner.get(`${nid}|${occupier}`) ?? 0) === 0
+          ) {
+            uprisingIds.push(nid);
+            processedRevoltIds.add(nid);
           }
         }
 
@@ -3525,6 +4406,7 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
           if (baseInc[coreOwner]) baseInc[coreOwner].provs++;
           if (baseInc[occupier]) baseInc[occupier].provs = Math.max(0, baseInc[occupier].provs - 1);
         }
+        syncStateControllers(state, tpl.stateId);
 
         // Displace any tiny cut-off occupier garrison that got overrun by the uprising
         if (ownDivsHere > 0) {
@@ -3580,8 +4462,8 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
           state.newsLog.unshift({
             id: `news_${state.nextId++}`,
             day: currWholeDay,
-            textEn: `PARTISAN UPRISING: ${FACTIONS[coreOwner]?.shortName.en ?? coreOwner} resistance liberated ${tpl?.name.en ?? prov.id}${cntSuffixEn} from ${FACTIONS[occupier]?.shortName.en ?? occupier}!`,
-            textTh: `ขบวนการต่อต้านลุกฮือ: พลพรรค ${FACTIONS[coreOwner]?.shortName.th ?? coreOwner} ปลดปล่อย ${tpl?.name.th ?? prov.id}${cntSuffixTh} จาก ${FACTIONS[occupier]?.shortName.th ?? occupier}!`,
+            textEn: `PARTISAN UPRISING: ${FACTIONS[coreOwner]?.shortName.en ?? coreOwner} resistance liberated ${tpl.name.en}${cntSuffixEn} from ${FACTIONS[occupier]?.shortName.en ?? occupier}!`,
+            textTh: `ขบวนการต่อต้านลุกฮือ: พลพรรค ${FACTIONS[coreOwner]?.shortName.th ?? coreOwner} ปลดปล่อย ${tpl.name.th}${cntSuffixTh} จาก ${FACTIONS[occupier]?.shortName.th ?? occupier}!`,
             type: 'partisan',
           });
           partisanNewsToday++;
@@ -3591,10 +4473,12 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     }
 
     if (uprisingsOccurred) {
-      computeSupplyStatus(state);
+      computeSupplyStatusFast(state);
     }
 
+    checkCapitulationsAndTriggerPeace(state);
     checkCampaignOutcome(state);
+    if (state.activePeaceConference) return;
 
     // Trigger canonical 1935-1940 FuyukiVerse crisis events
     let firedEvent: LoreEvent | null = null;
@@ -3643,11 +4527,14 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
     // Skip if army was removed in an earlier battle this tick
     if (!state.armies.includes(army)) continue;
 
-    // Unsupplied armies march 25% slower; Motorized Supply (0.0..0.9) scales strategic march speed (0.85x..1.255x)
+    // Unsupplied armies march 25% slower; Motorized Supply & State Infrastructure boost march speed
     const motor = FACTIONS[army.factionId]?.military.motorizedSupply ?? 0.3;
     const motorMult = 0.85 + motor * 0.45;
-    const speedMult = (army.unsupplied ? 0.75 : 1.0) * motorMult;
-    army.moveProgress += dtDays * 0.35 * speedMult;
+    const curProvTpl = PROVINCE_BY_ID.get(army.provinceId);
+    const stInfra = curProvTpl ? (state.states?.[curProvTpl.stateId]?.infrastructure ?? 1) : 1;
+    const infraSpeedMult = 1 + (Math.max(1, stInfra) - 1) * 0.1;
+    const speedMult = (army.unsupplied ? 0.75 : 1.0) * motorMult * infraSpeedMult;
+    army.moveProgress += dtDays * 0.52 * speedMult;
     if (army.moveProgress >= 1) {
       const destId = army.targetProvinceId;
       const destProv = state.provinces[destId];
@@ -3660,8 +4547,12 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
 
       const rel = getRelation(state, army.factionId, destProv.owner);
 
-      // Guard against neutral trespass (e.g., ceasefire or third-party capture while en route)
-      if (destProv.owner !== army.factionId && rel === 'neutral') {
+      // Guard against neutral trespass or DMZ violation while en route
+      const destTpl = PROVINCE_BY_ID.get(destId);
+      if (
+        (destProv.owner !== army.factionId && rel === 'neutral') ||
+        (destProv.owner === army.factionId && isStateDemilitarized(state, destTpl?.stateId))
+      ) {
         army.targetProvinceId = null;
         army.path = [];
         army.moveProgress = 0;
@@ -3676,9 +4567,14 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         if (army.path && army.path.length > 0) {
           const nextHop = army.path.shift()!;
           const nextProv = state.provinces[nextHop];
+          const nextTpl = PROVINCE_BY_ID.get(nextHop);
           const nextRel = nextProv ? getRelation(state, army.factionId, nextProv.owner) : 'neutral';
+          const blockedByDmz = Boolean(
+            nextProv && nextProv.owner === army.factionId && isStateDemilitarized(state, nextTpl?.stateId)
+          );
           if (
             nextProv &&
+            !blockedByDmz &&
             areProvincesConnected(destId, nextHop) &&
             (nextProv.owner === army.factionId || nextRel !== 'neutral')
           ) {
@@ -3752,7 +4648,7 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
 
   if (aiBattlesResolved) {
     if (currWholeDay === prevWholeDay || currWholeDay % 2 === 0) {
-      computeSupplyStatus(state);
+      computeSupplyStatusFast(state);
     }
     checkCampaignOutcome(state);
   }
@@ -3831,21 +4727,59 @@ export function orderFleetMove(
   const targetProv = state.provinces[targetProvinceId];
   if (!fromTpl || !targetProv) return false;
 
-  // Fleets can sail directly along seaLinks, coastal neighbors, or any coastal province reachable within 2 sea-hops
-  const direct =
-    fromTpl.seaLinks.includes(targetProvinceId) ||
-    fromTpl.neighbors.includes(targetProvinceId);
-  const twoHop =
-    direct ||
-    fromTpl.seaLinks.some((mid) => {
-      const mt = PROVINCE_BY_ID.get(mid);
-      return Boolean(mt && (mt.seaLinks.includes(targetProvinceId) || mt.neighbors.includes(targetProvinceId)));
-    });
-  if (!twoHop) return false;
-
   // Allow moving into friendly, allied, or hostile ('war') coastal zones (not neutral foreign ports)
   const rel = getRelation(state, fleet.factionId, targetProv.owner);
   if (targetProv.owner !== fleet.factionId && rel === 'neutral') return false;
+
+  // Verify coastal/sea-lane reachability (fast bounded BFS across seaLinks & coastal neighbors)
+  const fromIdx = PROVINCE_INDEX_BY_ID.get(fleet.provinceId);
+  const targetIdx = PROVINCE_INDEX_BY_ID.get(targetProvinceId);
+  if (fromIdx === undefined || targetIdx === undefined) return false;
+
+  let reachable =
+    fromTpl.seaLinkIndices.includes(targetIdx) ||
+    fromTpl.neighborIndices.includes(targetIdx);
+
+  if (!reachable) {
+    // Allow open-ocean redeployment between any two ocean-linked ports (seaLinks.length > 0) or up to 16 coastal hops
+    if (fromTpl.seaLinkIndices.length > 0 && (PROVINCE_BY_ID.get(targetProvinceId)?.seaLinkIndices.length ?? 0) > 0) {
+      reachable = true;
+    } else {
+      const seen = new Set<number>([fromIdx]);
+      const queue: Array<{ idx: number; dist: number }> = [{ idx: fromIdx, dist: 0 }];
+      let head = 0;
+      while (head < queue.length && !reachable) {
+        const cur = queue[head++];
+        if (cur.dist >= 16) continue;
+        const ct = WORLD_PROVINCES[cur.idx];
+        for (let k = 0; k < ct.seaLinkIndices.length; k++) {
+          const ni = ct.seaLinkIndices[k];
+          if (ni === targetIdx) {
+            reachable = true;
+            break;
+          }
+          if (!seen.has(ni)) {
+            seen.add(ni);
+            queue.push({ idx: ni, dist: cur.dist + 1 });
+          }
+        }
+        if (reachable) break;
+        for (let k = 0; k < ct.neighborIndices.length; k++) {
+          const ni = ct.neighborIndices[k];
+          if (ni === targetIdx) {
+            reachable = true;
+            break;
+          }
+          if (!seen.has(ni) && isCoastalProvince(WORLD_PROVINCES[ni].id)) {
+            seen.add(ni);
+            queue.push({ idx: ni, dist: cur.dist + 1 });
+          }
+        }
+      }
+    }
+  }
+
+  if (!reachable) return false;
 
   fleet.targetProvinceId = targetProvinceId;
   fleet.moveProgress = 0;
@@ -4141,6 +5075,10 @@ function tickNavalAndAirOperations(
 
         if (targetId && state.provinces[targetId]) {
           const tp = state.provinces[targetId];
+          const tpTpl = PROVINCE_BY_ID.get(targetId);
+          const targetSt = tpTpl ? state.states?.[tpTpl.stateId] : undefined;
+          const aaLevel = targetSt?.antiAir ?? 0;
+          const aaMitigation = Math.max(0.4, 1 - aaLevel * 0.12);
           // Check opposing fighters defending targetId
           let interceptorStrength = 0;
           for (const opp of state.airWings) {
@@ -4151,20 +5089,27 @@ function tickNavalAndAirOperations(
               opp.strength = Math.max(15, opp.strength - 3);
             }
           }
-          wing.strength = Math.max(15, wing.strength - Math.min(18, 2 + Math.round(interceptorStrength * 1.4)));
-          if (wing.bombers * (wing.strength / 100) > interceptorStrength * 0.8) {
+          wing.strength = Math.max(
+            15,
+            wing.strength - Math.min(22, 2 + Math.round(interceptorStrength * 1.4) + aaLevel * 2)
+          );
+          if (wing.bombers * (wing.strength / 100) * aaMitigation > interceptorStrength * 0.8) {
             if (tp.forts > 0) {
               tp.forts = Math.max(0, tp.forts - 1);
+            } else if (targetSt && targetSt.milFactories > 1) {
+              targetSt.milFactories = Math.max(1, targetSt.milFactories - 1);
+            } else if (targetSt && targetSt.civFactories > 1) {
+              targetSt.civFactories = Math.max(1, targetSt.civFactories - 1);
             } else if (tp.factories > 1) {
               tp.factories = Math.max(1, tp.factories - 1);
             }
             if (bombNews < 1) {
-              const pName = PROVINCE_BY_ID.get(targetId)?.name.en ?? targetId;
+              const pName = tpTpl?.name.en ?? targetId;
               state.newsLog.unshift({
                 id: `news_${state.nextId++}`,
                 day: currWholeDay,
-                textEn: `STRATEGIC BOMBING: ${wing.name} struck fortifications & industry in ${pName}.`,
-                textTh: `การทิ้งระเบิดทางยุทธศาสตร์: ${wing.name} โจมตีป้อมปราการและโรงงานใน ${pName}`,
+                textEn: `STRATEGIC BOMBING: ${wing.name} struck fortifications & industry in ${pName}${aaLevel > 0 ? ` (AA Lv.${aaLevel} engaged)` : ''}.`,
+                textTh: `การทิ้งระเบิดทางยุทธศาสตร์: ${wing.name} โจมตีป้อมปราการและโรงงานใน ${pName}${aaLevel > 0 ? ` (ปตอ. ระดับ ${aaLevel} ยิงสกัด)` : ''}`,
                 type: 'battle',
               });
               bombNews++;

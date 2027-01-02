@@ -39,7 +39,7 @@ jobs:
           npm test
 
       - name: Build Shared Web & Offline Android Bundle (v1.2.${{ github.run_number }})
-        run: npm run build
+        run: APP_BUILD_DATE=$(date -u +%Y-%m-%d) npm run build
 
       - name: Deploy Web to GitHub Pages (gh-pages)
         uses: peaceiris/actions-gh-pages@v4

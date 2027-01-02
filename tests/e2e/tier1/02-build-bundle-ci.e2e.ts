@@ -136,27 +136,35 @@ describe('Tier 1.2 — Build Bundle Budget, CI Consolidation, Capacitor Alignmen
     ).toBe(true);
   });
 
-  it('pre-bakes coastline/graticule SVG paths & static worldStats.ts with zero runtime world-atlas/d3-geo/topojson-client in geoProjection.ts', async () => {
-    // 1. worldStats.ts contract
+  it('pre-bakes coastline/graticule/state SVG paths & static worldStats.ts with zero runtime world-atlas/d3-geo/topojson-client in geoProjection.ts', async () => {
+    // 1. worldStats.ts contract (10,000+ provinces & 600+ administrative States)
     const worldStats = await safeImportSrc<{
       PROVINCE_COUNT?: number;
+      STATE_COUNT?: number;
       TOTAL_NATIONS?: number;
       FACTION_PROVINCE_COUNTS?: Record<string, number>;
+      FACTION_STATE_COUNTS?: Record<string, number>;
     }>('src/data/worldStats.ts');
     expect(worldStats, 'Missing M2 contract module src/data/worldStats.ts').not.toBeNull();
-    expect(worldStats!.PROVINCE_COUNT).toBe(1787);
+    expect(worldStats!.PROVINCE_COUNT ?? 0).toBeGreaterThanOrEqual(10000);
+    expect(worldStats!.STATE_COUNT ?? 0).toBeGreaterThanOrEqual(600);
     expect(worldStats!.TOTAL_NATIONS).toBe(54);
     expect(worldStats!.FACTION_PROVINCE_COUNTS).toBeDefined();
     const counts = Object.values(worldStats!.FACTION_PROVINCE_COUNTS!);
     expect(counts.length).toBe(54);
-    expect(counts.reduce((a, b) => a + b, 0)).toBe(1787);
+    expect(counts.reduce((a, b) => a + b, 0)).toBe(worldStats!.PROVINCE_COUNT);
 
     // 2. bakedGeoPaths.json contract
     const bakedRaw = readRepoFileSafe('src/data/bakedGeoPaths.json');
     expect(bakedRaw, 'Missing M2 contract file src/data/bakedGeoPaths.json').not.toBeNull();
-    const baked = JSON.parse(bakedRaw!) as { landmassSvgPath?: string; graticuleSvgPath?: string };
+    const baked = JSON.parse(bakedRaw!) as {
+      landmassSvgPath?: string;
+      graticuleSvgPath?: string;
+      stateBordersSvgPath?: string;
+    };
     expect(typeof baked.landmassSvgPath === 'string' && baked.landmassSvgPath.length > 1000).toBe(true);
     expect(typeof baked.graticuleSvgPath === 'string' && baked.graticuleSvgPath.length > 100).toBe(true);
+    expect(typeof baked.stateBordersSvgPath === 'string' && baked.stateBordersSvgPath.length > 1000).toBe(true);
 
     // 3. geoProjection.ts zero runtime world-atlas/d3-geo/topojson bloat + lazy getPrecomputedEdges()
     const geoSrc = readRepoFile('src/data/geoProjection.ts');

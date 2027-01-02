@@ -60,7 +60,13 @@ describe('Tier 3.2 — Diplomacy + Multi-Hop March + Encirclement + Auto-Resolve
 
     // 5. Encirclement combat penalty against an isolated ITA defender pocket
     const pocketProv = WORLD_PROVINCES.find(
-      (p) => p.id !== FACTIONS.ITA.capitalId && p.neighbors.length >= 2 && p.seaLinks.length === 0,
+      (p) =>
+        p.owner === 'ITA' &&
+        p.id !== FACTIONS.ITA.capitalId &&
+        !p.isTreatyPort &&
+        (p.startingNavalPort ?? 0) < 3 &&
+        p.neighbors.length >= 2 &&
+        p.seaLinks.length === 0,
     )!;
     state.provinces[pocketProv.id].owner = 'ITA';
     for (const nb of pocketProv.neighbors) {

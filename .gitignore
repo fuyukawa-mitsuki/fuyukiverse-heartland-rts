@@ -19,3 +19,4 @@ PROJECT.md
 TEST_INFRA.md
 __pycache__/
 *.pyc
+scripts/cache/

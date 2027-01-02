@@ -238,7 +238,7 @@ describe('4-Tier OOB Hierarchy, Upkeep Deficit Cascade, World Events & Legacy Mi
     }
     const maxIdleStacksPerProv = Math.max(0, ...Array.from(stackCounts.values()));
     expect(maxIdleStacksPerProv).toBeLessThanOrEqual(4);
-  }, 15000);
+  }, 35000);
 
   it('migrates an overspammed legacy Day-1512 v2 save cleanly into legal OOB hierarchy with zero errors', () => {
     const legacy = createInitialStrategicState('NZL');

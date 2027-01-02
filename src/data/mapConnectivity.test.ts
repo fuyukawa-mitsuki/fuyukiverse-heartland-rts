@@ -10,9 +10,9 @@ import {
 } from './geoProjection';
 
 describe('World Map Graph Connectivity, Static Stats & Baked Geo Paths', () => {
-  it('preserves exact 1,787 provinces and 54 canonical nations with matching static worldStats', () => {
-    expect(WORLD_PROVINCES.length).toBe(1787);
-    expect(PROVINCE_COUNT).toBe(1787);
+  it('preserves 10,000+ provinces and 54 canonical nations with matching static worldStats', () => {
+    expect(WORLD_PROVINCES.length).toBeGreaterThanOrEqual(10000);
+    expect(PROVINCE_COUNT).toBe(WORLD_PROVINCES.length);
     expect(TOTAL_NATIONS).toBe(54);
     expect(ALL_FACTION_IDS.length).toBe(54);
 
@@ -28,7 +28,7 @@ describe('World Map Graph Connectivity, Static Stats & Baked Geo Paths', () => {
     expect(statsKeys.length).toBe(54);
 
     const statsSum = Object.values(FACTION_PROVINCE_COUNTS).reduce((acc, n) => acc + n, 0);
-    expect(statsSum).toBe(1787);
+    expect(statsSum).toBe(WORLD_PROVINCES.length);
 
     for (const fid of distinctOwners) {
       expect(FACTION_PROVINCE_COUNTS[fid]).toBe(actualCounts[fid]);
@@ -106,7 +106,7 @@ describe('World Map Graph Connectivity, Static Stats & Baked Geo Paths', () => {
     }
 
     expect(componentCount).toBe(1);
-    expect(visited.size).toBe(1787);
+    expect(visited.size).toBe(WORLD_PROVINCES.length);
 
     // Explicitly verify BFS reachability from London to former disconnected island clusters:
     // Taiwan/Philippines, Corsica/Sardinia, Hawaii/Polynesia, and Melanesia
@@ -123,20 +123,21 @@ describe('World Map Graph Connectivity, Static Stats & Baked Geo Paths', () => {
       }
     }
 
-    const formerlyIsolated = [
+    const canonicalIslandAnchors = [
       'anc_taiwan',
       'anc_luzon',
       'anc_corsica',
       'anc_sardinia',
-      'p_840_164',
-      'p_258_1',
-      'p_548_1',
-      'p_242_1',
+      'anc_hokkaido',
+      'anc_madagascar',
+      'anc_cuba',
+      'anc_nz_south',
     ];
-    for (const pid of formerlyIsolated) {
+    for (const pid of canonicalIslandAnchors) {
       expect(PROVINCE_BY_ID.has(pid)).toBe(true);
       expect(reachableFromLondon.has(pid)).toBe(true);
     }
+    expect(reachableFromLondon.size).toBe(WORLD_PROVINCES.length);
   });
 
   it('exposes valid build-time baked SVG coastline/graticule paths and lazy PRECOMPUTED_EDGES', () => {
