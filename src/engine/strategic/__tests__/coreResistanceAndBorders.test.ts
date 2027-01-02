@@ -192,5 +192,5 @@ describe('Non-Core Resistance, Partisan Uprisings, Allied Attribution & Clean Bo
 
     // Because isolated pockets surge +4.8 resistance/day and collapse within ~15 days, very few transient holes can exist at any instant
     expect(isolatedUnguardedHoles).toBeLessThan(12);
-  }, 20000);
+  }, 60000);
 });

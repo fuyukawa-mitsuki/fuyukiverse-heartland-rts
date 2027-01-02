@@ -19,7 +19,7 @@ export interface ChangelogEntry {
  */
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
-    version: '1.2.17',
+    version: '1.2.18',
     date: '2027-01-02',
     category: 'major',
     codename: {

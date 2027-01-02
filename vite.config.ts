@@ -2,7 +2,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
-const appBuild = Number(process.env.APP_VERSION_CODE || '17') || 17;
+const appBuild = Number(process.env.APP_VERSION_CODE || '18') || 18;
 const appVersion = process.env.APP_VERSION_NAME || `1.2.${appBuild}`;
 const appBuildDate = process.env.APP_BUILD_DATE || new Date().toISOString().slice(0, 10);
 
