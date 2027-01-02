@@ -4,6 +4,7 @@ import { TECH_TREE } from '../../data/techTree';
 import { PROVINCE_BY_ID, WORLD_PROVINCES } from '../../data/worldMap';
 import { LORE_EVENTS, EventChoice, LoreEvent, generateDynamicWorldEvent } from '../../data/events';
 import {
+  AirMissionKind,
   ArmyGroup,
   BrigadePool,
   CampaignOutcome,
@@ -11,14 +12,17 @@ import {
   FactionNetIncome,
   FactionRuntimeState,
   FactionUpkeepReport,
+  FleetMissionKind,
   ProvinceState,
+  StrategicAirWing,
+  StrategicFleet,
   StrategicState,
   StrategicTheater,
   TheaterStance,
   formatCampaignDate,
   relationKey,
 } from './types';
-import { calculateAutoResolve } from './autoResolve';
+import { calculateAutoResolve, getProvincesWithinHops, isCoastalProvince } from './autoResolve';
 
 export const BUILD_COSTS = {
   factory: { ic: 120, max: 8 },
@@ -31,6 +35,9 @@ export const RECRUIT_COSTS = {
   armor: { ic: 140, mp: 45, oil: 55 },
   artillery: { ic: 110, mp: 40, oil: 30 },
 } as const;
+
+export const FLEET_BUILD_COST = { ic: 95, mp: 18, oil: 35, vessels: 12 } as const;
+export const AIR_WING_BUILD_COST = { ic: 80, mp: 12, oil: 30 } as const;
 
 /** 4-Tier Military OOB Constants (Brigade -> Division -> Army -> Army Group -> Theater) */
 export const BRIGADES_PER_DIVISION = 3;
@@ -393,6 +400,71 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
     }
   }
 
+  // Seed canonical 1935 Strategic Naval Fleets from Military Equipment sheet (`navyVessels`)
+  const fleets: StrategicFleet[] = [];
+  const airWings: StrategicAirWing[] = [];
+
+  for (const fid of ALL_FACTION_IDS) {
+    const def = FACTIONS[fid];
+    if (!provinces[def.capitalId]) continue;
+    const owned = ownedByFaction[fid] ?? [];
+    const coastalOwned = owned
+      .filter((t) => t.seaLinks.length > 0)
+      .sort((a, b) => (b.id === def.capitalId ? 1 : 0) - (a.id === def.capitalId ? 1 : 0) || b.vp - a.vp);
+
+    const vessels = def.military.navyVessels ?? 0;
+    if (vessels >= 4 && coastalOwned.length > 0) {
+      const fleetCount = vessels >= 110 && coastalOwned.length >= 3 ? 3 : vessels >= 40 && coastalOwned.length >= 2 ? 2 : 1;
+      const basePerFleet = Math.floor(vessels / fleetCount);
+      let remVessels = vessels - basePerFleet * fleetCount;
+      for (let i = 0; i < fleetCount; i++) {
+        const port = coastalOwned[i % coastalOwned.length];
+        const vCount = basePerFleet + (remVessels > 0 ? 1 : 0);
+        if (remVessels > 0) remVessels--;
+        fleets.push({
+          id: `flt_${nextId++}`,
+          name: `${def.shortName.en} ${ordinalSuffix(i + 1)} Fleet`,
+          factionId: fid,
+          provinceId: port.id,
+          targetProvinceId: null,
+          moveProgress: 0,
+          vessels: Math.max(4, vCount),
+          hp: 100,
+          maxHp: 100,
+          mission: i === 0 ? 'patrol' : 'shore_bombardment',
+        });
+      }
+    }
+
+    // Seed canonical 1935 Strategic Air Wings from Military Equipment sheet (`totalAirWings`)
+    const totalWings = def.military.totalAirWings ?? 0;
+    if (totalWings >= 1) {
+      const airbaseOwned = owned
+        .filter((t) => provinces[t.id]?.hasAirbase || t.id === def.capitalId)
+        .sort((a, b) => (b.id === def.capitalId ? 1 : 0) - (a.id === def.capitalId ? 1 : 0) || b.vp - a.vp);
+      const wingGroups = totalWings >= 14 && airbaseOwned.length >= 3 ? 3 : totalWings >= 6 && airbaseOwned.length >= 2 ? 2 : 1;
+      const baseSquadrons = Math.max(2, Math.floor((totalWings * 2) / wingGroups));
+      for (let i = 0; i < wingGroups; i++) {
+        const baseProv = airbaseOwned[i % Math.max(1, airbaseOwned.length)] ?? PROVINCE_BY_ID.get(def.capitalId);
+        if (!baseProv) continue;
+        const fighters = Math.max(1, Math.ceil(baseSquadrons * 0.58));
+        const bombers = Math.max(1, baseSquadrons - fighters);
+        airWings.push({
+          id: `air_${nextId++}`,
+          name: `${def.shortName.en} ${ordinalSuffix(i + 1)} Air Wing`,
+          factionId: fid,
+          baseProvinceId: baseProv.id,
+          targetProvinceId: null,
+          fighters,
+          bombers,
+          strength: 100,
+          mission: i === 0 ? 'air_superiority' : 'cas',
+          rangeHops: 3,
+        });
+      }
+    }
+  }
+
   const state: StrategicState = {
     day: 0,
     playerFaction,
@@ -400,6 +472,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
     provinces,
     factions,
     armies,
+    fleets,
+    airWings,
     relations,
     triggeredEventIds: [],
     activeEvent: null,
@@ -408,8 +482,8 @@ export function createInitialStrategicState(playerFaction: FactionId): Strategic
       {
         id: `news_${nextId++}`,
         day: 0,
-        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces and ${ALL_FACTION_IDS.length} playable nations (${armies.length} active corps).`,
-        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และ ${ALL_FACTION_IDS.length} ประเทศที่เล่นได้ทั้งหมด (${armies.length} กองทัพประจำการ)`,
+        textEn: `1 January 1935 — The Promise of Heartland begins across ${WORLD_PROVINCES.length.toLocaleString()} provinces and ${ALL_FACTION_IDS.length} playable nations (${armies.length} corps, ${fleets.length} fleets, ${airWings.length} air wings).`,
+        textTh: `1 มกราคม 1935 — เปิดฉาก “คำสัญญาแห่งฮาร์ทแลนด์” ครอบคลุม ${WORLD_PROVINCES.length.toLocaleString()} จังหวัด และ ${ALL_FACTION_IDS.length} ประเทศ (${armies.length} กองทัพ, ${fleets.length} กองเรือ, ${airWings.length} กองบิน)`,
         type: 'info',
       },
     ],
@@ -646,11 +720,31 @@ export function computeFactionUpkeep(
   const overCapRatio = forceLimit > 0 ? totalDivisions / forceLimit : 0;
   const overCapMult = overCapRatio > 1.5 ? 3.0 : overCapRatio > 1.0 ? 2.0 : 1.0;
 
+  let navalAirIc = 0;
+  let navalAirOil = 0;
+  if (state.fleets) {
+    for (const fl of state.fleets) {
+      if (fl.factionId !== factionId || fl.vessels <= 0) continue;
+      navalAirIc += (fl.vessels / 10) * 0.05;
+      navalAirOil += (fl.vessels / 10) * 0.07;
+    }
+  }
+  if (state.airWings) {
+    for (const w of state.airWings) {
+      if (w.factionId !== factionId || w.strength <= 0) continue;
+      const sq = w.fighters + w.bombers;
+      navalAirIc += sq * 0.03;
+      navalAirOil += sq * 0.04;
+    }
+  }
+
   const roundedGarrisonIc = Math.round(garrisonIc * 10) / 10;
   const roundedGarrisonMp = Math.round(garrisonMp * 10) / 10;
-  const ic = Math.round((rawIc * overCapMult + garrisonIc) * 10) / 10;
+  const roundedNavalAirIc = Math.round(navalAirIc * 10) / 10;
+  const roundedNavalAirOil = Math.round(navalAirOil * 10) / 10;
+  const ic = Math.round((rawIc * overCapMult + garrisonIc + navalAirIc) * 10) / 10;
   const mp = Math.round((rawMp * overCapMult + garrisonMp) * 10) / 10;
-  const oil = Math.round(rawOil * overCapMult * 10) / 10;
+  const oil = Math.round((rawOil * overCapMult + navalAirOil) * 10) / 10;
 
   const fac = state.factions[factionId];
   const prevDeficit = fac?.lastUpkeep?.inDeficit ?? false;
@@ -670,6 +764,8 @@ export function computeFactionUpkeep(
     garrisonMp: roundedGarrisonMp,
     occupiedNonCoreCount,
     avgResistance,
+    navalAirIc: roundedNavalAirIc,
+    navalAirOil: roundedNavalAirOil,
   };
 }
 
@@ -864,10 +960,19 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
   const supplied = new Set<string>();
   const queue: string[] = [];
 
+  // Precompute O(1) allied & war sets once per faction (avoids ~500k string allocations inside BFS!)
+  const alliedSet = new Set<FactionId>([factionId]);
+  const warSet = new Set<FactionId>();
+  for (const otherId of ALL_FACTION_IDS) {
+    if (otherId === factionId) continue;
+    const rel = getRelation(state, factionId, otherId);
+    if (rel === 'ally') alliedSet.add(otherId);
+    else if (rel === 'war') warSet.add(otherId);
+  }
+
   const canTraverse = (pid: string): boolean => {
     const prov = state.provinces[pid];
-    if (!prov) return false;
-    return prov.owner === factionId || getRelation(state, factionId, prov.owner) === 'ally';
+    return prov !== undefined && alliedSet.has(prov.owner);
   };
 
   const ownCap = FACTIONS[factionId]?.capitalId;
@@ -877,14 +982,11 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
   }
 
   // Allied capitals also anchor coalition supply lines (O(F) lookup instead of O(P) scan)
-  for (const otherId of ALL_FACTION_IDS) {
+  for (const otherId of alliedSet) {
     if (otherId === factionId) continue;
     const allyCap = FACTIONS[otherId]?.capitalId;
     if (!allyCap || supplied.has(allyCap)) continue;
-    if (
-      state.provinces[allyCap]?.owner === otherId &&
-      getRelation(state, factionId, otherId) === 'ally'
-    ) {
+    if (state.provinces[allyCap]?.owner === otherId) {
       supplied.add(allyCap);
       queue.push(allyCap);
     }
@@ -904,6 +1006,29 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
     }
   }
 
+  // Precompute O(1) fleet blockade power per coastal province (avoids O(F * E) scan inside BFS!)
+  let blockadedProvs: Map<string, { friendly: number; hostile: number }> | null = null;
+  if (warSet.size > 0 && state.fleets && state.fleets.length > 0) {
+    for (const fl of state.fleets) {
+      if (fl.vessels <= 0 || fl.hp <= 0) continue;
+      const isFriend = alliedSet.has(fl.factionId);
+      const isHostileBlockade =
+        !isFriend &&
+        (fl.mission === 'blockade' || fl.mission === 'intercept') &&
+        warSet.has(fl.factionId);
+      if (!isFriend && !isHostileBlockade) continue;
+      if (!blockadedProvs) blockadedProvs = new Map();
+      let entry = blockadedProvs.get(fl.provinceId);
+      if (!entry) {
+        entry = { friendly: 0, hostile: 0 };
+        blockadedProvs.set(fl.provinceId, entry);
+      }
+      const pwr = fl.vessels * (fl.hp / Math.max(1, fl.maxHp));
+      if (isFriend) entry.friendly += pwr;
+      else entry.hostile += pwr;
+    }
+  }
+
   let head = 0;
   while (head < queue.length) {
     const cur = queue[head++];
@@ -917,6 +1042,13 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
     }
     for (const nextId of tpl.seaLinks) {
       if (!supplied.has(nextId) && canTraverse(nextId)) {
+        if (blockadedProvs) {
+          const a = blockadedProvs.get(cur);
+          const b = blockadedProvs.get(nextId);
+          const hPwr = (a?.hostile ?? 0) + (b?.hostile ?? 0);
+          const fPwr = (a?.friendly ?? 0) + (b?.friendly ?? 0);
+          if (hPwr > 0 && hPwr > fPwr * 1.05) continue;
+        }
         supplied.add(nextId);
         queue.push(nextId);
       }
@@ -924,6 +1056,35 @@ export function computeFactionSupplyMap(state: StrategicState, factionId: Factio
   }
 
   return supplied;
+}
+
+/**
+ * Returns true if a hostile ('war') fleet on Blockade/Intercept mission controls
+ * the sea-lane between `fromId` and `toId` without a stronger friendly/allied fleet contesting it.
+ */
+export function isSeaLaneBlockadedForFaction(
+  state: StrategicState,
+  factionId: FactionId,
+  fromId: string,
+  toId: string
+): boolean {
+  if (!state.fleets || state.fleets.length === 0) return false;
+  let hostilePower = 0;
+  let friendlyPower = 0;
+  for (const fl of state.fleets) {
+    if (fl.vessels <= 0 || fl.hp <= 0) continue;
+    if (fl.provinceId !== fromId && fl.provinceId !== toId) continue;
+    const pwr = fl.vessels * (fl.hp / Math.max(1, fl.maxHp));
+    if (fl.factionId === factionId || getRelation(state, factionId, fl.factionId) === 'ally') {
+      friendlyPower += pwr;
+    } else if (
+      getRelation(state, factionId, fl.factionId) === 'war' &&
+      (fl.mission === 'blockade' || fl.mission === 'intercept')
+    ) {
+      hostilePower += pwr;
+    }
+  }
+  return hostilePower > 0 && hostilePower > friendlyPower * 1.05;
 }
 
 /**
@@ -950,6 +1111,7 @@ export function computeSupplyStatus(state: StrategicState): Map<FactionId, Set<s
  * Multi-hop BFS pathfinder for army marches.
  * Intermediate provinces must be owned by factionId or an ally;
  * destination province may also be hostile ('war'), never 'neutral'.
+ * Sea-lanes blockaded by superior hostile fleets cannot be traversed.
  */
 export function findArmyPath(
   state: StrategicState,
@@ -964,8 +1126,12 @@ export function findArmyPath(
   const destRel = getRelation(state, factionId, destProv.owner);
   if (destProv.owner !== factionId && destRel === 'neutral') return null;
 
-  // Fast 1-hop check
-  if (areProvincesConnected(fromId, toId)) {
+  const fromTpl = PROVINCE_BY_ID.get(fromId);
+  // Fast 1-hop check (respecting sea-lane blockades)
+  if (fromTpl?.neighbors.includes(toId)) {
+    return [toId];
+  }
+  if (fromTpl?.seaLinks.includes(toId) && !isSeaLaneBlockadedForFaction(state, factionId, fromId, toId)) {
     return [toId];
   }
 
@@ -983,17 +1149,18 @@ export function findArmyPath(
     const tpl = PROVINCE_BY_ID.get(cur);
     if (!tpl) continue;
 
-    const links = tpl.neighbors.length > 0 || tpl.seaLinks.length > 0
-      ? [...tpl.neighbors, ...tpl.seaLinks]
-      : [];
+    const landLinks = tpl.neighbors;
+    const seaLinks = tpl.seaLinks;
 
-    for (const nextId of links) {
-      if (visited.has(nextId)) continue;
+    const tryNext = (nextId: string, isSea: boolean): string[] | null => {
+      if (visited.has(nextId)) return null;
       const np = state.provinces[nextId];
-      if (!np) continue;
+      if (!np) return null;
+      if (isSea && isSeaLaneBlockadedForFaction(state, factionId, cur, nextId)) {
+        return null;
+      }
 
       if (nextId === toId) {
-        // Reconstruct path excluding fromId
         const path: string[] = [toId];
         let step = cur;
         while (step !== fromId) {
@@ -1006,7 +1173,6 @@ export function findArmyPath(
         return path;
       }
 
-      // Intermediate hops MUST be friendly or allied
       const rel = getRelation(state, factionId, np.owner);
       if (np.owner === factionId || rel === 'ally') {
         visited.add(nextId);
@@ -1014,6 +1180,16 @@ export function findArmyPath(
         depth.set(nextId, curDepth + 1);
         queue.push(nextId);
       }
+      return null;
+    };
+
+    for (const nextId of landLinks) {
+      const hit = tryNext(nextId, false);
+      if (hit) return hit;
+    }
+    for (const nextId of seaLinks) {
+      const hit = tryNext(nextId, true);
+      if (hit) return hit;
     }
   }
 
@@ -3001,15 +3177,15 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
       }
     }
 
-    // Pre-aggregate raw upkeep & brigade totals per faction in O(A)
+    // Pre-aggregate raw upkeep & brigade totals per faction in O(A + Fl + W)
     const rawUpkeep: Record<
       string,
-      { ic: number; mp: number; oil: number; brigades: number }
+      { ic: number; mp: number; oil: number; brigades: number; navalAirIc: number; navalAirOil: number }
     > = {};
     for (const army of state.armies) {
       let u = rawUpkeep[army.factionId];
       if (!u) {
-        u = { ic: 0, mp: 0, oil: 0, brigades: 0 };
+        u = { ic: 0, mp: 0, oil: 0, brigades: 0, navalAirIc: 0, navalAirOil: 0 };
         rawUpkeep[army.factionId] = u;
       }
       const b = army.brigades;
@@ -3033,6 +3209,31 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         artDivs * UPKEEP_PER_DIV.artillery.oil +
         airDivs * UPKEEP_PER_DIV.airSupport.oil;
       u.brigades += getArmyTotalBrigades(army);
+    }
+    if (state.fleets) {
+      for (const fl of state.fleets) {
+        if (fl.vessels <= 0) continue;
+        let u = rawUpkeep[fl.factionId];
+        if (!u) {
+          u = { ic: 0, mp: 0, oil: 0, brigades: 0, navalAirIc: 0, navalAirOil: 0 };
+          rawUpkeep[fl.factionId] = u;
+        }
+        u.navalAirIc += (fl.vessels / 10) * 0.05;
+        u.navalAirOil += (fl.vessels / 10) * 0.07;
+      }
+    }
+    if (state.airWings) {
+      for (const w of state.airWings) {
+        if (w.strength <= 0) continue;
+        let u = rawUpkeep[w.factionId];
+        if (!u) {
+          u = { ic: 0, mp: 0, oil: 0, brigades: 0, navalAirIc: 0, navalAirOil: 0 };
+          rawUpkeep[w.factionId] = u;
+        }
+        const sq = w.fighters + w.bombers;
+        u.navalAirIc += sq * 0.03;
+        u.navalAirOil += sq * 0.04;
+      }
     }
 
     // Track which factions are currently at war (for peacetime vs wartime stability cap)
@@ -3058,18 +3259,20 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         effectiveProvCount: b.effProvs,
         totalFactories: b.factories,
       });
-      const u = rawUpkeep[fid] ?? { ic: 0, mp: 0, oil: 0, brigades: 0 };
+      const u = rawUpkeep[fid] ?? { ic: 0, mp: 0, oil: 0, brigades: 0, navalAirIc: 0, navalAirOil: 0 };
       const totalDivisions = Math.round((u.brigades / BRIGADES_PER_DIVISION) * 10) / 10;
       const overCapRatio = forceLimit > 0 ? totalDivisions / forceLimit : 0;
       const overCapMult = overCapRatio > 1.5 ? 3.0 : overCapRatio > 1.0 ? 2.0 : 1.0;
 
       const garrisonIc = Math.round(b.garrisonIc * 10) / 10;
       const garrisonMp = Math.round(b.garrisonMp * 10) / 10;
+      const navalAirIc = Math.round(u.navalAirIc * 10) / 10;
+      const navalAirOil = Math.round(u.navalAirOil * 10) / 10;
       const avgResistance = b.nonCoreCount > 0 ? Math.round((b.resSum / b.nonCoreCount) * 10) / 10 : 0;
 
-      const upkeepIc = Math.round((u.ic * overCapMult + b.garrisonIc) * 10) / 10;
+      const upkeepIc = Math.round((u.ic * overCapMult + b.garrisonIc + u.navalAirIc) * 10) / 10;
       const upkeepMp = Math.round((u.mp * overCapMult + b.garrisonMp) * 10) / 10;
-      const upkeepOil = Math.round(u.oil * overCapMult * 10) / 10;
+      const upkeepOil = Math.round((u.oil * overCapMult + u.navalAirOil) * 10) / 10;
 
       const grossIc = b.ic * mult.indMult * stabIcMult;
       const grossMp = b.mp * mult.mpMult;
@@ -3110,6 +3313,8 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
         garrisonMp,
         occupiedNonCoreCount: b.nonCoreCount,
         avgResistance,
+        navalAirIc,
+        navalAirOil,
       };
       fac.lastNetIncome = {
         ic: Math.round(netIc * 10) / 10,
@@ -3546,11 +3751,435 @@ export function tickStrategic(state: StrategicState, dtDays: number): void {
   }
 
   if (aiBattlesResolved) {
-    computeSupplyStatus(state);
+    if (currWholeDay === prevWholeDay || currWholeDay % 2 === 0) {
+      computeSupplyStatus(state);
+    }
     checkCampaignOutcome(state);
   }
 
+  // Advance Strategic Naval Fleets & Air Wings (Naval Battles, Sea-Lane Blockades, Air Interception & Strategic Bombing)
+  tickNavalAndAirOperations(state, dtDays, currWholeDay > prevWholeDay, currWholeDay);
+
   if (state.newsLog.length > 60) {
     state.newsLog.length = 60;
+  }
+}
+
+// ============================================================================
+// GRAND STRATEGY NAVAL FLEETS & AIR WINGS OPERATIONS (v3.0)
+// ============================================================================
+
+export function buildStrategicFleet(
+  state: StrategicState,
+  factionId: FactionId,
+  provinceId: string
+): StrategicFleet | null {
+  const prov = state.provinces[provinceId];
+  if (!prov || prov.owner !== factionId || !isCoastalProvince(provinceId)) return null;
+  const fac = state.factions[factionId];
+  if (!fac) return null;
+  if (
+    fac.resources.industry < FLEET_BUILD_COST.ic ||
+    fac.resources.manpower < FLEET_BUILD_COST.mp ||
+    fac.resources.oil < FLEET_BUILD_COST.oil
+  ) {
+    return null;
+  }
+
+  fac.resources.industry -= FLEET_BUILD_COST.ic;
+  fac.resources.manpower -= FLEET_BUILD_COST.mp;
+  fac.resources.oil -= FLEET_BUILD_COST.oil;
+
+  if (!state.fleets) state.fleets = [];
+  // Reinforce existing fleet stationed in the port if under 80 vessels, else commission a new fleet
+  const existing = state.fleets.find(
+    (fl) => fl.factionId === factionId && fl.provinceId === provinceId && !fl.targetProvinceId && fl.vessels < 80
+  );
+  if (existing) {
+    existing.vessels = Math.min(80, existing.vessels + FLEET_BUILD_COST.vessels);
+    existing.hp = Math.min(existing.maxHp, existing.hp + 25);
+    return existing;
+  }
+
+  const count = state.fleets.filter((fl) => fl.factionId === factionId).length + 1;
+  const fleet: StrategicFleet = {
+    id: `flt_${state.nextId++}`,
+    name: `${FACTIONS[factionId]?.shortName.en ?? factionId} Fleet #${count}`,
+    factionId,
+    provinceId,
+    targetProvinceId: null,
+    moveProgress: 0,
+    vessels: FLEET_BUILD_COST.vessels,
+    hp: 100,
+    maxHp: 100,
+    mission: 'patrol',
+  };
+  state.fleets.push(fleet);
+  return fleet;
+}
+
+export function orderFleetMove(
+  state: StrategicState,
+  fleetId: string,
+  targetProvinceId: string
+): boolean {
+  const fleet = state.fleets?.find((fl) => fl.id === fleetId);
+  if (!fleet || fleet.vessels <= 0 || fleet.provinceId === targetProvinceId) return false;
+  if (!isCoastalProvince(targetProvinceId)) return false;
+
+  const fromTpl = PROVINCE_BY_ID.get(fleet.provinceId);
+  const targetProv = state.provinces[targetProvinceId];
+  if (!fromTpl || !targetProv) return false;
+
+  // Fleets can sail directly along seaLinks, coastal neighbors, or any coastal province reachable within 2 sea-hops
+  const direct =
+    fromTpl.seaLinks.includes(targetProvinceId) ||
+    fromTpl.neighbors.includes(targetProvinceId);
+  const twoHop =
+    direct ||
+    fromTpl.seaLinks.some((mid) => {
+      const mt = PROVINCE_BY_ID.get(mid);
+      return Boolean(mt && (mt.seaLinks.includes(targetProvinceId) || mt.neighbors.includes(targetProvinceId)));
+    });
+  if (!twoHop) return false;
+
+  // Allow moving into friendly, allied, or hostile ('war') coastal zones (not neutral foreign ports)
+  const rel = getRelation(state, fleet.factionId, targetProv.owner);
+  if (targetProv.owner !== fleet.factionId && rel === 'neutral') return false;
+
+  fleet.targetProvinceId = targetProvinceId;
+  fleet.moveProgress = 0;
+  return true;
+}
+
+export function setFleetMission(
+  state: StrategicState,
+  fleetId: string,
+  mission: FleetMissionKind,
+  skipSupplyRefresh = false
+): boolean {
+  const fleet = state.fleets?.find((fl) => fl.id === fleetId);
+  if (!fleet) return false;
+  if (fleet.mission === mission) return true;
+  fleet.mission = mission;
+  if (!skipSupplyRefresh) {
+    computeSupplyStatus(state);
+  }
+  return true;
+}
+
+export function buildStrategicAirWing(
+  state: StrategicState,
+  factionId: FactionId,
+  baseProvinceId: string,
+  composition: 'fighter' | 'bomber' | 'mixed' = 'mixed'
+): StrategicAirWing | null {
+  const prov = state.provinces[baseProvinceId];
+  const def = FACTIONS[factionId];
+  if (!prov || prov.owner !== factionId) return null;
+  if (!prov.hasAirbase && def?.capitalId !== baseProvinceId) return null;
+
+  const fac = state.factions[factionId];
+  if (!fac) return null;
+  if (
+    fac.resources.industry < AIR_WING_BUILD_COST.ic ||
+    fac.resources.manpower < AIR_WING_BUILD_COST.mp ||
+    fac.resources.oil < AIR_WING_BUILD_COST.oil
+  ) {
+    return null;
+  }
+
+  fac.resources.industry -= AIR_WING_BUILD_COST.ic;
+  fac.resources.manpower -= AIR_WING_BUILD_COST.mp;
+  fac.resources.oil -= AIR_WING_BUILD_COST.oil;
+
+  if (!state.airWings) state.airWings = [];
+  const addF = composition === 'fighter' ? 3 : composition === 'mixed' ? 2 : 1;
+  const addB = composition === 'bomber' ? 3 : composition === 'mixed' ? 2 : 1;
+
+  const existing = state.airWings.find(
+    (w) => w.factionId === factionId && w.baseProvinceId === baseProvinceId && w.fighters + w.bombers < 14
+  );
+  if (existing) {
+    existing.fighters += addF;
+    existing.bombers += addB;
+    existing.strength = Math.min(100, existing.strength + 25);
+    return existing;
+  }
+
+  const count = state.airWings.filter((w) => w.factionId === factionId).length + 1;
+  const wing: StrategicAirWing = {
+    id: `air_${state.nextId++}`,
+    name: `${def?.shortName.en ?? factionId} Air Wing #${count}`,
+    factionId,
+    baseProvinceId,
+    targetProvinceId: null,
+    fighters: addF,
+    bombers: addB,
+    strength: 100,
+    mission: composition === 'bomber' ? 'cas' : 'air_superiority',
+    rangeHops: 3,
+  };
+  state.airWings.push(wing);
+  return wing;
+}
+
+export function rebaseAirWing(
+  state: StrategicState,
+  wingId: string,
+  newBaseProvinceId: string
+): boolean {
+  const wing = state.airWings?.find((w) => w.id === wingId);
+  if (!wing || wing.baseProvinceId === newBaseProvinceId) return false;
+  const prov = state.provinces[newBaseProvinceId];
+  if (!prov) return false;
+  const rel = getRelation(state, wing.factionId, prov.owner);
+  if (prov.owner !== wing.factionId && rel !== 'ally') return false;
+  const isCap = FACTIONS[prov.owner]?.capitalId === newBaseProvinceId;
+  if (!prov.hasAirbase && !isCap) return false;
+
+  wing.baseProvinceId = newBaseProvinceId;
+  wing.targetProvinceId = null;
+  return true;
+}
+
+export function setAirWingMission(
+  state: StrategicState,
+  wingId: string,
+  mission: AirMissionKind,
+  targetProvinceId?: string | null
+): boolean {
+  const wing = state.airWings?.find((w) => w.id === wingId);
+  if (!wing) return false;
+  if (targetProvinceId) {
+    const reach = getProvincesWithinHops(wing.baseProvinceId, wing.rangeHops || 3);
+    if (!reach.has(targetProvinceId)) return false;
+    wing.targetProvinceId = targetProvinceId;
+  } else if (mission !== 'strategic_bombing') {
+    wing.targetProvinceId = null;
+  }
+  wing.mission = mission;
+  return true;
+}
+
+/**
+ * Computes starting Tactical RTS naval & air reinforcements contributed by
+ * friendly Grand Strategy Fleets (on battle coast / sea-link) & Air Wings (within 3 hops).
+ */
+export function getSupportingNavalAndAirForProvince(
+  state: StrategicState,
+  factionId: FactionId,
+  provinceId: string
+): {
+  monitors: number;
+  gunboats: number;
+  fighters: number;
+  diveBombers: number;
+} {
+  let monitors = 0;
+  let gunboats = 0;
+  let fighters = 0;
+  let diveBombers = 0;
+
+  if (isCoastalProvince(provinceId) && state.fleets) {
+    const tpl = PROVINCE_BY_ID.get(provinceId);
+    const reach = new Set<string>([provinceId, ...(tpl?.seaLinks ?? [])]);
+    let vessels = 0;
+    for (const fl of state.fleets) {
+      if (fl.vessels <= 0 || fl.hp <= 0) continue;
+      if (fl.factionId !== factionId && getRelation(state, factionId, fl.factionId) !== 'ally') continue;
+      if (reach.has(fl.provinceId)) {
+        vessels += fl.vessels;
+      }
+    }
+    if (vessels >= 10) {
+      monitors = Math.min(2, Math.floor(vessels / 22) + 1);
+      gunboats = Math.min(2, Math.floor(vessels / 15));
+    }
+  }
+
+  if (state.airWings) {
+    let fSq = 0;
+    let bSq = 0;
+    for (const w of state.airWings) {
+      if (w.strength <= 15 || w.mission === 'standby') continue;
+      if (w.factionId !== factionId && getRelation(state, factionId, w.factionId) !== 'ally') continue;
+      const reach = getProvincesWithinHops(w.baseProvinceId, w.rangeHops || 3);
+      if (reach.has(provinceId)) {
+        fSq += w.fighters;
+        bSq += w.bombers;
+      }
+    }
+    if (fSq >= 1) fighters = Math.min(2, Math.ceil(fSq / 4));
+    if (bSq >= 1) diveBombers = Math.min(2, Math.ceil(bSq / 4));
+  }
+
+  return { monitors, gunboats, fighters, diveBombers };
+}
+
+function tickNavalAndAirOperations(
+  state: StrategicState,
+  dtDays: number,
+  crossedDay: boolean,
+  currWholeDay: number
+): void {
+  let supplyNeedsRefresh = false;
+
+  // 1. Advance moving Strategic Fleets
+  if (state.fleets && state.fleets.length > 0) {
+    for (const fl of state.fleets) {
+      if (!fl.targetProvinceId || fl.vessels <= 0) continue;
+      fl.moveProgress += dtDays * 0.65;
+      if (fl.moveProgress >= 1) {
+        fl.provinceId = fl.targetProvinceId;
+        fl.targetProvinceId = null;
+        fl.moveProgress = 0;
+        supplyNeedsRefresh = true;
+      }
+    }
+  }
+
+  if (!crossedDay) {
+    return;
+  }
+
+  // 2. Daily Naval Battles & Port Repair
+  if (state.fleets && state.fleets.length > 0) {
+    const byProv = new Map<string, StrategicFleet[]>();
+    for (const fl of state.fleets) {
+      if (fl.vessels <= 0) continue;
+      // Gentle repair when docked in friendly port
+      const prov = state.provinces[fl.provinceId];
+      if (prov && prov.owner === fl.factionId && fl.hp < fl.maxHp) {
+        fl.hp = Math.min(fl.maxHp, fl.hp + 3);
+      }
+      let list = byProv.get(fl.provinceId);
+      if (!list) {
+        list = [];
+        byProv.set(fl.provinceId, list);
+      }
+      list.push(fl);
+    }
+
+    let navalNews = 0;
+    for (const [provId, localFleets] of byProv) {
+      if (localFleets.length < 2) continue;
+      for (let i = 0; i < localFleets.length; i++) {
+        for (let j = i + 1; j < localFleets.length; j++) {
+          const a = localFleets[i];
+          const b = localFleets[j];
+          if (a.vessels <= 0 || b.vessels <= 0) continue;
+          if (getRelation(state, a.factionId, b.factionId) !== 'war') continue;
+
+          const pwrA = a.vessels * (a.hp / 100);
+          const pwrB = b.vessels * (b.hp / 100);
+          const lossA = Math.max(1, Math.round(pwrB * 0.08));
+          const lossB = Math.max(1, Math.round(pwrA * 0.08));
+          a.vessels = Math.max(0, a.vessels - lossA);
+          b.vessels = Math.max(0, b.vessels - lossB);
+          a.hp = Math.max(10, a.hp - 12);
+          b.hp = Math.max(10, b.hp - 12);
+          supplyNeedsRefresh = true;
+
+          if (navalNews < 2) {
+            const pName = PROVINCE_BY_ID.get(provId)?.name.en ?? provId;
+            state.newsLog.unshift({
+              id: `news_${state.nextId++}`,
+              day: currWholeDay,
+              textEn: `NAVAL ENGAGEMENT off ${pName}: ${a.name} (-${lossA} ships) clashed with ${b.name} (-${lossB} ships).`,
+              textTh: `ยุทธนาวีใกล้ ${pName}: ${a.name} (เสีย ${lossA} ลำ) ปะทะกับ ${b.name} (เสีย ${lossB} ลำ)`,
+              type: 'battle',
+            });
+            navalNews++;
+          }
+        }
+      }
+    }
+    state.fleets = state.fleets.filter((fl) => fl.vessels > 0);
+  }
+
+  // 3. Daily Air Superiority Interception, Strategic Bombing & Readiness Recovery
+  if (state.airWings && state.airWings.length > 0) {
+    let bombNews = 0;
+    for (const wing of state.airWings) {
+      // Relocate automatically if base province was lost
+      const baseProv = state.provinces[wing.baseProvinceId];
+      if (!baseProv || (baseProv.owner !== wing.factionId && getRelation(state, wing.factionId, baseProv.owner) !== 'ally')) {
+        const capId = FACTIONS[wing.factionId]?.capitalId;
+        if (capId && state.provinces[capId]?.owner === wing.factionId) {
+          wing.baseProvinceId = capId;
+        } else {
+          wing.strength = 0;
+          continue;
+        }
+      }
+
+      if (wing.mission === 'standby') {
+        wing.strength = Math.min(100, wing.strength + 4);
+        continue;
+      }
+
+      // Strategic Bombing mission (every 5 days on hostile target within 3 hops)
+      if (wing.mission === 'strategic_bombing' && wing.bombers > 0 && wing.strength >= 25 && currWholeDay % 5 === 0) {
+        const reach = getProvincesWithinHops(wing.baseProvinceId, wing.rangeHops || 3);
+        let targetId = wing.targetProvinceId;
+        if (!targetId || !reach.has(targetId) || !state.provinces[targetId] || getRelation(state, wing.factionId, state.provinces[targetId].owner) !== 'war') {
+          // Pick best hostile factory/fort target in 3-hop range
+          targetId = null;
+          let bestVal = 0;
+          for (const pid of reach) {
+            const p = state.provinces[pid];
+            if (!p || getRelation(state, wing.factionId, p.owner) !== 'war') continue;
+            const val = p.factories * 3 + p.forts * 2;
+            if (val > bestVal) {
+              bestVal = val;
+              targetId = pid;
+            }
+          }
+          wing.targetProvinceId = targetId;
+        }
+
+        if (targetId && state.provinces[targetId]) {
+          const tp = state.provinces[targetId];
+          // Check opposing fighters defending targetId
+          let interceptorStrength = 0;
+          for (const opp of state.airWings) {
+            if (opp.strength <= 15 || opp.fighters <= 0 || opp.mission !== 'air_superiority') continue;
+            if (getRelation(state, wing.factionId, opp.factionId) !== 'war') continue;
+            if (getProvincesWithinHops(opp.baseProvinceId, opp.rangeHops || 3).has(targetId)) {
+              interceptorStrength += opp.fighters * (opp.strength / 100);
+              opp.strength = Math.max(15, opp.strength - 3);
+            }
+          }
+          wing.strength = Math.max(15, wing.strength - Math.min(18, 2 + Math.round(interceptorStrength * 1.4)));
+          if (wing.bombers * (wing.strength / 100) > interceptorStrength * 0.8) {
+            if (tp.forts > 0) {
+              tp.forts = Math.max(0, tp.forts - 1);
+            } else if (tp.factories > 1) {
+              tp.factories = Math.max(1, tp.factories - 1);
+            }
+            if (bombNews < 1) {
+              const pName = PROVINCE_BY_ID.get(targetId)?.name.en ?? targetId;
+              state.newsLog.unshift({
+                id: `news_${state.nextId++}`,
+                day: currWholeDay,
+                textEn: `STRATEGIC BOMBING: ${wing.name} struck fortifications & industry in ${pName}.`,
+                textTh: `การทิ้งระเบิดทางยุทธศาสตร์: ${wing.name} โจมตีป้อมปราการและโรงงานใน ${pName}`,
+                type: 'battle',
+              });
+              bombNews++;
+            }
+          }
+        }
+      } else {
+        // Gentle readiness replenishment on air_superiority / cas
+        wing.strength = Math.min(100, wing.strength + 1.5);
+      }
+    }
+    state.airWings = state.airWings.filter((w) => w.strength > 0);
+  }
+
+  if (supplyNeedsRefresh && currWholeDay % 5 === 0) {
+    computeSupplyStatus(state);
   }
 }

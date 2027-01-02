@@ -97,8 +97,9 @@ describe('6 Field Doctrine Upgrades & Zero-Cheat Tactical AI', () => {
 
   it('guarantees Zero-Cheat AI: Marshal receives identical income to player with equal territory', () => {
     const st = createInitialTacticalState({ ...AI_TEST_CFG, aiDifficulty: 'marshal' });
-    // Clear units so no sectors are captured during measurement
+    // Clear units & production buildings so neither side captures a territory sector during equal-territory measurement
     st.units = [];
+    st.buildings = st.buildings.filter((b) => b.kind === 'hq');
     st.playerRequisition = 100;
     st.enemyRequisition = 100;
     st.playerMunitions = 20;

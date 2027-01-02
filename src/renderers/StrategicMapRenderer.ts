@@ -19,6 +19,7 @@ import {
 import { Language } from '../data/i18n';
 import { StrategicState } from '../engine/strategic/types';
 import { computeFactionSupplyMap, getRelation, isProvinceCore } from '../engine/strategic/strategicEngine';
+import { getProvincesWithinHops } from '../engine/strategic/autoResolve';
 
 export type StrategicMapMode = 'political' | 'bloc' | 'resource' | 'supply' | 'resistance';
 
@@ -794,7 +795,8 @@ export class StrategicMapRenderer {
     selectedProvinceId: string | null,
     selectedArmyId: string | null,
     mapMode: StrategicMapMode,
-    lang: Language
+    lang: Language,
+    selectedAirWingId: string | null = null
   ): void {
     if (this.destroyed || !this.svg) return;
     this.selectedArmyId = selectedArmyId;
@@ -1047,8 +1049,15 @@ export class StrategicMapRenderer {
       }
     }
 
+    const fleetKey = (state.fleets ?? [])
+      .map((fl) => `${fl.id}:${fl.provinceId}:${fl.targetProvinceId ?? ''}:${fl.vessels}:${fl.mission}`)
+      .join(',');
+    const airKey = (state.airWings ?? [])
+      .map((w) => `${w.id}:${w.baseProvinceId}:${w.fighters + w.bombers}:${w.mission}`)
+      .join(',');
+
     const armyKey =
-      `${selectedArmyId ?? ''}|` +
+      `${selectedArmyId ?? ''}|${selectedAirWingId ?? ''}|` +
       state.armies
         .map((a) => {
           const brig = a.brigades
@@ -1057,7 +1066,8 @@ export class StrategicMapRenderer {
           const defFlag = state.factions[a.factionId]?.lastUpkeep?.inDeficit ? 1 : 0;
           return `${a.id}:${a.provinceId}:${a.targetProvinceId ?? ''}:${a.path?.join('>') ?? ''}:${brig}:${a.unsupplied ? 1 : 0}:${defFlag}:${a.commandGroupId ?? ''}`;
         })
-        .join(',');
+        .join(',') +
+      `|F:${fleetKey}|A:${airKey}`;
 
     if (armyKey !== this.lastArmyKey && this.armyLayer && this.marchLayer) {
       this.lastArmyKey = armyKey;
@@ -1274,6 +1284,138 @@ export class StrategicMapRenderer {
 
           armyFrag.appendChild(g);
         });
+      }
+
+      // 5b. Strategic Naval Fleet Anchor Badges (coastal ports & sea-lanes)
+      if (state.fleets && state.fleets.length > 0) {
+        const fleetsByProv = new Map<string, typeof state.fleets>();
+        for (const fl of state.fleets) {
+          if (fl.vessels <= 0) continue;
+          const arr = fleetsByProv.get(fl.provinceId);
+          if (arr) arr.push(fl);
+          else fleetsByProv.set(fl.provinceId, [fl]);
+        }
+        for (const [provId, localFleets] of fleetsByProv) {
+          const tpl = PROVINCE_BY_ID.get(provId);
+          if (!tpl) continue;
+          const primary = localFleets.find((f) => f.factionId === state.playerFaction) ?? localFleets[0];
+          const totalShips = localFleets
+            .filter((f) => f.factionId === primary.factionId)
+            .reduce((s, f) => s + f.vessels, 0);
+          const isPlayer = primary.factionId === state.playerFaction;
+          const isBlockading = localFleets.some((f) => f.mission === 'blockade');
+          const fx = tpl.x + 15;
+          const fy = tpl.y - 12;
+
+          const fg = svgEl('g', { style: 'cursor:pointer;' });
+          fg.appendChild(
+            svgEl('rect', {
+              x: (fx - 11).toFixed(1),
+              y: (fy - 6).toFixed(1),
+              width: 22,
+              height: 12,
+              fill: isPlayer ? '#0F766E' : '#1E293B',
+              stroke: isBlockading ? '#D92B2B' : '#FAFAF7',
+              'stroke-width': isBlockading ? 1.5 : 0.9,
+            })
+          );
+          const txt = svgEl('text', {
+            x: fx.toFixed(1),
+            y: (fy + 3).toFixed(1),
+            'text-anchor': 'middle',
+            fill: '#FAFAF7',
+            'font-family': 'JetBrains Mono, ui-monospace, monospace',
+            'font-size': 7.2,
+            'font-weight': 800,
+          });
+          txt.textContent = `⚓${totalShips}`;
+          fg.appendChild(txt);
+          fg.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.callbacks.onSelectProvince(provId);
+          });
+          armyFrag.appendChild(fg);
+        }
+      }
+
+      // 5c. Strategic Air Wing Roundel Badges + Selected 3-Hop Air Range Ring
+      if (state.airWings && state.airWings.length > 0) {
+        const selWing = selectedAirWingId
+          ? state.airWings.find((w) => w.id === selectedAirWingId) ?? null
+          : null;
+        if (selWing) {
+          const baseTpl = PROVINCE_BY_ID.get(selWing.baseProvinceId);
+          if (baseTpl) {
+            const reach = getProvincesWithinHops(selWing.baseProvinceId, selWing.rangeHops || 3);
+            let maxDist = 48;
+            for (const pid of reach) {
+              const pTpl = PROVINCE_BY_ID.get(pid);
+              if (!pTpl) continue;
+              const d = Math.hypot(pTpl.x - baseTpl.x, pTpl.y - baseTpl.y);
+              if (d < 420 && d > maxDist) maxDist = d;
+            }
+            marchFrag.appendChild(
+              svgEl('circle', {
+                cx: baseTpl.x.toFixed(1),
+                cy: baseTpl.y.toFixed(1),
+                r: Math.min(260, Math.max(46, maxDist + 14)).toFixed(1),
+                fill: 'rgba(27, 59, 111, 0.08)',
+                stroke: '#1B3B6F',
+                'stroke-width': 1.8,
+                'stroke-dasharray': '6 4',
+                'pointer-events': 'none',
+              })
+            );
+          }
+        }
+
+        const wingsByProv = new Map<string, typeof state.airWings>();
+        for (const w of state.airWings) {
+          if (w.strength <= 0) continue;
+          const arr = wingsByProv.get(w.baseProvinceId);
+          if (arr) arr.push(w);
+          else wingsByProv.set(w.baseProvinceId, [w]);
+        }
+        for (const [provId, localWings] of wingsByProv) {
+          const tpl = PROVINCE_BY_ID.get(provId);
+          if (!tpl) continue;
+          const primary = localWings.find((w) => w.factionId === state.playerFaction) ?? localWings[0];
+          const totalSq = localWings
+            .filter((w) => w.factionId === primary.factionId)
+            .reduce((s, w) => s + w.fighters + w.bombers, 0);
+          const isPlayer = primary.factionId === state.playerFaction;
+          const isSel = localWings.some((w) => w.id === selectedAirWingId);
+          const ax = tpl.x - 15;
+          const ay = tpl.y - 12;
+
+          const ag = svgEl('g', { style: 'cursor:pointer;' });
+          ag.appendChild(
+            svgEl('circle', {
+              cx: ax.toFixed(1),
+              cy: ay.toFixed(1),
+              r: 7.2,
+              fill: isSel ? '#D92B2B' : isPlayer ? '#1B3B6F' : '#475569',
+              stroke: '#FAFAF7',
+              'stroke-width': isSel ? 1.5 : 0.9,
+            })
+          );
+          const txt = svgEl('text', {
+            x: ax.toFixed(1),
+            y: (ay + 2.6).toFixed(1),
+            'text-anchor': 'middle',
+            fill: '#FAFAF7',
+            'font-family': 'JetBrains Mono, ui-monospace, monospace',
+            'font-size': 6.8,
+            'font-weight': 800,
+          });
+          txt.textContent = `✈${totalSq}`;
+          ag.appendChild(txt);
+          ag.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            this.callbacks.onSelectProvince(provId);
+          });
+          armyFrag.appendChild(ag);
+        }
       }
 
       this.marchLayer.appendChild(marchFrag);

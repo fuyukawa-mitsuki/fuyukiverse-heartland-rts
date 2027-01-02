@@ -7,6 +7,8 @@ import type {
   NewsEntry,
   PendingBattle,
   ProvinceState,
+  StrategicAirWing,
+  StrategicFleet,
   StrategicState,
   StrategicTheater,
 } from '../engine/strategic/types';
@@ -109,6 +111,30 @@ type CompactArmyTuple = [
   [number, number, number, number]?, // 15: brigades [inf, arm, art, air]
 ];
 
+type CompactFleetTuple = [
+  string, // 0: id
+  string, // 1: name
+  FactionId, // 2: factionId
+  string, // 3: provinceId
+  number, // 4: vessels
+  number, // 5: hp
+  string, // 6: mission
+  (string | null)?, // 7: targetProvinceId
+  number?, // 8: moveProgress
+];
+
+type CompactAirWingTuple = [
+  string, // 0: id
+  string, // 1: name
+  FactionId, // 2: factionId
+  string, // 3: baseProvinceId
+  number, // 4: fighters
+  number, // 5: bombers
+  number, // 6: strength
+  string, // 7: mission
+  (string | null)?, // 8: targetProvinceId
+];
+
 interface CompactStrategicStateV2 {
   v: 2;
   day: number;
@@ -130,6 +156,8 @@ interface CompactStrategicStateV2 {
   worldTension?: number;
   commandGroups?: CommandArmyGroup[];
   theaters?: StrategicTheater[];
+  fleets?: Array<CompactFleetTuple | StrategicFleet>;
+  airWings?: Array<CompactAirWingTuple | StrategicAirWing>;
   warStartDays?: Record<string, number>;
   observeMode?: boolean;
   lastDynamicCrisisDay?: number;
@@ -473,6 +501,44 @@ function packStrategicStateV2(state: StrategicState): CompactStrategicStateV2 {
     ...(typeof state.worldTension === 'number' ? { worldTension: state.worldTension } : {}),
     ...(state.commandGroups ? { commandGroups: state.commandGroups.map((g) => ({ ...g, armyIds: [...g.armyIds] })) } : {}),
     ...(state.theaters ? { theaters: state.theaters.map((th) => ({ ...th, name: { ...th.name }, priorityProvinceIds: [...th.priorityProvinceIds] })) } : {}),
+    ...(state.fleets
+      ? {
+          fleets: state.fleets.map((fl): CompactFleetTuple => {
+            const t: CompactFleetTuple = [
+              fl.id,
+              fl.name,
+              fl.factionId,
+              fl.provinceId,
+              fl.vessels,
+              fl.hp,
+              fl.mission,
+            ];
+            if (fl.targetProvinceId || fl.moveProgress !== 0) {
+              t.push(fl.targetProvinceId ?? null);
+              if (fl.moveProgress !== 0) t.push(fl.moveProgress);
+            }
+            return t;
+          }),
+        }
+      : {}),
+    ...(state.airWings
+      ? {
+          airWings: state.airWings.map((w): CompactAirWingTuple => {
+            const t: CompactAirWingTuple = [
+              w.id,
+              w.name,
+              w.factionId,
+              w.baseProvinceId,
+              w.fighters,
+              w.bombers,
+              w.strength,
+              w.mission,
+            ];
+            if (w.targetProvinceId) t.push(w.targetProvinceId);
+            return t;
+          }),
+        }
+      : {}),
     ...(state.warStartDays ? { warStartDays: { ...state.warStartDays } } : {}),
     ...(typeof state.observeMode === 'boolean' ? { observeMode: state.observeMode } : {}),
     ...(typeof state.lastDynamicCrisisDay === 'number' ? { lastDynamicCrisisDay: state.lastDynamicCrisisDay } : {}),
@@ -910,6 +976,130 @@ function hydrateAndValidateState(candidate: unknown): StrategicState | null {
           ? t.priorityProvinceIds.filter((p): p is string => typeof p === 'string')
           : [],
       }));
+  }
+  if (Array.isArray(candidate.fleets)) {
+    const hydratedFleets: StrategicFleet[] = [];
+    for (const fl of candidate.fleets as unknown[]) {
+      if (Array.isArray(fl)) {
+        const [id, name, factionId, provinceId, vessels, hp, mission, targetProvinceId, moveProgress] = fl;
+        if (
+          typeof id !== 'string' ||
+          typeof factionId !== 'string' ||
+          typeof provinceId !== 'string' ||
+          !isFiniteNum(vessels)
+        ) {
+          continue;
+        }
+        const m =
+          mission === 'patrol' ||
+          mission === 'blockade' ||
+          mission === 'shore_bombardment' ||
+          mission === 'intercept'
+            ? mission
+            : 'patrol';
+        hydratedFleets.push({
+          id,
+          name: typeof name === 'string' ? name : id,
+          factionId: factionId as FactionId,
+          provinceId,
+          targetProvinceId: typeof targetProvinceId === 'string' ? targetProvinceId : null,
+          moveProgress: isFiniteNum(moveProgress) ? Math.max(0, Math.min(1, moveProgress)) : 0,
+          vessels: Math.max(1, Math.round(vessels)),
+          hp: isFiniteNum(hp) ? Math.max(1, Math.min(100, hp)) : 100,
+          maxHp: 100,
+          mission: m,
+        });
+      } else if (
+        isPlainObject(fl) &&
+        typeof fl.id === 'string' &&
+        typeof fl.factionId === 'string' &&
+        typeof fl.provinceId === 'string' &&
+        isFiniteNum(fl.vessels)
+      ) {
+        hydratedFleets.push({
+          id: fl.id,
+          name: typeof fl.name === 'string' ? fl.name : fl.id,
+          factionId: fl.factionId as FactionId,
+          provinceId: fl.provinceId,
+          targetProvinceId: typeof fl.targetProvinceId === 'string' ? fl.targetProvinceId : null,
+          moveProgress: isFiniteNum(fl.moveProgress) ? Math.max(0, Math.min(1, fl.moveProgress)) : 0,
+          vessels: Math.max(1, Math.round(fl.vessels)),
+          hp: isFiniteNum(fl.hp) ? Math.max(1, Math.min(100, fl.hp)) : 100,
+          maxHp: isFiniteNum(fl.maxHp) ? Math.max(1, fl.maxHp) : 100,
+          mission:
+            fl.mission === 'patrol' ||
+            fl.mission === 'blockade' ||
+            fl.mission === 'shore_bombardment' ||
+            fl.mission === 'intercept'
+              ? fl.mission
+              : 'patrol',
+        });
+      }
+    }
+    hydrated.fleets = hydratedFleets;
+  } else {
+    hydrated.fleets = [];
+  }
+  if (Array.isArray(candidate.airWings)) {
+    const hydratedWings: StrategicAirWing[] = [];
+    for (const w of candidate.airWings as unknown[]) {
+      if (Array.isArray(w)) {
+        const [id, name, factionId, baseProvinceId, fighters, bombers, strength, mission, targetProvinceId] = w;
+        if (
+          typeof id !== 'string' ||
+          typeof factionId !== 'string' ||
+          typeof baseProvinceId !== 'string'
+        ) {
+          continue;
+        }
+        const m =
+          mission === 'air_superiority' ||
+          mission === 'cas' ||
+          mission === 'strategic_bombing' ||
+          mission === 'standby'
+            ? mission
+            : 'air_superiority';
+        hydratedWings.push({
+          id,
+          name: typeof name === 'string' ? name : id,
+          factionId: factionId as FactionId,
+          baseProvinceId,
+          targetProvinceId: typeof targetProvinceId === 'string' ? targetProvinceId : null,
+          fighters: isFiniteNum(fighters) ? Math.max(0, Math.round(fighters)) : 1,
+          bombers: isFiniteNum(bombers) ? Math.max(0, Math.round(bombers)) : 1,
+          strength: isFiniteNum(strength) ? Math.max(0, Math.min(100, strength)) : 100,
+          mission: m,
+          rangeHops: 3,
+        });
+      } else if (
+        isPlainObject(w) &&
+        typeof w.id === 'string' &&
+        typeof w.factionId === 'string' &&
+        typeof w.baseProvinceId === 'string'
+      ) {
+        hydratedWings.push({
+          id: w.id,
+          name: typeof w.name === 'string' ? w.name : w.id,
+          factionId: w.factionId as FactionId,
+          baseProvinceId: w.baseProvinceId,
+          targetProvinceId: typeof w.targetProvinceId === 'string' ? w.targetProvinceId : null,
+          fighters: isFiniteNum(w.fighters) ? Math.max(0, Math.round(w.fighters)) : 1,
+          bombers: isFiniteNum(w.bombers) ? Math.max(0, Math.round(w.bombers)) : 1,
+          strength: isFiniteNum(w.strength) ? Math.max(0, Math.min(100, w.strength)) : 100,
+          mission:
+            w.mission === 'air_superiority' ||
+            w.mission === 'cas' ||
+            w.mission === 'strategic_bombing' ||
+            w.mission === 'standby'
+              ? w.mission
+              : 'air_superiority',
+          rangeHops: isFiniteNum(w.rangeHops) ? Math.max(1, Math.min(6, Math.round(w.rangeHops))) : 3,
+        });
+      }
+    }
+    hydrated.airWings = hydratedWings;
+  } else {
+    hydrated.airWings = [];
   }
   if (isPlainObject(candidate.warStartDays)) {
     const wsd: Record<string, number> = {};

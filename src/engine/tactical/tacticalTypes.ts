@@ -5,7 +5,7 @@ import { Point2D } from './isoMath';
 
 export type TacticalTeam = 'player' | 'enemy';
 
-export type UnitKind =
+export type CoreUnitKind =
   | 'infantry'
   | 'mechanized'
   | 'medium_tank'
@@ -13,13 +13,27 @@ export type UnitKind =
   | 'anti_tank'
   | 'air_recon';
 
-export type BuildingKind =
+export type UnitKind =
+  | CoreUnitKind
+  | 'gunboat'
+  | 'monitor'
+  | 'fighter'
+  | 'dive_bomber';
+
+export type CoreBuildingKind =
   | 'hq'
   | 'supply_depot'
   | 'barracks'
   | 'armor_foundry'
   | 'artillery_battery'
   | 'bunker';
+
+export type BuildingKind =
+  | CoreBuildingKind
+  | 'naval_pier'
+  | 'airfield';
+
+export type UnitDomain = 'land' | 'naval' | 'air';
 
 export type TileKind =
   | 'ground'
@@ -39,14 +53,67 @@ export type FormationKind = 'line' | 'wedge' | 'column' | 'box';
 export type ControlGroupNumber = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 export type TacticalSpeed = 0.5 | 1 | 1.5 | 2;
 export type TacticalAiDifficulty = 'recruit' | 'commander' | 'marshal';
+export type TacticalMapSize = 40 | 128 | 256 | 384 | 512;
 export type TacticalMapPresetKind =
   | 'standard'
   | 'river_crossing'
   | 'urban_fortress'
   | 'open_steppe'
-  | 'mountain_pass';
+  | 'mountain_pass'
+  | 'bridge_viaduct'
+  | 'bridge_twin_spans'
+  | 'strait_causeway';
 
 export type ResourceSectorKind = 'manpower' | 'munitions' | 'fuel';
+
+export interface TacticalSlotConfig {
+  slotId: number; // 0..7 (slot 0 is human player)
+  factionId: FactionId;
+  allianceTeam: number; // 1..8 (shared allianceTeam = allies; distinct = enemies/FFA)
+  isHuman: boolean;
+  aiDifficulty: TacticalAiDifficulty;
+  color: string;
+  startingForce?: {
+    infantry: number;
+    armor: number;
+    artillery: number;
+    airSupport: number;
+    naval?: number;
+  };
+}
+
+export interface TacticalSlotRuntime {
+  slotId: number;
+  factionId: FactionId;
+  allianceTeam: number;
+  isHuman: boolean;
+  aiDifficulty: TacticalAiDifficulty;
+  color: string;
+  eliminated: boolean;
+  resources: ResourceLedger;
+  income: ResourceLedger;
+  upgrades: FieldUpgradeId[];
+  activeUpgrade: ActiveFieldUpgrade | null;
+  abilityCooldown: number;
+  blitzTimer: number;
+  aiMemory: EnemyAiMemory;
+  popCap: number;
+  tickets: number;
+  maxTickets: number;
+}
+
+export interface TacticalBridge {
+  id: string;
+  name: BilingualText;
+  tiles: Point2D[]; // span tiles over water
+  bankTiles: Point2D[]; // riverbank repair positions on both sides
+  hp: number; // 600 max
+  maxHp: number;
+  state: 'intact' | 'damaged' | 'destroyed' | 'repairing';
+  repairProgress: number; // 0..1 (12s rebuild)
+  repairingSlotId: number | null;
+  orientation: 'horizontal' | 'vertical';
+}
 
 export type FieldUpgradeId =
   | 'infantry_weapons'
@@ -171,7 +238,8 @@ export interface UnitBlueprint {
   vision: number; // tiles
   splashRadius?: number;
   armorClass: 'light' | 'heavy' | 'air';
-  bonusVs?: 'light' | 'heavy' | 'building';
+  domain: UnitDomain;
+  bonusVs?: 'light' | 'heavy' | 'building' | 'air' | 'bridge';
   trainedAt: BuildingKind;
 }
 
@@ -187,6 +255,7 @@ export interface BuildingBlueprint {
   maxHp: number;
   footprint: 1 | 2; // tiles (1x1 or 2x2)
   vision: number;
+  coastalOnly?: boolean;
   requisitionPerSec?: number;
   munitionsPerSec?: number;
   fuelPerSec?: number;
@@ -204,13 +273,14 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     munitionsCost: 0,
     fuelCost: 0,
     buildTime: 4,
-    maxHp: 100,
-    speed: 2.3,
+    maxHp: 145,
+    speed: 1.5,
     damage: 12,
     range: 4.2,
-    fireCooldown: 0.9,
+    fireCooldown: 0.95,
     vision: 6,
     armorClass: 'light',
+    domain: 'land',
     trainedAt: 'barracks',
   },
   anti_tank: {
@@ -220,13 +290,14 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     munitionsCost: 25,
     fuelCost: 0,
     buildTime: 5.5,
-    maxHp: 90,
-    speed: 1.9,
+    maxHp: 130,
+    speed: 1.25,
     damage: 28,
     range: 5.5,
-    fireCooldown: 1.5,
+    fireCooldown: 1.55,
     vision: 6,
     armorClass: 'light',
+    domain: 'land',
     bonusVs: 'heavy',
     trainedAt: 'barracks',
   },
@@ -237,13 +308,14 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     munitionsCost: 10,
     fuelCost: 25,
     buildTime: 6,
-    maxHp: 170,
-    speed: 3.4,
+    maxHp: 245,
+    speed: 2.2,
     damage: 18,
     range: 4.8,
-    fireCooldown: 0.85,
+    fireCooldown: 0.9,
     vision: 7,
     armorClass: 'light',
+    domain: 'land',
     bonusVs: 'light',
     trainedAt: 'armor_foundry',
   },
@@ -254,13 +326,14 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     munitionsCost: 15,
     fuelCost: 55,
     buildTime: 8,
-    maxHp: 310,
-    speed: 2.4,
+    maxHp: 450,
+    speed: 1.6,
     damage: 36,
     range: 5.6,
-    fireCooldown: 1.7,
+    fireCooldown: 1.75,
     vision: 7,
     armorClass: 'heavy',
+    domain: 'land',
     bonusVs: 'building',
     trainedAt: 'armor_foundry',
   },
@@ -271,14 +344,15 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     munitionsCost: 55,
     fuelCost: 30,
     buildTime: 9,
-    maxHp: 140,
-    speed: 1.5,
+    maxHp: 205,
+    speed: 1.0,
     damage: 54,
     range: 9.5,
-    fireCooldown: 3.0,
+    fireCooldown: 3.1,
     vision: 6,
     splashRadius: 2.0,
     armorClass: 'light',
+    domain: 'land',
     bonusVs: 'building',
     trainedAt: 'artillery_battery',
   },
@@ -289,17 +363,96 @@ export const UNIT_BLUEPRINTS: Record<UnitKind, UnitBlueprint> = {
     munitionsCost: 45,
     fuelCost: 45,
     buildTime: 8,
-    maxHp: 190,
-    speed: 4.5,
+    maxHp: 260,
+    speed: 3.1,
     damage: 32,
     range: 5.2,
-    fireCooldown: 1.2,
+    fireCooldown: 1.25,
     vision: 10,
     splashRadius: 1.2,
     armorClass: 'air',
+    domain: 'air',
     trainedAt: 'hq',
   },
+  gunboat: {
+    kind: 'gunboat',
+    name: { en: 'River Patrol Gunboat', th: 'เรือปืนลาดตระเวนลำน้ำ' },
+    cost: 120,
+    munitionsCost: 15,
+    fuelCost: 25,
+    buildTime: 6,
+    maxHp: 240,
+    speed: 2.4,
+    damage: 24,
+    range: 6.0,
+    fireCooldown: 0.95,
+    vision: 8,
+    armorClass: 'light',
+    domain: 'naval',
+    bonusVs: 'light',
+    trainedAt: 'naval_pier',
+  },
+  monitor: {
+    kind: 'monitor',
+    name: { en: 'Armored Naval Monitor', th: 'เรือปืนใหญ่หุ้มเกราะ (มอนิเตอร์)' },
+    cost: 210,
+    munitionsCost: 45,
+    fuelCost: 60,
+    buildTime: 9.5,
+    maxHp: 560,
+    speed: 1.65,
+    damage: 64,
+    range: 10.2,
+    fireCooldown: 2.6,
+    vision: 9,
+    splashRadius: 1.8,
+    armorClass: 'heavy',
+    domain: 'naval',
+    bonusVs: 'bridge',
+    trainedAt: 'naval_pier',
+  },
+  fighter: {
+    kind: 'fighter',
+    name: { en: 'Fighter Interceptor', th: 'เครื่องบินขับไล่สกัดกั้น' },
+    cost: 165,
+    munitionsCost: 30,
+    fuelCost: 40,
+    buildTime: 7,
+    maxHp: 220,
+    speed: 3.8,
+    damage: 28,
+    range: 5.5,
+    fireCooldown: 0.75,
+    vision: 12,
+    armorClass: 'air',
+    domain: 'air',
+    bonusVs: 'air',
+    trainedAt: 'airfield',
+  },
+  dive_bomber: {
+    kind: 'dive_bomber',
+    name: { en: 'Tactical Dive Bomber', th: 'เครื่องบินทิ้งระเบิดดิ่งพสุธา' },
+    cost: 215,
+    munitionsCost: 55,
+    fuelCost: 55,
+    buildTime: 8.5,
+    maxHp: 280,
+    speed: 3.0,
+    damage: 68,
+    range: 5.2,
+    fireCooldown: 2.2,
+    vision: 10,
+    splashRadius: 1.6,
+    armorClass: 'air',
+    domain: 'air',
+    bonusVs: 'bridge',
+    trainedAt: 'airfield',
+  },
 };
+
+export function getUnitDomain(kind: UnitKind): UnitDomain {
+  return UNIT_BLUEPRINTS[kind].domain;
+}
 
 export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
   hq: {
@@ -378,11 +531,36 @@ export const BUILDING_BLUEPRINTS: Record<BuildingKind, BuildingBlueprint> = {
     attackCooldown: 0.9,
     trainableUnits: [],
   },
+  naval_pier: {
+    kind: 'naval_pier',
+    name: { en: 'Naval Pier & Slipway', th: 'ท่าเรือรบและอู่ปล่อยเรือ' },
+    cost: 160,
+    munitionsCost: 10,
+    fuelCost: 15,
+    maxHp: 580,
+    footprint: 2,
+    vision: 7,
+    coastalOnly: true,
+    trainableUnits: ['gunboat', 'monitor'],
+  },
+  airfield: {
+    kind: 'airfield',
+    name: { en: 'Forward Airfield', th: 'สนามบินยุทธวิธีแนวหน้า' },
+    cost: 220,
+    munitionsCost: 20,
+    fuelCost: 40,
+    maxHp: 640,
+    footprint: 2,
+    vision: 9,
+    trainableUnits: ['fighter', 'dive_bomber'],
+  },
 };
 
 export interface TacticalUnit {
   id: string;
   team: TacticalTeam;
+  ownerSlotId?: number;
+  allianceTeam?: number;
   factionId: FactionId;
   kind: UnitKind;
   x: number;
@@ -392,9 +570,14 @@ export interface TacticalUnit {
   cooldown: number;
   path: Point2D[];
   targetEntityId: string | null;
+  targetBridgeId?: string | null;
+  repairBridgeId?: string | null;
   attackMoveTarget: Point2D | null;
   selected: boolean;
   facing: number; // radians
+  smoothHeading?: number; // damped visual heading (radians)
+  vx?: number;
+  vy?: number;
   // AAA Tactical Depth fields
   stance: TacticalStance;
   dead?: boolean;
@@ -423,6 +606,8 @@ export interface ProductionItem {
 export interface TacticalBuilding {
   id: string;
   team: TacticalTeam;
+  ownerSlotId?: number;
+  allianceTeam?: number;
   factionId: FactionId;
   kind: BuildingKind;
   gx: number;
@@ -442,14 +627,18 @@ export interface VictoryPoint {
   gx: number;
   gy: number;
   owner: TacticalTeam | null;
+  ownerAllianceTeam?: number | null;
   captureProgress: number; // -100 (enemy) .. +100 (player)
 }
 
 export interface Projectile {
   id: string;
   team: TacticalTeam;
+  ownerSlotId?: number;
+  allianceTeam?: number;
   sourceUnitId?: string;
   targetEntityId?: string;
+  targetBridgeId?: string | null;
   weaponKind: UnitKind | 'bunker';
   fromX: number;
   fromY: number;
@@ -461,7 +650,7 @@ export interface Projectile {
   damage: number;
   splashRadius: number;
   suppressionAmount: number;
-  bonusVs?: 'light' | 'heavy' | 'building';
+  bonusVs?: 'light' | 'heavy' | 'building' | 'air' | 'bridge';
   color: number;
   isArcing?: boolean;
 }
@@ -520,6 +709,7 @@ export interface PendingAtomicStrike {
   countdown: number;
   maxCountdown: number;
   team: TacticalTeam;
+  ownerSlotId?: number;
 }
 
 export interface BattleMetrics {
@@ -547,6 +737,8 @@ export interface TacticalTickEvents {
   vpCaptured: TacticalTeam[];
   sectorCaptured: Array<{ team: TacticalTeam; kind: ResourceSectorKind }>;
   atomicDetonated: boolean;
+  bridgeCollapsed?: number;
+  bridgeRepaired?: number;
   combatIntensity: number;
 }
 
@@ -559,6 +751,19 @@ export type TacticalVictoryMode =
   | 'destroy_structures';
 
 export type AnnihilationCampaignId = 'imperial' | 'eurasian' | 'japanese';
+
+export interface CampaignMissionConsequenceMods {
+  reqBonus?: number;
+  munitionsBonus?: number;
+  fuelBonus?: number;
+  extraInfantry?: number;
+  extraArmor?: number;
+  extraNaval?: number;
+  extraAir?: number;
+  enemyFortDelta?: number;
+  bridgePreDamaged?: boolean;
+  activeSummary?: BilingualText[];
+}
 
 export interface TacticalBattleConfig {
   mode: 'campaign' | 'skirmish';
@@ -577,8 +782,8 @@ export interface TacticalBattleConfig {
   playerFaction: FactionId;
   enemyFaction: FactionId;
   playerIsAttacker: boolean;
-  playerStartingForce: { infantry: number; armor: number; artillery: number; airSupport: number };
-  enemyStartingForce: { infantry: number; armor: number; artillery: number; airSupport: number };
+  playerStartingForce: { infantry: number; armor: number; artillery: number; airSupport: number; naval?: number };
+  enemyStartingForce: { infantry: number; armor: number; artillery: number; airSupport: number; naval?: number };
   fortLevel: number;
   playerAttackMult: number;
   playerDefenseMult: number;
@@ -587,6 +792,9 @@ export interface TacticalBattleConfig {
   seed: number;
   aiDifficulty?: TacticalAiDifficulty;
   mapPreset?: TacticalMapPresetKind;
+  mapSize?: TacticalMapSize;
+  /** Multi-faction 2..8 player slot configs (slot 0 = human, supports Team & FFA) */
+  slots?: TacticalSlotConfig[];
   unlockedUnits?: (UnitKind | 'at_gun' | 'light_tank')[];
   playerVisionBonus?: number;
   enemyVisionBonus?: number;
@@ -606,6 +814,8 @@ export interface TacticalBattleConfig {
   /** Parent Strategic Corps initial counts for proportional survival carryback */
   strategicInitialPlayerForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
   strategicInitialEnemyForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  /** Persistent Campaign consequence modifiers applied to this mission */
+  consequenceMods?: CampaignMissionConsequenceMods;
 }
 
 export interface TacticalState {
@@ -617,16 +827,28 @@ export interface TacticalState {
   width: number;
   height: number;
   tiles: TileKind[]; // width * height
+  /** Compact 1-byte/tile enum codes synchronized with tiles[] for fast large-map lookups */
+  tileCodes?: Uint8Array;
   /** 0 = unexplored, 1 = explored shroud, 2 = visible */
   fog: Uint8Array;
   fogUpdateAccum: number;
   fogVersion: number;
+  /** Incremental dirty-list of currently visible tile indices (avoids O(W*H) fog clear on 512x512) */
+  visibleTileIndices?: Int32Array;
+  visibleTileCount?: number;
   elapsedSec: number;
   paused: boolean;
   /** Tactical simulation speed multiplier (0.5x .. 2x) */
   gameSpeed: TacticalSpeed;
   /** Active player squad formation ('line' | 'wedge' | 'column' | 'box') */
   formation: FormationKind;
+  /** Multi-faction 2..8 runtime slots (slot 0 mirrors player*, hostile primary mirrors enemy*) */
+  slots?: TacticalSlotRuntime[];
+  /** Staggered AI round-robin cursor across active AI slots */
+  aiSlotCursor?: number;
+  /** Destructible & repairable bridge spans */
+  bridges?: TacticalBridge[];
+  selectedBridgeId?: string | null;
   /** Player Manpower (MP) — kept under playerRequisition for backward compatibility */
   playerRequisition: number;
   /** Enemy Manpower (MP) */
@@ -676,8 +898,19 @@ export interface TacticalState {
   buildPlacementKind: BuildingKind | null;
   abilityTargeting: boolean;
   winner: TacticalTeam | null;
+  winnerSlotId?: number | null;
+  winnerAllianceTeam?: number | null;
   nextId: number;
-  /** Runtime cached walkability bitmask (1 = walkable, 0 = blocked), rebuilt on building changes */
+  /** Runtime cached walkability bitmask (1 = walkable, 0 = blocked), rebuilt on building/bridge changes */
   walkabilityCache?: Uint8Array;
+  /** Runtime cached naval water walkability bitmask (1 = navigable water, 0 = land/rock) */
+  navalWalkabilityCache?: Uint8Array;
+  /** Coarse 16x16 macro walkability grid for 2-level Hierarchical A* */
+  macroWalkability?: Uint8Array;
+  macroNavalWalkability?: Uint8Array;
+  macroWidth?: number;
+  macroHeight?: number;
   walkabilityDirty?: boolean;
+  /** Bumped whenever a bridge collapses or is repaired so chunked renderer rebakes affected chunks */
+  terrainVersion?: number;
 }

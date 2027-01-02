@@ -60,15 +60,19 @@ import {
   canAffordCost,
   computeAverageVeterancy,
   createInitialTacticalState,
+  demolishBridgeCharge,
+  getBridgeCenter,
   getGeneralAbilityMunitionsCost,
   getRequiredTechForUnit,
   issueStopOrder,
   isUnitUnlocked,
+  orderUnitsAttackBridge,
   orderUnitsAttackTarget,
   orderUnitsGuard,
   orderUnitsHoldPosition,
   orderUnitsMove,
   orderUnitsPatrol,
+  orderUnitsRepairBridge,
   orderUnitsRetreat,
   placeBuilding,
   queueUnitProduction,
@@ -84,12 +88,21 @@ import {
 import { ArmedOrderMode, IsometricBattleRenderer } from '../renderers/IsometricBattleRenderer';
 import { audioService } from '../services/audioService';
 import { AfterActionModal } from './AfterActionModal';
+import { CampaignConsequenceWidget } from './CampaignConsequenceWidget';
+import {
+  BattleCommTrigger,
+  CampaignCharacter,
+  getCharactersForCampaign,
+} from '../data/campaignCharacters';
 import {
   buildMissionBattleConfig,
   getMissionById,
   getNextMissionInCampaign,
 } from '../data/annihilationCampaigns';
-import { recordMissionVictory } from '../services/campaignProgressService';
+import {
+  computeCampaignConsequenceMods,
+  recordMissionVictory,
+} from '../services/campaignProgressService';
 import {
   deleteTacticalSave,
   listTacticalSaves,
@@ -106,6 +119,8 @@ const BUILDABLE_KINDS: BuildingKind[] = [
   'barracks',
   'armor_foundry',
   'artillery_battery',
+  'naval_pier',
+  'airfield',
   'bunker',
 ];
 
@@ -153,6 +168,7 @@ export const TacticalView: React.FC = () => {
   const armedOrderRef = useRef<ArmedOrderMode>('none');
   const colorblindRef = useRef<boolean>(colorblindPalette);
   const toastTimerRef = useRef<number | null>(null);
+  const firedCommsRef = useRef<Set<BattleCommTrigger>>(new Set());
 
   const [touchMode, setTouchModeState] = useState<TouchMode>('select');
   const [armedOrderMode, setArmedOrderModeState] = useState<ArmedOrderMode>('none');
@@ -164,6 +180,11 @@ export const TacticalView: React.FC = () => {
   const [restartNonce, setRestartNonce] = useState(0);
   const [savedSlots, setSavedSlots] = useState<TacticalSaveSlotMeta[]>(() => listTacticalSaves());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [liveComm, setLiveComm] = useState<{
+    character: CampaignCharacter;
+    trigger: BattleCommTrigger;
+    timestamp: number;
+  } | null>(null);
   const [, setTick] = useState(0);
 
   const tTac = (key: string) => TACTICAL_I18N[lang][key] ?? TACTICAL_I18N.en[key] ?? key;
@@ -260,12 +281,26 @@ export const TacticalView: React.FC = () => {
 
     fanfarePlayedRef.current = false;
     pauseBeforeModalRef.current = null;
+    firedCommsRef.current = new Set();
+    setLiveComm(null);
     setPauseMenuOpen(false);
     setResearchOpen(false);
     setConfirmRetreatOpen(false);
     setShowRetreatReport(false);
     armedOrderRef.current = 'none';
     setArmedOrderModeState('none');
+
+    // Helper to trigger scripted campaign character radio comms once per milestone
+    const triggerCampaignComm = (trigger: BattleCommTrigger, charIdx = 0) => {
+      if (!activeTacticalConfig.campaignId) return;
+      if (firedCommsRef.current.has(trigger)) return;
+      const chars = getCharactersForCampaign(activeTacticalConfig.campaignId);
+      const character = chars[charIdx % Math.max(1, chars.length)];
+      if (!character) return;
+      firedCommsRef.current.add(trigger);
+      audioService.playRadioChirp();
+      setLiveComm({ character, trigger, timestamp: Date.now() });
+    };
 
     // Wire Audio 2.0 tactical music & biome ambient bed
     audioService.setMusicMode('tactical');
@@ -288,8 +323,39 @@ export const TacticalView: React.FC = () => {
         if (!st) return;
         for (const u of st.units) u.selected = unitIds.includes(u.id);
         for (const b of st.buildings) b.selected = b.id === buildingId;
-        if (unitIds.length > 0 || buildingId) audioService.playClick();
+        if (unitIds.length > 0 || buildingId) {
+          st.selectedBridgeId = null;
+          audioService.playClick();
+        }
         setTick((t) => t + 1);
+      },
+      onSelectBridge: (bridgeId) => {
+        const st = stateRef.current;
+        if (!st) return;
+        st.selectedBridgeId = bridgeId;
+        audioService.playClick();
+        setTick((t) => t + 1);
+      },
+      onRightClickBridge: (bridgeId) => {
+        const st = stateRef.current;
+        if (!st) return;
+        setArmedOrderMode('none');
+        const bridge = st.bridges?.find((b) => b.id === bridgeId);
+        if (!bridge) return;
+        const selUnits = st.units.filter((u) => u.selected && u.team === 'player');
+        if (selUnits.length === 0) return;
+        const selIds = selUnits.map((u) => u.id);
+        if (bridge.state === 'destroyed' || bridge.state === 'repairing') {
+          if (orderUnitsRepairBridge(st, selIds, bridgeId) > 0) {
+            audioService.playRadioAck();
+            setTick((t) => t + 1);
+          }
+        } else {
+          if (orderUnitsAttackBridge(st, selIds, bridgeId) > 0) {
+            audioService.playRadioAck();
+            setTick((t) => t + 1);
+          }
+        }
       },
       onRightClickGround: (gx, gy, attackMove) => {
         const st = stateRef.current;
@@ -389,7 +455,7 @@ export const TacticalView: React.FC = () => {
     // Modern RTS Hybrid Hotkeys (Complete AAA Control Suite):
     // WASD/Arrows pan camera (handled by renderer)
     // Q = Attack-Move, P = Patrol, F = Guard, G = Hold Position, R = Retreat to HQ, X = Stop
-    // V = Cycle Formation (LINE/WEDGE/COLUMN/BOX), H = Focus HQ
+    // D = Infantry Bridge Demolition Charge (25 AM), V = Cycle Formation, H = Focus HQ
     // Ctrl+1..9 / 1..9 = Control Groups, -/+ = Tactical Speed (0.5x..2x)
     // F5 = Quick-Save, F9 = Quick-Load, Space = Pause Toggle, Esc = Cancel / Pause Menu
     const onKeyDown = (e: KeyboardEvent) => {
@@ -450,10 +516,14 @@ export const TacticalView: React.FC = () => {
           setTick((t) => t + 1);
           return;
         }
-        const hadSelection = st.units.some((u) => u.selected) || st.buildings.some((b) => b.selected);
+        const hadSelection =
+          st.units.some((u) => u.selected) ||
+          st.buildings.some((b) => b.selected) ||
+          Boolean(st.selectedBridgeId);
         if (hadSelection) {
           for (const u of st.units) u.selected = false;
           for (const b of st.buildings) b.selected = false;
+          st.selectedBridgeId = null;
           setTick((t) => t + 1);
           return;
         }
@@ -510,6 +580,36 @@ export const TacticalView: React.FC = () => {
           setArmedOrderMode(next);
           audioService.playClick();
         }
+      } else if (key === 'd' && !e.ctrlKey && !e.metaKey) {
+        const bridges = st.bridges ?? [];
+        if (bridges.length > 0) {
+          const selIds = st.units.filter((u) => u.selected && u.team === 'player').map((u) => u.id);
+          const candidateIds =
+            selIds.length > 0
+              ? selIds
+              : st.units.filter((u) => u.team === 'player' && u.kind === 'infantry').map((u) => u.id);
+          let targetBridgeId = st.selectedBridgeId ?? null;
+          if (!targetBridgeId && candidateIds.length > 0) {
+            const inf = st.units.find((u) => candidateIds.includes(u.id) && u.kind === 'infantry');
+            if (inf) {
+              const nearest = [...bridges]
+                .filter((b) => b.state !== 'destroyed')
+                .sort((a, b) => {
+                  const ca = getBridgeCenter(a);
+                  const cb = getBridgeCenter(b);
+                  return Math.hypot(ca.x - inf.x, ca.y - inf.y) - Math.hypot(cb.x - inf.x, cb.y - inf.y);
+                })[0];
+              targetBridgeId = nearest?.id ?? null;
+            }
+          }
+          if (targetBridgeId && demolishBridgeCharge(st, candidateIds, targetBridgeId)) {
+            audioService.playBridgeCollapse();
+            const curLang = useGameStore.getState().lang;
+            showToast(curLang === 'th' ? 'ระเบิดสะพานสำเร็จ!' : 'BRIDGE SPAN DEMOLISHED!');
+            triggerCampaignComm('bridge_destroyed', 2);
+            setTick((t) => t + 1);
+          }
+        }
       } else if (key === 'v' && !e.ctrlKey && !e.metaKey) {
         const curIdx = FORMATION_ORDER.indexOf(st.formation ?? 'line');
         const nextForm = FORMATION_ORDER[(curIdx + 1) % FORMATION_ORDER.length];
@@ -552,7 +652,8 @@ export const TacticalView: React.FC = () => {
           setTick((t) => t + 1);
         }
       } else if (key === 'h' && !e.ctrlKey && !e.metaKey) {
-        renderer.centerOnGrid(7, 31);
+        const hq = st.buildings.find((b) => b.team === 'player' && b.kind === 'hq');
+        renderer.centerOnGrid(hq ? hq.gx + 1 : 7, hq ? hq.gy + 1 : 31);
         audioService.playClick();
       } else if (e.code === 'Space') {
         e.preventDefault();
@@ -585,6 +686,18 @@ export const TacticalView: React.FC = () => {
         for (const sc of ev.sectorCaptured) {
           audioService.playVpCapture(sc.team === 'player');
         }
+        if ((ev.bridgeCollapsed ?? 0) > 0) {
+          audioService.playBridgeCollapse();
+          const curLang = useGameStore.getState().lang;
+          showToast(curLang === 'th' ? 'สะพานพังทลายลงสู่แม่น้ำ!' : 'BRIDGE SPAN COLLAPSED!');
+          triggerCampaignComm('bridge_destroyed', 2);
+        }
+        if ((ev.bridgeRepaired ?? 0) > 0) {
+          audioService.playBuildComplete();
+          const curLang = useGameStore.getState().lang;
+          showToast(curLang === 'th' ? 'ซ่อมแซมสะพานเสร็จสมบูรณ์!' : 'BRIDGE SPAN REBUILT!');
+          triggerCampaignComm('bridge_rebuilt', 2);
+        }
         if (ev.buildComplete) audioService.playBuildComplete();
         if (ev.unitReady) audioService.playUnitReady();
         if (ev.vetUp) audioService.playVeterancyUp();
@@ -603,6 +716,25 @@ export const TacticalView: React.FC = () => {
           showToast(curLang === 'th' ? 'เตือน: ศัตรูใช้ความสามารถแม่ทัพ!' : 'WARNING: HOSTILE COMMAND ABILITY!');
         }
         audioService.setCombatIntensity(ev.combatIntensity);
+
+        // Scripted Campaign Character Radio Comms
+        if (activeTacticalConfig.campaignId && !st.winner) {
+          if (st.elapsedSec >= 1.5 && !firedCommsRef.current.has('start')) {
+            triggerCampaignComm('start', 0);
+          } else if (
+            !firedCommsRef.current.has('halfway') &&
+            (st.elapsedSec >= 45 ||
+              (st.maxEnemyTickets > 0 && st.enemyTickets <= st.maxEnemyTickets * 0.55))
+          ) {
+            triggerCampaignComm('halfway', 1);
+          } else if (
+            !firedCommsRef.current.has('victory_near') &&
+            st.maxEnemyTickets > 0 &&
+            st.enemyTickets <= st.maxEnemyTickets * 0.25
+          ) {
+            triggerCampaignComm('victory_near', 0);
+          }
+        }
 
         if (st.winner && !fanfarePlayedRef.current) {
           fanfarePlayedRef.current = true;
@@ -655,6 +787,61 @@ export const TacticalView: React.FC = () => {
 
   const selectedUnits = st ? st.units.filter((u) => u.selected && u.team === 'player') : [];
   const selectedBuilding = st ? st.buildings.find((b) => b.selected && b.team === 'player') ?? null : null;
+  const selectedBridge =
+    st && st.selectedBridgeId ? st.bridges?.find((b) => b.id === st.selectedBridgeId) ?? null : null;
+
+  const focusPlayerHq = () => {
+    if (!st) return;
+    const hq = st.buildings.find((b) => b.team === 'player' && b.kind === 'hq');
+    rendererRef.current?.centerOnGrid(hq ? hq.gx + 1 : 7, hq ? hq.gy + 1 : 31);
+    audioService.playClick();
+  };
+
+  const handleDemolishSelectedBridge = () => {
+    if (!st || !selectedBridge) return;
+    const candidateIds =
+      selectedUnits.length > 0
+        ? selectedUnits.map((u) => u.id)
+        : st.units.filter((u) => u.team === 'player' && u.kind === 'infantry').map((u) => u.id);
+    if (demolishBridgeCharge(st, candidateIds, selectedBridge.id)) {
+      audioService.playBridgeCollapse();
+      showToast(lang === 'th' ? 'ระเบิดสะพานสำเร็จ!' : 'BRIDGE SPAN DEMOLISHED!');
+      setTick((t) => t + 1);
+    } else {
+      showToast(
+        lang === 'th'
+          ? 'ต้องมีทหารราบใกล้สะพานและกระสุนอย่างน้อย 25 AM'
+          : 'REQUIRES INFANTRY NEAR BRIDGE & 25 AMMO'
+      );
+    }
+  };
+
+  const handleAttackSelectedBridge = () => {
+    if (!st || !selectedBridge) return;
+    const ids =
+      selectedUnits.length > 0
+        ? selectedUnits.map((u) => u.id)
+        : st.units.filter((u) => u.team === 'player').map((u) => u.id);
+    if (orderUnitsAttackBridge(st, ids, selectedBridge.id) > 0) {
+      audioService.playRadioAck();
+      setTick((t) => t + 1);
+    }
+  };
+
+  const handleRebuildSelectedBridge = () => {
+    if (!st || !selectedBridge) return;
+    const ids =
+      selectedUnits.some((u) => u.kind === 'infantry')
+        ? selectedUnits.map((u) => u.id)
+        : st.units.filter((u) => u.team === 'player' && u.kind === 'infantry').map((u) => u.id);
+    if (orderUnitsRepairBridge(st, ids, selectedBridge.id) > 0) {
+      audioService.playRadioAck();
+      showToast(lang === 'th' ? 'ส่งทหารราบไปซ่อมสะพาน (35 AM · 12S)' : 'SAPPERS DISPATCHED TO REBUILD (35 AM · 12S)');
+      setTick((t) => t + 1);
+    } else {
+      showToast(lang === 'th' ? 'ต้องมีทหารราบเพื่อซ่อมสะพาน' : 'INFANTRY REQUIRED TO REBUILD BRIDGE');
+    }
+  };
 
   const formatCostLabel = (mp: number, ammo: number, fuel: number) => {
     if (ammo === 0 && fuel === 0) return `${mp} MP`;
@@ -1180,6 +1367,142 @@ export const TacticalView: React.FC = () => {
           </div>
         )}
 
+        {/* MULTI-FACTION SCOREBOARD PILL (2–8 PLAYERS) */}
+        {st && (st.slots?.length ?? 0) > 2 && armedOrderMode === 'none' && (
+          <div
+            data-testid="multi-slot-scoreboard"
+            className="pointer-events-auto absolute top-2 left-2 z-20 flex flex-wrap gap-1 max-w-[380px]"
+          >
+            {st.slots!.map((slot) => {
+              const unitCount = st.units.filter((u) => (u.ownerSlotId ?? (u.team === 'player' ? 0 : 1)) === slot.slotId && !u.dead).length;
+              return (
+                <div
+                  key={slot.slotId}
+                  className={`px-1.5 py-0.5 border border-[#111111] font-mono-num text-[9px] font-black uppercase flex items-center gap-1 ${
+                    slot.eliminated ? 'bg-[#525252]/80 text-[#CCCCCC] line-through' : 'bg-[#FAFAF7]/95 text-[#111111]'
+                  }`}
+                >
+                  <span className="w-2 h-2 border border-[#111111] shrink-0" style={{ backgroundColor: slot.color }} />
+                  <span>{slot.factionId}</span>
+                  <span className="opacity-65">T{slot.allianceTeam}</span>
+                  <span className="text-[#1B3B6F]">·{unitCount}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* BRIDGE QUICK-STATUS & FOCUS PILL (Bridge Maps) */}
+        {st && (st.bridges?.length ?? 0) > 0 && (
+          <div className="pointer-events-auto absolute top-2 right-2 z-20 flex items-center gap-1">
+            {st.bridges!.map((br, idx) => {
+              const isSel = st.selectedBridgeId === br.id;
+              return (
+                <button
+                  key={br.id}
+                  type="button"
+                  data-testid={`bridge-pill-${br.id}`}
+                  onClick={() => {
+                    st.selectedBridgeId = br.id;
+                    const c = getBridgeCenter(br);
+                    rendererRef.current?.centerOnGrid(c.x, c.y);
+                    audioService.playClick();
+                    setTick((t) => t + 1);
+                  }}
+                  className={`px-2 py-1 border-2 border-[#111111] font-mono-num text-[9px] font-black uppercase cursor-pointer transition-colors ${
+                    isSel
+                      ? 'bg-[#111111] text-[#FAFAF7]'
+                      : br.state === 'destroyed'
+                        ? 'bg-[#D92B2B] text-[#FAFAF7]'
+                        : br.state === 'repairing'
+                          ? 'bg-[#0F766E] text-[#FAFAF7]'
+                          : br.state === 'damaged'
+                            ? 'bg-[#F59E0B] text-[#111111]'
+                            : 'bg-[#FAFAF7] text-[#111111] hover:bg-[#E8E4DA]'
+                  }`}
+                >
+                  BR-{idx + 1} · {Math.round((br.hp / Math.max(1, br.maxHp)) * 100)}%
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* CONTEXTUAL DESTRUCTIBLE BRIDGE CONTROL STRIP */}
+        {st && selectedBridge && (
+          <div
+            data-testid="bridge-control-strip"
+            className="pointer-events-auto absolute top-11 right-2 z-25 bg-[#FAFAF7] border-2 border-[#111111] p-2 flex flex-wrap items-center gap-2 shadow-md"
+          >
+            <div className="font-mono-num text-[10px] leading-tight">
+              <div className="font-black uppercase text-[#111111]">
+                {tTac('tactical.bridge.selected')} · {tTac(`tactical.bridge.${selectedBridge.state}`)}
+              </div>
+              <div className="text-[#525252]">
+                HP {Math.ceil(selectedBridge.hp)}/{selectedBridge.maxHp}
+                {selectedBridge.state === 'repairing'
+                  ? ` · ${Math.round(selectedBridge.repairProgress * 100)}%`
+                  : ''}
+              </div>
+            </div>
+            {selectedBridge.state !== 'destroyed' ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="bridge-demolish-btn"
+                  onClick={handleDemolishSelectedBridge}
+                  className="px-2 py-1 border border-[#111111] bg-[#D92B2B] hover:bg-[#111111] text-[#FAFAF7] font-mono-num text-[9px] font-black uppercase cursor-pointer"
+                >
+                  {tTac('tactical.bridge.blow')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="bridge-attack-btn"
+                  onClick={handleAttackSelectedBridge}
+                  className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] hover:bg-[#111111] hover:text-[#FAFAF7] font-mono-num text-[9px] font-black uppercase cursor-pointer"
+                >
+                  {tTac('tactical.bridge.attack')}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="bridge-rebuild-btn"
+                onClick={handleRebuildSelectedBridge}
+                className="px-2 py-1 border border-[#111111] bg-[#0F766E] hover:bg-[#111111] text-[#FAFAF7] font-mono-num text-[9px] font-black uppercase cursor-pointer"
+              >
+                {tTac('tactical.bridge.rebuild')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                st.selectedBridgeId = null;
+                setTick((t) => t + 1);
+              }}
+              aria-label="Close bridge strip"
+              className="p-0.5 border border-[#111111] hover:bg-[#111111] hover:text-[#FAFAF7] cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        {/* CAMPAIGN LIVE RADIO & BOTTOM-UP WAR CONSEQUENCE WIDGET */}
+        {st && activeTacticalConfig.campaignId && !st.winner && (
+          <CampaignConsequenceWidget
+            campaignId={activeTacticalConfig.campaignId}
+            lang={lang}
+            missionOrder={
+              activeTacticalConfig.missionId
+                ? (getMissionById(activeTacticalConfig.missionId)?.order ?? 6)
+                : 6
+            }
+            liveComm={liveComm}
+            variant="battle"
+          />
+        )}
+
         {/* SWISS TOUCH-SCREEN & MODERN RTS HYBRID CONTROL STRIP */}
         <div className="absolute bottom-2 left-2 right-2 z-20 flex items-end justify-between gap-1.5 pointer-events-none">
           <div className="pointer-events-auto flex flex-wrap items-center gap-1">
@@ -1406,7 +1729,7 @@ export const TacticalView: React.FC = () => {
               <div>UNITS: {st.units.filter((u) => u.team === 'player').length}</div>
               <div>BLDGS: {st.buildings.filter((b) => b.team === 'player').length}</div>
               <button
-                onClick={() => rendererRef.current?.centerOnGrid(7, 31)}
+                onClick={focusPlayerHq}
                 className="px-2 py-1 border border-[#111111] bg-[#FAFAF7] hover:bg-[#111111] hover:text-white text-[10px] font-bold uppercase cursor-pointer"
               >
                 FOCUS HQ [H]
@@ -1543,7 +1866,7 @@ export const TacticalView: React.FC = () => {
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-4 gap-1">
                 {BUILDABLE_KINDS.map((kind) => {
                   const bp = BUILDING_BLUEPRINTS[kind];
                   const facBldLabel = getFactionBuildingLabel(st.config.playerFaction, kind) ?? bp.name;
@@ -1553,6 +1876,7 @@ export const TacticalView: React.FC = () => {
                   return (
                     <button
                       key={kind}
+                      data-testid={`build-btn-${kind}`}
                       disabled={!affordable}
                       title={`${tText(facBldLabel, lang)} — ${costStr}`}
                       onClick={() => {
@@ -1562,18 +1886,18 @@ export const TacticalView: React.FC = () => {
                         audioService.playClick();
                         setTick((t) => t + 1);
                       }}
-                      className={`px-1.5 py-1 border border-[#111111] text-left cursor-pointer disabled:opacity-30 transition-colors flex items-center gap-1.5 ${
+                      className={`px-1 py-0.5 border border-[#111111] text-left cursor-pointer disabled:opacity-30 transition-colors flex items-center gap-1 ${
                         active ? 'bg-[#D92B2B] text-white' : 'bg-[#FAFAF7] hover:bg-[#111111] hover:text-white'
                       }`}
                     >
                       <img
                         src={getBuildingSpriteUrl(st.config.playerFaction, kind)}
                         alt={tText(facBldLabel, lang)}
-                        className="w-7 h-7 object-contain shrink-0 bg-[#F4F2EC] border border-[#111111]/20 p-0.5"
+                        className="w-6 h-6 object-contain shrink-0 bg-[#F4F2EC] border border-[#111111]/20 p-0.5"
                       />
                       <div className="min-w-0">
-                        <div className="text-[9px] font-bold uppercase truncate">{tText(facBldLabel, lang)}</div>
-                        <div className="font-mono-num text-[9px] opacity-80 truncate">{costStr}</div>
+                        <div className="text-[8px] font-bold uppercase truncate leading-tight">{tText(facBldLabel, lang)}</div>
+                        <div className="font-mono-num text-[8px] opacity-80 truncate leading-tight">{costStr}</div>
                       </div>
                     </button>
                   );
@@ -1739,7 +2063,7 @@ export const TacticalView: React.FC = () => {
             )}
 
             {mobileTab === 'build' && (
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1">
                 {BUILDABLE_KINDS.map((kind) => {
                   const bp = BUILDING_BLUEPRINTS[kind];
                   const facBldLabel = getFactionBuildingLabel(st.config.playerFaction, kind) ?? bp.name;
@@ -1757,7 +2081,7 @@ export const TacticalView: React.FC = () => {
                         setTouchMode('select');
                         setTick((t) => t + 1);
                       }}
-                      className={`p-1.5 border border-[#111111] text-left disabled:opacity-30 cursor-pointer flex items-center gap-1.5 ${
+                      className={`p-1 border border-[#111111] text-left disabled:opacity-30 cursor-pointer flex items-center gap-1 ${
                         active ? 'bg-[#D92B2B] text-white' : 'bg-[#F4F2EC]'
                       }`}
                     >
@@ -1789,7 +2113,7 @@ export const TacticalView: React.FC = () => {
                   <div className="font-black">VP: {Math.ceil(st.playerTickets)} / {Math.ceil(st.enemyTickets)}</div>
                   <div>UNITS: {st.units.filter((u) => u.team === 'player').length}</div>
                   <button
-                    onClick={() => rendererRef.current?.centerOnGrid(7, 31)}
+                    onClick={focusPlayerHq}
                     className="px-2 py-1 border border-[#111111] bg-[#F4F2EC] font-bold text-[10px] uppercase cursor-pointer"
                   >
                     FOCUS HQ
@@ -2155,9 +2479,14 @@ export const TacticalView: React.FC = () => {
                 nextMissionDef
                   ? () => {
                       audioService.playOrder();
+                      const mods = computeCampaignConsequenceMods(
+                        nextMissionDef.campaignId,
+                        nextMissionDef.order
+                      );
                       const nextCfg = buildMissionBattleConfig(
                         nextMissionDef,
-                        activeTacticalConfig.aiDifficulty ?? nextMissionDef.recommendedDifficulty
+                        activeTacticalConfig.aiDifficulty ?? nextMissionDef.recommendedDifficulty,
+                        mods
                       );
                       startAnnihilationMission(nextCfg);
                     }
@@ -2170,8 +2499,16 @@ export const TacticalView: React.FC = () => {
                       if (activeTacticalConfig.missionId) {
                         const missionDef = getMissionById(activeTacticalConfig.missionId);
                         if (missionDef) {
+                          const mods = computeCampaignConsequenceMods(
+                            missionDef.campaignId,
+                            missionDef.order
+                          );
                           startAnnihilationMission(
-                            buildMissionBattleConfig(missionDef, activeTacticalConfig.aiDifficulty)
+                            buildMissionBattleConfig(
+                              missionDef,
+                              activeTacticalConfig.aiDifficulty,
+                              mods
+                            )
                           );
                           return;
                         }
@@ -2183,6 +2520,8 @@ export const TacticalView: React.FC = () => {
                         {
                           aiDifficulty: activeTacticalConfig.aiDifficulty,
                           mapPreset: activeTacticalConfig.mapPreset,
+                          mapSize: activeTacticalConfig.mapSize,
+                          slots: activeTacticalConfig.slots,
                           victoryMode:
                             activeTacticalConfig.victoryMode === 'annihilation'
                               ? 'annihilation'
@@ -2218,12 +2557,16 @@ function drawMinimap(
   const h = canvas.height;
   const sx = w / st.width;
   const sy = h / st.height;
+  // Subsample stride so 512x512 minimap draws in <0.3ms instead of 262k fillRects
+  const step = Math.max(1, Math.floor(st.width / Math.max(60, w)));
+  const cellW = Math.max(1, Math.ceil(sx * step));
+  const cellH = Math.max(1, Math.ceil(sy * step));
 
   ctx.fillStyle = '#111111';
   ctx.fillRect(0, 0, w, h);
 
-  for (let y = 0; y < st.height; y++) {
-    for (let x = 0; x < st.width; x++) {
+  for (let y = 0; y < st.height; y += step) {
+    for (let x = 0; x < st.width; x += step) {
       const f = st.fog[y * st.width + x];
       if (f === 0 && st.cipherRevealTimer <= 0) continue;
       const t = st.tiles[y * st.width + x];
@@ -2238,7 +2581,7 @@ function drawMinimap(
               ? '#3E7B9C'
               : '#22475B'
             : t === 'bridge'
-              ? '#A38B6D'
+              ? '#C9A96E'
               : t === 'road'
                 ? '#8A867C'
                 : t === 'resource_node'
@@ -2250,7 +2593,23 @@ function drawMinimap(
                     : lit
                       ? '#4A5D4E'
                       : '#273129';
-      ctx.fillRect(x * sx, y * sy, Math.ceil(sx), Math.ceil(sy));
+      ctx.fillRect(x * sx, y * sy, cellW, cellH);
+    }
+  }
+
+  // Destructible bridges on minimap (gold = intact, amber = damaged, red = destroyed, teal = rebuilding)
+  if (st.bridges && st.bridges.length > 0) {
+    for (const br of st.bridges) {
+      const c = getBridgeCenter(br);
+      ctx.fillStyle =
+        br.state === 'destroyed'
+          ? '#D92B2B'
+          : br.state === 'repairing'
+            ? '#14B8A6'
+            : br.state === 'damaged'
+              ? '#F59E0B'
+              : '#EAB308';
+      ctx.fillRect(c.x * sx - 3, c.y * sy - 2, 6, 4);
     }
   }
 
@@ -2273,9 +2632,19 @@ function drawMinimap(
     ctx.fillRect(vp.gx * sx - 2.5, vp.gy * sy - 2.5, 5, 5);
   }
 
+  const hasMultiSlots = (st.slots?.length ?? 0) > 2;
+  const resolveSlotColor = (slotId: number | undefined, team: 'player' | 'enemy', isBld: boolean) => {
+    if (hasMultiSlots && slotId !== undefined && st.slots) {
+      const slot = st.slots.find((s) => s.slotId === slotId);
+      if (slot) return slot.color;
+    }
+    if (team === 'player') return isBld ? playerBldColor : playerUnitColor;
+    return enemyColor;
+  };
+
   for (const b of st.buildings) {
     if (b.team === 'enemy' && st.cipherRevealTimer <= 0 && st.fog[b.gy * st.width + b.gx] === 0) continue;
-    ctx.fillStyle = b.team === 'player' ? playerBldColor : enemyColor;
+    ctx.fillStyle = resolveSlotColor(b.ownerSlotId, b.team, true);
     ctx.fillRect(b.gx * sx - 2, b.gy * sy - 2, 5, 5);
   }
 
@@ -2283,7 +2652,7 @@ function drawMinimap(
     const gx = Math.max(0, Math.min(st.width - 1, Math.round(u.x)));
     const gy = Math.max(0, Math.min(st.height - 1, Math.round(u.y)));
     if (u.team === 'enemy' && st.cipherRevealTimer <= 0 && st.fog[gy * st.width + gx] < 2) continue;
-    ctx.fillStyle = u.team === 'player' ? playerUnitColor : enemyColor;
+    ctx.fillStyle = resolveSlotColor(u.ownerSlotId, u.team, false);
     ctx.fillRect(u.x * sx - 1.5, u.y * sy - 1.5, 3, 3);
   }
 

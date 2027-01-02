@@ -21,11 +21,17 @@ import {
 import {
   BUILDING_BLUEPRINTS,
   BuildingKind,
+  TacticalBridge,
   TacticalState,
   UNIT_BLUEPRINTS,
   UnitKind,
 } from '../engine/tactical/tacticalTypes';
-import { canPlaceBuilding, getBuildingCenter } from '../engine/tactical/tacticalEngine';
+import {
+  areEntitiesHostile,
+  canPlaceBuilding,
+  getBridgeCenter,
+  getBuildingCenter,
+} from '../engine/tactical/tacticalEngine';
 
 export type ArmedOrderMode = 'none' | 'attack_move' | 'patrol' | 'guard';
 
@@ -38,6 +44,8 @@ export interface IsometricRendererCallbacks {
   onAtomicTargetClick?: (gx: number, gy: number) => void;
   onPatrolTargetClick?: (gx: number, gy: number) => void;
   onGuardTargetClick?: (target: { entityId?: string; x: number; y: number }) => void;
+  onSelectBridge?: (bridgeId: string | null) => void;
+  onRightClickBridge?: (bridgeId: string) => void;
 }
 
 interface BiomeTheme {
@@ -163,6 +171,8 @@ const ALL_BUILDING_KINDS: BuildingKind[] = [
   'artillery_battery',
   'bunker',
   'supply_depot',
+  'naval_pier',
+  'airfield',
 ];
 
 const ALL_UNIT_KINDS: UnitKind[] = [
@@ -172,7 +182,26 @@ const ALL_UNIT_KINDS: UnitKind[] = [
   'medium_tank',
   'artillery',
   'air_recon',
+  'gunboat',
+  'monitor',
+  'fighter',
+  'dive_bomber',
 ];
+
+const CHUNK_SIZE = 32;
+const MAX_CACHED_CHUNKS = 18;
+const VIEWPORT_FOG_W = 640;
+const VIEWPORT_FOG_H = 384;
+
+interface TerrainChunk {
+  key: string;
+  cx: number;
+  cy: number;
+  texture: Texture;
+  sprite: Sprite;
+  terrainVersion: number;
+  lastUsedFrame: number;
+}
 
 function seededRand(seed: number): () => number {
   let s = (seed >>> 0) || 1935;
@@ -232,6 +261,7 @@ export class IsometricBattleRenderer {
   private app: Application;
   private worldContainer: Container;
   private terrainLayer: Container;
+  private bridgeLayer: Graphics;
   private decalLayer: Graphics;
   private orderLayer: Graphics;
   private vpLayer: Container;
@@ -259,6 +289,10 @@ export class IsometricBattleRenderer {
   private loadingArtSets = new Set<FactionArtSetId>();
   private terrainTexture: Texture | null = null;
   private terrainSprite: Sprite | null = null;
+  private terrainChunks = new Map<string, TerrainChunk>();
+  private lastTerrainVersion = -1;
+  private frameCount = 0;
+  private selectedBridgeId: string | null = null;
   private terrainBounds = { minIsoX: -1376, maxIsoX: 1376, minIsoY: -96, maxIsoY: 1376, canvasW: 2752, canvasH: 1472 };
 
   private fogCanvas: HTMLCanvasElement | null = null;
@@ -266,6 +300,7 @@ export class IsometricBattleRenderer {
   private fogTexture: Texture | null = null;
   private fogSprite: Sprite | null = null;
   private lastFogVersion = -1;
+  private lastFogCamKey = '';
 
   private callbacks: IsometricRendererCallbacks;
   private latestState: TacticalState | null = null;
@@ -312,6 +347,7 @@ export class IsometricBattleRenderer {
     this.app = new Application();
     this.worldContainer = new Container();
     this.terrainLayer = new Container();
+    this.bridgeLayer = new Graphics();
     this.decalLayer = new Graphics();
     this.orderLayer = new Graphics();
     this.vpLayer = new Container();
@@ -377,6 +413,7 @@ export class IsometricBattleRenderer {
 
     this.worldContainer.addChild(
       this.terrainLayer,
+      this.bridgeLayer,
       this.decalLayer,
       this.orderLayer,
       this.vpLayer,
@@ -388,24 +425,38 @@ export class IsometricBattleRenderer {
     );
     this.app.stage.addChild(this.worldContainer, this.weatherLayer, this.selectionBoxLayer);
 
-    // Center camera over Player HQ
-    const startIso = gridToIso(9, 30);
-    this.camScale = 0.95;
+    this.computeTerrainBounds(initialState);
+
+    // Center camera over actual Player HQ (works for 40x40 and 128..512 multi-spawn maps!)
+    const playerHQ = initialState.buildings.find(
+      (b) => (b.ownerSlotId ?? (b.team === 'player' ? 0 : 1)) === 0 && b.kind === 'hq'
+    );
+    const hqPt = playerHQ ? getBuildingCenter(playerHQ) : { x: 9, y: Math.max(9, initialState.height - 10) };
+    const startIso = gridToIso(hqPt.x, hqPt.y);
+    this.camScale = initialState.width > 64 ? 0.88 : 0.95;
     this.camX = mountEl.clientWidth / 2 - startIso.x * this.camScale;
     this.camY = mountEl.clientHeight / 2 - startIso.y * this.camScale;
     this.clampCamera();
     this.applyCamera(0, 0);
 
-    this.bakeCoHTerrain(initialState);
-    this.initSmoothFogCanvas();
+    this.initTerrain(initialState);
+    this.initSmoothFogCanvas(initialState);
     this.updateSmoothFogCanvas(initialState);
     this.initWeatherParticles(initialState.config.biome);
     this.attachControls(mountEl);
 
-    await this.loadSpritesForFactions([
+    const allFactions = new Set<FactionId>([
       initialState.config.playerFaction,
       initialState.config.enemyFaction,
     ]);
+    if (initialState.slots) {
+      for (const s of initialState.slots) allFactions.add(s.factionId);
+    }
+    await this.loadSpritesForFactions(Array.from(allFactions));
+  }
+
+  public setSelectedBridgeId(bridgeId: string | null): void {
+    this.selectedBridgeId = bridgeId;
   }
 
   public setQuality(q: GraphicsQuality): void {
@@ -614,12 +665,18 @@ export class IsometricBattleRenderer {
     };
   }
 
-  /**
-   * Bakes a seamless, organic Company of Heroes–style painted battlefield surface
-   * onto an offscreen canvas texture — including rivers, fordable shallows, bridges,
-   * sandbag walls, trenches, forests, and shattered ruins.
-   */
-  private bakeCoHTerrain(state: TacticalState): void {
+  private computeTerrainBounds(state: TacticalState): void {
+    const pad = 96;
+    const minIsoX = -state.height * HALF_TILE_W - pad;
+    const maxIsoX = state.width * HALF_TILE_W + pad;
+    const minIsoY = -pad;
+    const maxIsoY = (state.width + state.height) * HALF_TILE_H + pad;
+    const canvasW = Math.ceil(maxIsoX - minIsoX);
+    const canvasH = Math.ceil(maxIsoY - minIsoY);
+    this.terrainBounds = { minIsoX, maxIsoX, minIsoY, maxIsoY, canvasW, canvasH };
+  }
+
+  private clearTerrainCaches(): void {
     if (this.terrainSprite) {
       this.terrainLayer.removeChild(this.terrainSprite);
       this.terrainSprite.destroy();
@@ -629,33 +686,60 @@ export class IsometricBattleRenderer {
       this.terrainTexture.destroy(true);
       this.terrainTexture = null;
     }
+    for (const chunk of this.terrainChunks.values()) {
+      this.terrainLayer.removeChild(chunk.sprite);
+      chunk.sprite.destroy();
+      chunk.texture.destroy(true);
+    }
+    this.terrainChunks.clear();
+  }
 
+  private initTerrain(state: TacticalState): void {
+    this.computeTerrainBounds(state);
+    this.clearTerrainCaches();
+    this.lastTerrainVersion = state.terrainVersion ?? 0;
+    if (state.width <= 48 && state.height <= 48) {
+      this.bakeSingleTerrain(state);
+    } else {
+      // Stream initial visible 32x32 chunks immediately
+      this.updateTerrainChunks(state, 12);
+    }
+    this.terrainBaked = true;
+  }
+
+  /**
+   * Shared organic Company of Heroes–style painted battlefield renderer for either
+   * a full 40x40 map or a single 32x32 virtual terrain chunk (guaranteed < 2200px WebGL texture).
+   */
+  private paintTerrainRegion(
+    state: TacticalState,
+    ctx: CanvasRenderingContext2D,
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    minIsoX: number,
+    minIsoY: number,
+    canvasW: number,
+    canvasH: number,
+    seed: number,
+    drawPerimeter: boolean
+  ): void {
     const theme = BIOME_THEMES[state.config.biome];
-    const rand = seededRand((state.config.mapSeed ?? state.config.seed) * 7919 + 1935);
-
-    const pad = 96;
-    const minIsoX = -state.height * HALF_TILE_W - pad;
-    const maxIsoX = state.width * HALF_TILE_W + pad;
-    const minIsoY = -pad;
-    const maxIsoY = (state.width + state.height) * HALF_TILE_H + pad;
-    const canvasW = Math.ceil(maxIsoX - minIsoX);
-    const canvasH = Math.ceil(maxIsoY - minIsoY);
-    this.terrainBounds = { minIsoX, maxIsoX, minIsoY, maxIsoY, canvasW, canvasH };
-
-    const canvas = document.createElement('canvas');
-    canvas.width = canvasW;
-    canvas.height = canvasH;
-    const ctx = canvas.getContext('2d')!;
+    const rand = seededRand(seed);
+    const spanW = Math.max(1, x1 - x0);
+    const spanH = Math.max(1, y1 - y0);
+    const areaScale = (spanW * spanH) / (40 * 40);
 
     const toC = (gx: number, gy: number) => {
       const p = gridToIso(gx, gy);
       return { x: p.x - minIsoX, y: p.y - minIsoY };
     };
 
-    const top = toC(0, 0);
-    const right = toC(state.width, 0);
-    const bottom = toC(state.width, state.height);
-    const left = toC(0, state.height);
+    const top = toC(x0, y0);
+    const right = toC(x1, y0);
+    const bottom = toC(x1, y1);
+    const left = toC(x0, y1);
 
     ctx.save();
     ctx.beginPath();
@@ -671,11 +755,12 @@ export class IsometricBattleRenderer {
     ctx.fillRect(0, 0, canvasW, canvasH);
 
     // 2. Layered organic biome macro-patches
-    for (let i = 0; i < 420; i++) {
-      const gx = rand() * state.width;
-      const gy = rand() * state.height;
+    const patchCount = Math.max(60, Math.round(280 * areaScale));
+    for (let i = 0; i < patchCount; i++) {
+      const gx = x0 + rand() * spanW;
+      const gy = y0 + rand() * spanH;
       const c = toC(gx, gy);
-      const rx = 38 + rand() * 115;
+      const rx = 38 + rand() * 105;
       const ry = rx * (0.42 + rand() * 0.16);
       const color = i % 3 === 0 ? theme.patchA : i % 3 === 1 ? theme.patchB : theme.mudHex;
 
@@ -695,20 +780,26 @@ export class IsometricBattleRenderer {
     }
 
     // 3. Organic micro-speckle texture
-    for (let i = 0; i < 4200; i++) {
-      const gx = rand() * state.width;
-      const gy = rand() * state.height;
+    const speckCount = Math.max(500, Math.round(2400 * areaScale));
+    for (let i = 0; i < speckCount; i++) {
+      const gx = x0 + rand() * spanW;
+      const gy = y0 + rand() * spanH;
       const c = toC(gx, gy);
       ctx.fillStyle = rand() > 0.5 ? 'rgba(255,255,240,0.06)' : 'rgba(10,12,8,0.11)';
       ctx.fillRect(c.x, c.y, 1.5 + rand() * 3.5, 1 + rand() * 2);
     }
 
-    // 4. Continuous seamless WWII dirt road network
+    // 4. Continuous seamless WWII dirt road network (padded by 1 tile so seams connect cleanly)
     const isRoad = (x: number, y: number) => {
       if (x < 0 || x >= state.width || y < 0 || y >= state.height) return false;
       const t = state.tiles[y * state.width + x];
       return t === 'road' || t === 'bridge';
     };
+
+    const rx0 = Math.max(0, x0 - 1);
+    const ry0 = Math.max(0, y0 - 1);
+    const rx1 = Math.min(state.width, x1 + 1);
+    const ry1 = Math.min(state.height, y1 + 1);
 
     const strokeRoadNetwork = (color: string, width: number, alpha: number, ox = 0, oy = 0) => {
       ctx.save();
@@ -718,8 +809,8 @@ export class IsometricBattleRenderer {
       ctx.lineJoin = 'round';
       ctx.globalAlpha = alpha;
       ctx.beginPath();
-      for (let gy = 0; gy < state.height; gy++) {
-        for (let gx = 0; gx < state.width; gx++) {
+      for (let gy = ry0; gy < ry1; gy++) {
+        for (let gx = rx0; gx < rx1; gx++) {
           if (!isRoad(gx, gy)) continue;
           const a = toC(gx + 0.5, gy + 0.5);
           let linked = false;
@@ -755,9 +846,10 @@ export class IsometricBattleRenderer {
     ctx.globalAlpha = 1;
 
     // 5. Rivers, Fords, Bridges, Boulders, Ruins, Sandbags, Trenches, Forests & Resource Nodes
-    for (let gy = 0; gy < state.height; gy++) {
-      for (let gx = 0; gx < state.width; gx++) {
+    for (let gy = y0; gy < y1; gy++) {
+      for (let gx = x0; gx < x1; gx++) {
         const tile = state.tiles[gy * state.width + gx];
+        if (tile === 'ground' || tile === 'road') continue;
         const c = toC(gx + 0.5, gy + 0.5);
 
         if (tile === 'water') {
@@ -784,7 +876,6 @@ export class IsometricBattleRenderer {
           ctx.stroke();
           ctx.globalAlpha = 1;
         } else if (tile === 'river_ford') {
-          // Shallow fordable river crossing: turquoise water + gravel bar pebbles
           ctx.fillStyle = theme.mudHex;
           ctx.globalAlpha = 0.6;
           ctx.beginPath();
@@ -797,14 +888,12 @@ export class IsometricBattleRenderer {
           ctx.ellipse(c.x, c.y, 28, 14, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          // Stepping gravel & foam ripples
           ctx.fillStyle = 'rgba(224, 242, 254, 0.45)';
           for (let k = 0; k < 4; k++) {
             ctx.fillRect(c.x - 14 + k * 8, c.y - 3 + (k % 2) * 5, 5, 2);
           }
           ctx.globalAlpha = 1;
         } else if (tile === 'bridge') {
-          // River under bridge + timber/stone bridge deck with guardrails
           ctx.fillStyle = '#173852';
           ctx.globalAlpha = 0.9;
           ctx.beginPath();
@@ -812,7 +901,6 @@ export class IsometricBattleRenderer {
           ctx.fill();
           ctx.globalAlpha = 1;
 
-          // Deck planks (isometric diamond)
           ctx.fillStyle = '#7c6244';
           ctx.strokeStyle = '#291e14';
           ctx.lineWidth = 1.6;
@@ -825,7 +913,6 @@ export class IsometricBattleRenderer {
           ctx.fill();
           ctx.stroke();
 
-          // Timber crossbeams
           ctx.strokeStyle = 'rgba(41, 30, 20, 0.55)';
           ctx.lineWidth = 1.2;
           for (let p = -10; p <= 10; p += 5) {
@@ -834,7 +921,6 @@ export class IsometricBattleRenderer {
             ctx.lineTo(c.x + 14 + p, c.y + 7 - p * 0.5);
             ctx.stroke();
           }
-          // Stone parapets
           ctx.strokeStyle = '#9ca3af';
           ctx.lineWidth = 2.4;
           ctx.beginPath();
@@ -844,7 +930,6 @@ export class IsometricBattleRenderer {
           ctx.lineTo(c.x + 24, c.y + 3);
           ctx.stroke();
         } else if (tile === 'sandbags') {
-          // Company of Heroes curved sandbag barricade (directional cover)
           ctx.fillStyle = 'rgba(0,0,0,0.28)';
           ctx.beginPath();
           ctx.ellipse(c.x, c.y + 3, 21, 10, 0, 0, Math.PI * 2);
@@ -860,14 +945,12 @@ export class IsometricBattleRenderer {
             ctx.ellipse(bx, by, 5.5, 3.4, 0, 0, Math.PI * 2);
             ctx.fill();
             ctx.stroke();
-            // Second stacked row
             ctx.beginPath();
             ctx.ellipse(bx, by - 3.2, 4.8, 3.0, 0, 0, Math.PI * 2);
             ctx.fill();
             ctx.stroke();
           }
         } else if (tile === 'trench') {
-          // Dug-in timber-shored foxhole / trench line
           ctx.fillStyle = theme.mudHex;
           ctx.globalAlpha = 0.85;
           ctx.beginPath();
@@ -875,13 +958,11 @@ export class IsometricBattleRenderer {
           ctx.fill();
           ctx.globalAlpha = 1;
 
-          // Deep trench slit
           ctx.fillStyle = '#241c15';
           ctx.beginPath();
           ctx.ellipse(c.x, c.y, 17, 7.5, -0.25, 0, Math.PI * 2);
           ctx.fill();
 
-          // Timber parapet rim
           ctx.strokeStyle = '#6b533b';
           ctx.lineWidth = 2.5;
           ctx.beginPath();
@@ -997,30 +1078,172 @@ export class IsometricBattleRenderer {
 
     ctx.restore();
 
-    // Subtle perimeter outline
-    ctx.beginPath();
-    ctx.moveTo(top.x, top.y);
-    ctx.lineTo(right.x, right.y);
-    ctx.lineTo(bottom.x, bottom.y);
-    ctx.lineTo(left.x, left.y);
-    ctx.closePath();
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
+    if (drawPerimeter) {
+      ctx.beginPath();
+      ctx.moveTo(top.x, top.y);
+      ctx.lineTo(right.x, right.y);
+      ctx.lineTo(bottom.x, bottom.y);
+      ctx.lineTo(left.x, left.y);
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  private bakeSingleTerrain(state: TacticalState): void {
+    const { minIsoX, minIsoY, canvasW, canvasH } = this.terrainBounds;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d')!;
+
+    this.paintTerrainRegion(
+      state,
+      ctx,
+      0,
+      0,
+      state.width,
+      state.height,
+      minIsoX,
+      minIsoY,
+      canvasW,
+      canvasH,
+      (state.config.mapSeed ?? state.config.seed) * 7919 + 1935,
+      true
+    );
 
     this.terrainTexture = Texture.from(canvas);
     this.terrainSprite = new Sprite(this.terrainTexture);
     this.terrainSprite.x = minIsoX;
     this.terrainSprite.y = minIsoY;
     this.terrainLayer.addChild(this.terrainSprite);
-    this.terrainBaked = true;
+  }
+
+  private bakeChunk(state: TacticalState, cx: number, cy: number): TerrainChunk {
+    const x0 = cx * CHUNK_SIZE;
+    const y0 = cy * CHUNK_SIZE;
+    const x1 = Math.min(state.width, x0 + CHUNK_SIZE);
+    const y1 = Math.min(state.height, y0 + CHUNK_SIZE);
+
+    const pad = 48;
+    const topIso = gridToIso(x0, y0);
+    const rightIso = gridToIso(x1, y0);
+    const bottomIso = gridToIso(x1, y1);
+    const leftIso = gridToIso(x0, y1);
+    const minIsoX = Math.floor(Math.min(topIso.x, rightIso.x, bottomIso.x, leftIso.x) - pad);
+    const maxIsoX = Math.ceil(Math.max(topIso.x, rightIso.x, bottomIso.x, leftIso.x) + pad);
+    const minIsoY = Math.floor(Math.min(topIso.y, rightIso.y, bottomIso.y, leftIso.y) - pad);
+    const maxIsoY = Math.ceil(Math.max(topIso.y, rightIso.y, bottomIso.y, leftIso.y) + pad);
+    const canvasW = Math.max(64, maxIsoX - minIsoX);
+    const canvasH = Math.max(64, maxIsoY - minIsoY);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d')!;
+    const baseSeed = (state.config.mapSeed ?? state.config.seed) * 7919 + 1935;
+    const chunkSeed = (baseSeed ^ Math.imul(cx + 17, 374761393) ^ Math.imul(cy + 31, 668265263)) >>> 0;
+
+    this.paintTerrainRegion(state, ctx, x0, y0, x1, y1, minIsoX, minIsoY, canvasW, canvasH, chunkSeed, false);
+
+    const texture = Texture.from(canvas);
+    const sprite = new Sprite(texture);
+    sprite.x = minIsoX;
+    sprite.y = minIsoY;
+    this.terrainLayer.addChild(sprite);
+
+    return {
+      key: `${cx}_${cy}`,
+      cx,
+      cy,
+      texture,
+      sprite,
+      terrainVersion: state.terrainVersion ?? 0,
+      lastUsedFrame: this.frameCount,
+    };
+  }
+
+  private updateTerrainChunks(state: TacticalState, maxNewBakesPerFrame = 2): void {
+    const tVer = state.terrainVersion ?? 0;
+    if (state.width <= 48 && state.height <= 48) {
+      if (tVer !== this.lastTerrainVersion) {
+        this.lastTerrainVersion = tVer;
+        this.clearTerrainCaches();
+        this.bakeSingleTerrain(state);
+      }
+      return;
+    }
+
+    const bounds = this.getVisibleGridBounds();
+    if (!bounds) return;
+
+    const minGx = Math.max(0, Math.floor(bounds.minX) - 4);
+    const maxGx = Math.min(state.width - 1, Math.ceil(bounds.maxX) + 4);
+    const minGy = Math.max(0, Math.floor(bounds.minY) - 4);
+    const maxGy = Math.min(state.height - 1, Math.ceil(bounds.maxY) + 4);
+
+    const minCx = Math.floor(minGx / CHUNK_SIZE);
+    const maxCx = Math.floor(maxGx / CHUNK_SIZE);
+    const minCy = Math.floor(minGy / CHUNK_SIZE);
+    const maxCy = Math.floor(maxGy / CHUNK_SIZE);
+
+    const visibleKeys = new Set<string>();
+    let bakedThisFrame = 0;
+
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = `${cx}_${cy}`;
+        visibleKeys.add(key);
+        const existing = this.terrainChunks.get(key);
+        if (existing) {
+          if (existing.terrainVersion !== tVer && bakedThisFrame < maxNewBakesPerFrame) {
+            this.terrainLayer.removeChild(existing.sprite);
+            existing.sprite.destroy();
+            existing.texture.destroy(true);
+            const rebuilt = this.bakeChunk(state, cx, cy);
+            this.terrainChunks.set(key, rebuilt);
+            bakedThisFrame++;
+          } else {
+            existing.lastUsedFrame = this.frameCount;
+            existing.sprite.visible = true;
+          }
+        } else if (bakedThisFrame < maxNewBakesPerFrame) {
+          const created = this.bakeChunk(state, cx, cy);
+          this.terrainChunks.set(key, created);
+          bakedThisFrame++;
+        }
+      }
+    }
+
+    // Hide offscreen chunks and evict oldest LRU chunks past MAX_CACHED_CHUNKS
+    for (const [key, chunk] of this.terrainChunks) {
+      if (!visibleKeys.has(key)) {
+        chunk.sprite.visible = false;
+      }
+    }
+
+    if (this.terrainChunks.size > MAX_CACHED_CHUNKS) {
+      const evictable = Array.from(this.terrainChunks.values())
+        .filter((c) => !visibleKeys.has(c.key))
+        .sort((a, b) => a.lastUsedFrame - b.lastUsedFrame);
+      while (this.terrainChunks.size > MAX_CACHED_CHUNKS && evictable.length > 0) {
+        const victim = evictable.shift()!;
+        this.terrainLayer.removeChild(victim.sprite);
+        victim.sprite.destroy();
+        victim.texture.destroy(true);
+        this.terrainChunks.delete(victim.key);
+      }
+    }
+    this.lastTerrainVersion = tVer;
   }
 
   /**
-   * Smooth Soft Fog-of-War offscreen canvas texture (1/4 resolution, feathered blur).
-   * Uploaded only when state.fogVersion changes (~5 Hz), replacing 1,600 polygons/frame!
+   * Smooth Soft Fog-of-War offscreen canvas texture.
+   * - 40x40 maps: full-map 1/4-res texture updated only on fogVersion changes.
+   * - 128..512 maps: viewport-aligned 640x384 texture covering only visible tiles (<0.4ms on 512x512!).
    */
-  private initSmoothFogCanvas(): void {
+  private initSmoothFogCanvas(state?: TacticalState): void {
     if (this.fogSprite) {
       this.fogContainer.removeChild(this.fogSprite);
       this.fogSprite.destroy();
@@ -1031,8 +1254,10 @@ export class IsometricBattleRenderer {
       this.fogTexture = null;
     }
 
-    const fw = Math.max(64, Math.ceil(this.terrainBounds.canvasW / FOG_DOWNSAMPLE));
-    const fh = Math.max(64, Math.ceil(this.terrainBounds.canvasH / FOG_DOWNSAMPLE));
+    const isLarge = (state?.width ?? 40) > 48 || (state?.height ?? 40) > 48;
+    const fw = isLarge ? VIEWPORT_FOG_W : Math.max(64, Math.ceil(this.terrainBounds.canvasW / FOG_DOWNSAMPLE));
+    const fh = isLarge ? VIEWPORT_FOG_H : Math.max(64, Math.ceil(this.terrainBounds.canvasH / FOG_DOWNSAMPLE));
+
     const canvas = document.createElement('canvas');
     canvas.width = fw;
     canvas.height = fh;
@@ -1041,51 +1266,133 @@ export class IsometricBattleRenderer {
     this.fogCtx = ctx;
     this.fogTexture = Texture.from(canvas);
     this.fogSprite = new Sprite(this.fogTexture);
-    this.fogSprite.x = this.terrainBounds.minIsoX;
-    this.fogSprite.y = this.terrainBounds.minIsoY;
-    this.fogSprite.scale.set(FOG_DOWNSAMPLE);
+    if (!isLarge) {
+      this.fogSprite.x = this.terrainBounds.minIsoX;
+      this.fogSprite.y = this.terrainBounds.minIsoY;
+      this.fogSprite.scale.set(FOG_DOWNSAMPLE);
+    }
     this.fogContainer.addChild(this.fogSprite);
     this.lastFogVersion = -1;
+    this.lastFogCamKey = '';
   }
 
   private updateSmoothFogCanvas(state: TacticalState): void {
-    if (!this.fogCanvas || !this.fogCtx || !this.fogTexture) return;
-    if (state.fogVersion === this.lastFogVersion) return;
+    if (!this.fogCanvas || !this.fogCtx || !this.fogTexture || !this.fogSprite) return;
+
+    const isLarge = state.width > 48 || state.height > 48;
+    if (!isLarge) {
+      if (state.fogVersion === this.lastFogVersion) return;
+      this.lastFogVersion = state.fogVersion;
+
+      const ctx = this.fogCtx;
+      const fw = this.fogCanvas.width;
+      const fh = this.fogCanvas.height;
+      const inv = 1 / FOG_DOWNSAMPLE;
+      const { minIsoX, minIsoY } = this.terrainBounds;
+
+      ctx.clearRect(0, 0, fw, fh);
+      if (state.cipherRevealTimer > 0) {
+        this.fogTexture.source.update();
+        return;
+      }
+
+      ctx.save();
+      if ('filter' in ctx) ctx.filter = 'blur(3.5px)';
+      const halfW = HALF_TILE_W * inv * 1.15;
+      const halfH = HALF_TILE_H * inv * 1.15;
+
+      ctx.fillStyle = 'rgba(5, 8, 12, 0.44)';
+      ctx.beginPath();
+      for (let gy = 0; gy < state.height; gy++) {
+        for (let gx = 0; gx < state.width; gx++) {
+          if (state.fog[gy * state.width + gx] !== 1) continue;
+          const iso = gridToIso(gx + 0.5, gy + 0.5);
+          const cx = (iso.x - minIsoX) * inv;
+          const cy = (iso.y - minIsoY) * inv;
+          ctx.moveTo(cx, cy - halfH);
+          ctx.lineTo(cx + halfW, cy);
+          ctx.lineTo(cx, cy + halfH);
+          ctx.lineTo(cx - halfW, cy);
+          ctx.closePath();
+        }
+      }
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(4, 6, 10, 0.86)';
+      ctx.beginPath();
+      for (let gy = 0; gy < state.height; gy++) {
+        for (let gx = 0; gx < state.width; gx++) {
+          if (state.fog[gy * state.width + gx] !== 0) continue;
+          const iso = gridToIso(gx + 0.5, gy + 0.5);
+          const cx = (iso.x - minIsoX) * inv;
+          const cy = (iso.y - minIsoY) * inv;
+          ctx.moveTo(cx, cy - halfH);
+          ctx.lineTo(cx + halfW, cy);
+          ctx.lineTo(cx, cy + halfH);
+          ctx.lineTo(cx - halfW, cy);
+          ctx.closePath();
+        }
+      }
+      ctx.fill();
+      ctx.restore();
+      this.fogTexture.source.update();
+      return;
+    }
+
+    // Large map (128..512): viewport-aligned Fog overlay (O(visible tiles) only!)
+    const w = this.mountEl?.clientWidth || 1280;
+    const h = this.mountEl?.clientHeight || 720;
+    const padWorld = 240;
+    const worldMinX = -this.camX / this.camScale - padWorld;
+    const worldMinY = -this.camY / this.camScale - padWorld;
+    const worldW = w / this.camScale + padWorld * 2;
+    const worldH = h / this.camScale + padWorld * 2;
+
+    const camKey = `${Math.round(worldMinX / 96)}_${Math.round(worldMinY / 96)}_${Math.round(this.camScale * 20)}`;
+    if (state.fogVersion === this.lastFogVersion && camKey === this.lastFogCamKey) {
+      return;
+    }
     this.lastFogVersion = state.fogVersion;
+    this.lastFogCamKey = camKey;
 
     const ctx = this.fogCtx;
     const fw = this.fogCanvas.width;
     const fh = this.fogCanvas.height;
-    const inv = 1 / FOG_DOWNSAMPLE;
-    const { minIsoX, minIsoY } = this.terrainBounds;
-
     ctx.clearRect(0, 0, fw, fh);
 
-    // If cipher_reveal is active, entire map is visible (fog clear)
+    this.fogSprite.x = worldMinX;
+    this.fogSprite.y = worldMinY;
+    this.fogSprite.scale.set(worldW / fw, worldH / fh);
+
     if (state.cipherRevealTimer > 0) {
       this.fogTexture.source.update();
       return;
     }
 
+    const bounds = this.getVisibleGridBounds();
+    if (!bounds) return;
+    const minGx = Math.max(0, Math.floor(bounds.minX) - 5);
+    const maxGx = Math.min(state.width - 1, Math.ceil(bounds.maxX) + 5);
+    const minGy = Math.max(0, Math.floor(bounds.minY) - 5);
+    const maxGy = Math.min(state.height - 1, Math.ceil(bounds.maxY) + 5);
+
+    const sx = fw / worldW;
+    const sy = fh / worldH;
+    const halfW = HALF_TILE_W * sx * 1.18;
+    const halfH = HALF_TILE_H * sy * 1.18;
+
     ctx.save();
-    // Apply soft feathered blur when supported
-    if ('filter' in ctx) {
-      ctx.filter = 'blur(3.5px)';
-    }
+    if ('filter' in ctx) ctx.filter = 'blur(2.5px)';
 
-    const halfW = HALF_TILE_W * inv * 1.15;
-    const halfH = HALF_TILE_H * inv * 1.15;
-
-    // Pass 1: Explored shroud (fog === 1)
     ctx.fillStyle = 'rgba(5, 8, 12, 0.44)';
     ctx.beginPath();
-    for (let gy = 0; gy < state.height; gy++) {
-      for (let gx = 0; gx < state.width; gx++) {
-        if (state.fog[gy * state.width + gx] !== 1) continue;
-        // HIGH-03: Half-tile isometric center alignment (gx + 0.5, gy + 0.5)
+    for (let gy = minGy; gy <= maxGy; gy++) {
+      const row = gy * state.width;
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        if (state.fog[row + gx] !== 1) continue;
         const iso = gridToIso(gx + 0.5, gy + 0.5);
-        const cx = (iso.x - minIsoX) * inv;
-        const cy = (iso.y - minIsoY) * inv;
+        const cx = (iso.x - worldMinX) * sx;
+        const cy = (iso.y - worldMinY) * sy;
         ctx.moveTo(cx, cy - halfH);
         ctx.lineTo(cx + halfW, cy);
         ctx.lineTo(cx, cy + halfH);
@@ -1095,15 +1402,15 @@ export class IsometricBattleRenderer {
     }
     ctx.fill();
 
-    // Pass 2: Unexplored deep fog (fog === 0)
     ctx.fillStyle = 'rgba(4, 6, 10, 0.86)';
     ctx.beginPath();
-    for (let gy = 0; gy < state.height; gy++) {
-      for (let gx = 0; gx < state.width; gx++) {
-        if (state.fog[gy * state.width + gx] !== 0) continue;
+    for (let gy = minGy; gy <= maxGy; gy++) {
+      const row = gy * state.width;
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        if (state.fog[row + gx] !== 0) continue;
         const iso = gridToIso(gx + 0.5, gy + 0.5);
-        const cx = (iso.x - minIsoX) * inv;
-        const cy = (iso.y - minIsoY) * inv;
+        const cx = (iso.x - worldMinX) * sx;
+        const cy = (iso.y - worldMinY) * sy;
         ctx.moveTo(cx, cy - halfH);
         ctx.lineTo(cx + halfW, cy);
         ctx.lineTo(cx, cy + halfH);
@@ -1352,21 +1659,38 @@ export class IsometricBattleRenderer {
         const grid = isoToGrid(world.x, world.y);
 
         const hitUnit = this.latestState.units.find(
-          (u) => u.team === 'player' && u.hp > 0 && Math.hypot(u.x - grid.x, u.y - grid.y) <= 1.4
+          (u) =>
+            u.team === 'player' &&
+            (u.ownerSlotId ?? 0) === 0 &&
+            u.hp > 0 &&
+            !u.dead &&
+            Math.hypot(u.x - grid.x, u.y - grid.y) <= 1.4
         );
         if (hitUnit) {
+          this.selectedBridgeId = null;
+          this.callbacks.onSelectBridge?.(null);
           this.callbacks.onSelectEntities([hitUnit.id], null);
           return;
         }
         const hitBld = this.latestState.buildings.find((b) => {
-          if (b.team !== 'player' || b.hp <= 0) return false;
+          if (b.team !== 'player' || (b.ownerSlotId ?? 0) !== 0 || b.hp <= 0) return false;
           const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
           return grid.x >= b.gx - 0.5 && grid.x <= b.gx + fp + 0.5 && grid.y >= b.gy - 0.5 && grid.y <= b.gy + fp + 0.5;
         });
         if (hitBld) {
+          this.selectedBridgeId = null;
+          this.callbacks.onSelectBridge?.(null);
           this.callbacks.onSelectEntities([], hitBld.id);
           return;
         }
+        const hitBridge = this.findBridgeAt(grid.x, grid.y);
+        if (hitBridge) {
+          this.selectedBridgeId = hitBridge.id;
+          this.callbacks.onSelectBridge?.(hitBridge.id);
+          return;
+        }
+        this.selectedBridgeId = null;
+        this.callbacks.onSelectBridge?.(null);
         this.callbacks.onSelectEntities([], null);
       } else {
         const minX = Math.min(this.boxStart.x, this.boxCurrent.x);
@@ -1376,7 +1700,7 @@ export class IsometricBattleRenderer {
 
         const selectedIds: string[] = [];
         for (const u of this.latestState.units) {
-          if (u.team !== 'player' || u.hp <= 0) continue;
+          if (u.team !== 'player' || (u.ownerSlotId ?? 0) !== 0 || u.hp <= 0 || u.dead) continue;
           const iso = gridToIso(u.x, u.y);
           const sx = iso.x * this.camScale + this.camX;
           const sy = iso.y * this.camScale + this.camY;
@@ -1384,6 +1708,8 @@ export class IsometricBattleRenderer {
             selectedIds.push(u.id);
           }
         }
+        this.selectedBridgeId = null;
+        this.callbacks.onSelectBridge?.(null);
         this.callbacks.onSelectEntities(selectedIds, null);
       }
     };
@@ -1429,10 +1755,28 @@ export class IsometricBattleRenderer {
     );
   }
 
+  private findBridgeAt(gx: number, gy: number): TacticalBridge | null {
+    const st = this.latestState;
+    if (!st || !st.bridges || st.bridges.length === 0) return null;
+    for (const br of st.bridges) {
+      for (const t of br.tiles) {
+        if (Math.abs(gx - (t.x + 0.5)) <= 0.9 && Math.abs(gy - (t.y + 0.5)) <= 0.9) {
+          return br;
+        }
+      }
+    }
+    return null;
+  }
+
   private handleOrderClick(gx: number, gy: number, attackMove: boolean): void {
     if (!this.latestState) return;
+    const humanIdentity = {
+      team: 'player' as const,
+      ownerSlotId: 0,
+      allianceTeam: this.latestState.slots?.[0]?.allianceTeam ?? 1,
+    };
     const enemyUnit = this.latestState.units.find((u) => {
-      if (u.team !== 'enemy' || u.hp <= 0) return false;
+      if (u.hp <= 0 || u.dead || !areEntitiesHostile(humanIdentity, u)) return false;
       const ux = Math.max(0, Math.min(this.latestState!.width - 1, Math.round(u.x)));
       const uy = Math.max(0, Math.min(this.latestState!.height - 1, Math.round(u.y)));
       if (this.latestState!.cipherRevealTimer <= 0 && this.latestState!.fog[uy * this.latestState!.width + ux] !== 2) {
@@ -1445,7 +1789,7 @@ export class IsometricBattleRenderer {
       return;
     }
     const enemyBld = this.latestState.buildings.find((b) => {
-      if (b.team !== 'enemy' || b.hp <= 0) return false;
+      if (b.hp <= 0 || !areEntitiesHostile(humanIdentity, b)) return false;
       const fogVal = this.latestState!.fog[Math.min(this.latestState!.fog.length - 1, b.gy * this.latestState!.width + b.gx)];
       if (this.latestState!.cipherRevealTimer <= 0 && fogVal === 0) return false;
       const fp = BUILDING_BLUEPRINTS[b.kind].footprint;
@@ -1453,6 +1797,12 @@ export class IsometricBattleRenderer {
     });
     if (enemyBld) {
       this.callbacks.onRightClickEnemy(enemyBld.id);
+      return;
+    }
+    // Check right-click on a bridge (destroyed -> repair with infantry; intact -> cross unless Shift+attackMove / explicit bridge target)
+    const hitBridge = this.findBridgeAt(gx, gy);
+    if (hitBridge && (hitBridge.state !== 'intact' || attackMove) && this.callbacks.onRightClickBridge) {
+      this.callbacks.onRightClickBridge(hitBridge.id);
       return;
     }
     this.callbacks.onRightClickGround(gx, gy, attackMove);
@@ -1487,7 +1837,17 @@ export class IsometricBattleRenderer {
     const resolved = this.resolveBuildingTexture(factionId, kind);
     if (resolved && node.textureKey !== resolved.key) {
       const targetW =
-        kind === 'hq' ? 118 : kind === 'bunker' ? 66 : kind === 'supply_depot' ? 74 : 108;
+        kind === 'hq'
+          ? 118
+          : kind === 'airfield'
+            ? 122
+            : kind === 'naval_pier'
+              ? 114
+              : kind === 'bunker'
+                ? 66
+                : kind === 'supply_depot'
+                  ? 74
+                  : 108;
       if (!node.sprite) {
         const sp = new Sprite(resolved.tex);
         sp.anchor.set(0.5, 0.72);
@@ -1549,12 +1909,119 @@ export class IsometricBattleRenderer {
     return node;
   }
 
+  private resolveSlotColorHex(
+    state: TacticalState,
+    ownerSlotId: number | undefined,
+    factionId: FactionId,
+    team: 'player' | 'enemy'
+  ): number {
+    if (this.colorblindPalette) {
+      return team === 'player' ? 0x0ea5e9 : 0xf97316;
+    }
+    if (typeof ownerSlotId === 'number' && state.slots?.[ownerSlotId]?.color) {
+      return parseInt(state.slots[ownerSlotId].color.replace('#', ''), 16);
+    }
+    const facCol = FACTIONS[factionId]?.color;
+    if (facCol) return parseInt(facCol.replace('#', ''), 16);
+    return team === 'player' ? 0x38bdf8 : 0xef4444;
+  }
+
+  private renderBridges(
+    state: TacticalState,
+    inView: (gx: number, gy: number) => boolean
+  ): void {
+    this.bridgeLayer.clear();
+    if (!state.bridges || state.bridges.length === 0) return;
+
+    for (const br of state.bridges) {
+      const center = getBridgeCenter(br);
+      if (!inView(center.x, center.y)) continue;
+
+      const isSelected = this.selectedBridgeId === br.id;
+      const cIso = gridToIso(center.x, center.y);
+
+      if (br.state === 'destroyed') {
+        // Submerged debris ripples + broken stone piers on both ends + warning ring
+        for (const t of br.tiles) {
+          const ti = gridToIso(t.x + 0.5, t.y + 0.5);
+          this.bridgeLayer
+            .ellipse(ti.x, ti.y, 18, 9)
+            .stroke({ color: 0x94a3b8, width: 1.2, alpha: 0.45 });
+          this.bridgeLayer
+            .rect(ti.x - 6, ti.y - 3, 5, 3)
+            .fill({ color: 0x475569, alpha: 0.72 });
+          this.bridgeLayer
+            .rect(ti.x + 3, ti.y + 1, 4, 3)
+            .fill({ color: 0x64748b, alpha: 0.65 });
+        }
+        for (const bank of br.bankTiles) {
+          const bi = gridToIso(bank.x, bank.y);
+          this.bridgeLayer
+            .poly([bi.x - 10, bi.y, bi.x, bi.y - 6, bi.x + 10, bi.y, bi.x, bi.y + 6])
+            .fill({ color: 0x57534e, alpha: 0.92 })
+            .stroke({ color: 0x1c1917, width: 1.4 });
+        }
+        this.bridgeLayer
+          .ellipse(cIso.x, cIso.y, isSelected ? 42 : 34, isSelected ? 21 : 17)
+          .stroke({ color: isSelected ? 0xfef08a : 0xef4444, width: isSelected ? 2.6 : 1.8, alpha: 0.85 });
+      } else if (br.state === 'repairing') {
+        // Timber scaffolding planks across gap + amber/teal repair bar
+        for (const t of br.tiles) {
+          const ti = gridToIso(t.x + 0.5, t.y + 0.5);
+          this.bridgeLayer
+            .poly([ti.x, ti.y - 12, ti.x + 22, ti.y, ti.x, ti.y + 12, ti.x - 22, ti.y])
+            .fill({ color: 0xb45309, alpha: 0.52 })
+            .stroke({ color: 0xf59e0b, width: 1.6, alpha: 0.9 });
+        }
+        this.bridgeLayer
+          .rect(cIso.x - 26, cIso.y - 26, 52, 7)
+          .fill({ color: 0x111111, alpha: 0.9 });
+        this.bridgeLayer
+          .rect(cIso.x - 25, cIso.y - 25, 50 * Math.max(0, Math.min(1, br.repairProgress)), 5)
+          .fill(0x14b8a6);
+      } else {
+        // Intact / Damaged steel truss rails + fracture cracks + HP bar when damaged/selected
+        const hpFrac = Math.max(0, br.hp / br.maxHp);
+        for (const t of br.tiles) {
+          const ti = gridToIso(t.x + 0.5, t.y + 0.5);
+          this.bridgeLayer
+            .moveTo(ti.x - 22, ti.y - 2)
+            .lineTo(ti.x, ti.y - 13)
+            .moveTo(ti.x, ti.y + 13)
+            .lineTo(ti.x + 22, ti.y + 2)
+            .stroke({ color: hpFrac < 0.5 ? 0xf97316 : 0xcbd5e1, width: 2.0, alpha: 0.8 });
+          if (hpFrac < 0.65) {
+            this.bridgeLayer
+              .moveTo(ti.x - 10, ti.y - 3)
+              .lineTo(ti.x + 2, ti.y + 1)
+              .lineTo(ti.x + 9, ti.y - 4)
+              .stroke({ color: 0x0f172a, width: 1.8, alpha: 0.88 });
+          }
+        }
+        if (isSelected) {
+          this.bridgeLayer
+            .ellipse(cIso.x, cIso.y, 40, 20)
+            .stroke({ color: 0xfef08a, width: 2.4, alpha: 0.9 });
+        }
+        if (hpFrac < 0.995 || isSelected) {
+          this.bridgeLayer
+            .rect(cIso.x - 26, cIso.y - 28, 52, 6)
+            .fill({ color: 0x111111, alpha: 0.9 });
+          this.bridgeLayer
+            .rect(cIso.x - 25, cIso.y - 27, 50 * hpFrac, 4)
+            .fill(hpFrac < 0.35 ? 0xef4444 : hpFrac < 0.7 ? 0xf59e0b : 0x22c55e);
+        }
+      }
+    }
+  }
+
   public render(state: TacticalState, dt = 0.016): void {
     if (this.destroyed || !this.initialized) return;
+    this.frameCount++;
     this.latestState = state;
     if (!this.terrainBaked) {
-      this.bakeCoHTerrain(state);
-      this.initSmoothFogCanvas();
+      this.initTerrain(state);
+      this.initSmoothFogCanvas(state);
     }
 
     const safeDt = Math.min(0.05, Math.max(0.001, dt));
@@ -1598,6 +2065,22 @@ export class IsometricBattleRenderer {
     const shakeY = shakeMag > 0.1 ? (Math.random() - 0.5) * 2 * shakeMag : 0;
     this.applyCamera(shakeX, shakeY);
 
+    // Stream visible 32x32 terrain chunks & rebake dirty bridge chunks
+    this.updateTerrainChunks(state, 2);
+
+    // Camera frustum bounds with 6-tile margin for zero-lag culling on 512x512 maps
+    const vis = this.getVisibleGridBounds();
+    const padTiles = 6;
+    const inView = (gx: number, gy: number): boolean =>
+      !vis ||
+      (gx >= vis.minX - padTiles &&
+        gx <= vis.maxX + padTiles &&
+        gy >= vis.minY - padTiles &&
+        gy <= vis.maxY + padTiles);
+
+    // 0. Destructible & Repairable Bridges Overlay
+    this.renderBridges(state, inView);
+
     // 1. Ground Blast Craters, Scorch Decals & Subtle Tank Tread Tracks
     this.decalLayer.clear();
     const maxCraters = this.quality === 'high' ? 64 : this.quality === 'medium' ? 24 : 0;
@@ -1605,6 +2088,7 @@ export class IsometricBattleRenderer {
       const startIdx = Math.max(0, state.scorchDecals.length - maxCraters);
       for (let i = startIdx; i < state.scorchDecals.length; i++) {
         const d = state.scorchDecals[i];
+        if (!inView(d.x, d.y)) continue;
         const iso = gridToIso(d.x, d.y);
         const rx = d.radius * 22;
         const ry = d.radius * 11;
@@ -1614,6 +2098,7 @@ export class IsometricBattleRenderer {
     }
     if (this.quality !== 'low' && state.treadTracks.length > 0) {
       for (const tr of state.treadTracks) {
+        if (!inView(tr.x, tr.y)) continue;
         const iso = gridToIso(tr.x, tr.y);
         this.decalLayer.ellipse(iso.x - 4, iso.y + 1, 3.2, 1.5).fill({ color: 0x1c1712, alpha: tr.alpha });
         this.decalLayer.ellipse(iso.x + 4, iso.y - 1, 3.2, 1.5).fill({ color: 0x1c1712, alpha: tr.alpha });
@@ -1882,25 +2367,23 @@ export class IsometricBattleRenderer {
       }
     }
 
-    // 4. Pooled Depth-Sorted Isometric Buildings & Units (CRIT-01 zero-leak)
-    const playerColor = parseInt(FACTIONS[state.config.playerFaction].color.replace('#', ''), 16);
-    const enemyColor = parseInt(FACTIONS[state.config.enemyFaction].color.replace('#', ''), 16);
-
+    // 4. Pooled Depth-Sorted Isometric Buildings & Units (CRIT-01 zero-leak + Camera-Frustum Culled!)
     const activeBldIds = new Set<string>();
     for (const b of state.buildings) {
       if (b.hp <= 0) continue;
-      const fogVal = state.fog[Math.min(state.fog.length - 1, b.gy * state.width + b.gx)];
-      const visible = b.team === 'player' || state.cipherRevealTimer > 0 || fogVal > 0;
       activeBldIds.add(b.id);
+      const fogVal = state.fog[Math.min(state.fog.length - 1, b.gy * state.width + b.gx)];
+      const fogVisible = b.team === 'player' || state.cipherRevealTimer > 0 || fogVal > 0;
+      const bc = getBuildingCenter(b);
+      const visible = fogVisible && inView(bc.x, bc.y);
 
       const node = this.getOrCreateBuildingNode(b.id, b.kind, b.factionId);
       node.container.visible = visible;
       if (!visible) continue;
 
       const bp = BUILDING_BLUEPRINTS[b.kind];
-      const bc = getBuildingCenter(b);
       const iso = gridToIso(bc.x, bc.y);
-      const col = b.team === 'player' ? playerColor : enemyColor;
+      const col = this.resolveSlotColorHex(state, b.ownerSlotId, b.factionId, b.team);
 
       node.container.x = iso.x;
       node.container.y = iso.y;
@@ -1915,7 +2398,17 @@ export class IsometricBattleRenderer {
       }
 
       const targetW =
-        b.kind === 'hq' ? 118 : b.kind === 'bunker' ? 66 : b.kind === 'supply_depot' ? 74 : 108;
+        b.kind === 'hq'
+          ? 118
+          : b.kind === 'airfield'
+            ? 122
+            : b.kind === 'naval_pier'
+              ? 114
+              : b.kind === 'bunker'
+                ? 66
+                : b.kind === 'supply_depot'
+                  ? 74
+                  : 108;
 
       if (node.sprite) {
         node.sprite.alpha = b.buildProgress < 1 ? 0.4 + b.buildProgress * 0.55 : 1;
@@ -1988,46 +2481,56 @@ export class IsometricBattleRenderer {
     const activeUnitIds = new Set<string>();
     for (const u of state.units) {
       if (u.hp <= 0 || u.dead) continue;
+      activeUnitIds.add(u.id);
       const ugx = Math.max(0, Math.min(state.width - 1, Math.round(u.x)));
       const ugy = Math.max(0, Math.min(state.height - 1, Math.round(u.y)));
-      const visible =
+      const fogVisible =
         u.team === 'player' || state.cipherRevealTimer > 0 || state.fog[ugy * state.width + ugx] === 2;
-      activeUnitIds.add(u.id);
+      const visible = fogVisible && inView(u.x, u.y);
 
       const node = this.getOrCreateUnitNode(u.id, u.kind, u.factionId);
       node.container.visible = visible;
       if (!visible) continue;
 
       const iso = gridToIso(u.x, u.y);
-      const col = this.colorblindPalette
-        ? u.team === 'player'
-          ? teamPlayerHex
-          : teamEnemyHex
-        : u.team === 'player'
-          ? playerColor
-          : enemyColor;
-      const isAir = u.kind === 'air_recon';
+      const col = this.resolveSlotColorHex(state, u.ownerSlotId, u.factionId, u.team);
+      const isAir = u.kind === 'air_recon' || u.kind === 'fighter' || u.kind === 'dive_bomber';
+      const isNaval = u.kind === 'gunboat' || u.kind === 'monitor';
+      const heading = u.smoothHeading ?? u.facing;
 
       const isMoving = u.path.length > 0;
       const bobY = isAir
-        ? -26 + Math.sin(state.elapsedSec * 3.2 + u.moveBobPhase) * 3.5
-        : isMoving
-          ? -Math.abs(Math.sin(u.moveBobPhase)) * (u.kind === 'infantry' ? 2.6 : 1.1)
-          : 0;
+        ? -28 + Math.sin(state.elapsedSec * 3.2 + u.moveBobPhase) * 3.5
+        : isNaval
+          ? Math.sin(state.elapsedSec * 2.4 + u.moveBobPhase) * 1.4
+          : isMoving
+            ? -Math.abs(Math.sin(u.moveBobPhase)) * (u.kind === 'infantry' ? 2.6 : 1.1)
+            : 0;
       const recoilPx = u.recoilTimer > 0 ? Math.sin((u.recoilTimer / 0.2) * Math.PI) * 3.5 : 0;
-      const recoilX = -Math.cos(u.facing) * recoilPx;
-      const recoilY = -Math.sin(u.facing) * recoilPx * 0.5;
+      const recoilX = -Math.cos(heading) * recoilPx;
+      const recoilY = -Math.sin(heading) * recoilPx * 0.5;
 
       node.container.x = iso.x;
       node.container.y = iso.y;
       node.container.zIndex = isoDepthKey(u.x, u.y) + (isAir ? 40 : 0.4);
 
-      // Ground shadow, faction hull ring & selection ring
-      const shadowRx = u.kind === 'medium_tank' || u.kind === 'artillery' ? 24 : 18;
+      // Ground shadow / naval wake, faction hull ring & selection ring
+      const shadowRx =
+        u.kind === 'monitor'
+          ? 27
+          : u.kind === 'medium_tank' || u.kind === 'artillery' || u.kind === 'gunboat'
+            ? 24
+            : 18;
       node.baseG.clear();
-      node.baseG.ellipse(0, 4, shadowRx, shadowRx * 0.48).fill({ color: 0x000000, alpha: isAir ? 0.22 : 0.36 });
-      // Subtle faction ground ring
-      node.baseG.ellipse(0, 3, shadowRx - 2, (shadowRx - 2) * 0.48).stroke({ color: col, width: 1.4, alpha: 0.55 });
+      if (isNaval) {
+        const wakePulse = 1 + Math.sin(state.elapsedSec * 4 + u.moveBobPhase) * 0.08;
+        node.baseG
+          .ellipse(0, 5, shadowRx * wakePulse, shadowRx * 0.48 * wakePulse)
+          .stroke({ color: 0xbae6fd, width: 1.5, alpha: isMoving ? 0.55 : 0.3 });
+      }
+      node.baseG.ellipse(0, 4, shadowRx, shadowRx * 0.48).fill({ color: 0x000000, alpha: isAir ? 0.22 : 0.34 });
+      // Distinct per-slot faction hull ring
+      node.baseG.ellipse(0, 3, shadowRx - 2, (shadowRx - 2) * 0.48).stroke({ color: col, width: 1.7, alpha: 0.72 });
       if (u.selected) {
         const selCol =
           u.stance === 'hold'
@@ -2043,21 +2546,23 @@ export class IsometricBattleRenderer {
       }
 
       const targetW =
-        u.kind === 'medium_tank'
-          ? 74
-          : u.kind === 'air_recon'
-            ? 70
-            : u.kind === 'artillery'
-              ? 68
-              : u.kind === 'mechanized'
-                ? 66
-                : u.kind === 'anti_tank'
-                  ? 56
-                  : 58;
+        u.kind === 'monitor'
+          ? 80
+          : u.kind === 'medium_tank' || u.kind === 'dive_bomber'
+            ? 74
+            : u.kind === 'air_recon' || u.kind === 'fighter' || u.kind === 'gunboat'
+              ? 70
+              : u.kind === 'artillery'
+                ? 68
+                : u.kind === 'mechanized'
+                  ? 66
+                  : u.kind === 'anti_tank'
+                    ? 56
+                    : 58;
 
       if (node.sprite) {
         const s = targetW / Math.max(1, node.sprite.texture.width);
-        const isoDx = Math.cos(u.facing) - Math.sin(u.facing);
+        const isoDx = Math.cos(heading) - Math.sin(heading);
         node.sprite.scale.set(isoDx < 0 ? -s : s, s);
         node.sprite.x = recoilX;
         node.sprite.y = bobY + recoilY;
@@ -2066,11 +2571,11 @@ export class IsometricBattleRenderer {
         node.fallbackG.circle(recoilX, -8 + bobY, 10).fill(col).stroke({ color: 0x111111, width: 1.5 });
       }
 
-      // Spinning aircraft propeller blur on air_recon
+      // Spinning aircraft propeller blur on all Air units
       node.propG.clear();
       if (isAir) {
         const propAngle = state.elapsedSec * 28 + u.moveBobPhase;
-        const isoDx = Math.cos(u.facing) - Math.sin(u.facing);
+        const isoDx = Math.cos(heading) - Math.sin(heading);
         const noseX = (isoDx < 0 ? -18 : 18) + recoilX;
         const noseY = -20 + bobY;
         const px = Math.cos(propAngle) * 7;
@@ -2083,7 +2588,7 @@ export class IsometricBattleRenderer {
       }
 
       // Faction pennant, Health bar, Suppression bar & Cover Shield
-      const barY = isAir ? -56 : u.kind === 'medium_tank' || u.kind === 'artillery' ? -40 : -34;
+      const barY = isAir ? -56 : u.kind === 'medium_tank' || u.kind === 'artillery' || u.kind === 'monitor' ? -40 : -34;
       const hpPct = Math.max(0, u.hp / u.maxHp);
       const showUnitBar =
         this.healthBarMode === 'always' ||
@@ -2139,10 +2644,11 @@ export class IsometricBattleRenderer {
       }
     }
 
-    // 5. Projectiles, Muzzle Flashes, Shockwaves & Explosions
+    // 5. Projectiles, Muzzle Flashes, Shockwaves & Explosions (frustum culled)
     this.fxLayer.clear();
 
     for (const mf of state.muzzleFlashes) {
+      if (!inView(mf.x, mf.y)) continue;
       const iso = gridToIso(mf.x, mf.y);
       const ratio = mf.life / mf.maxLife;
       const r = 8 * mf.size * ratio;
@@ -2151,6 +2657,7 @@ export class IsometricBattleRenderer {
     }
 
     for (const p of state.projectiles) {
+      if (!inView(p.x, p.y) && !inView(p.targetX, p.targetY)) continue;
       const totalDist = Math.max(0.01, Math.hypot(p.targetX - p.fromX, p.targetY - p.fromY));
       const curDist = Math.hypot(p.x - p.fromX, p.y - p.fromY);
       const t = Math.min(1, curDist / totalDist);
@@ -2161,18 +2668,19 @@ export class IsometricBattleRenderer {
       const dx = cur.x - from.x;
       const dy = cur.y - from.y;
       const len = Math.max(1, Math.hypot(dx, dy));
-      const tailLen = p.isArcing ? 18 : p.weaponKind === 'medium_tank' ? 22 : 14;
+      const tailLen = p.isArcing ? 18 : p.weaponKind === 'medium_tank' || p.weaponKind === 'monitor' ? 22 : 14;
       const tx = cur.x - (dx / len) * Math.min(len, tailLen);
       const ty = cur.y - (dy / len) * Math.min(len, tailLen);
 
       this.fxLayer
         .moveTo(tx, ty - 12 - arcLift * 0.85)
         .lineTo(cur.x, cur.y - 12 - arcLift)
-        .stroke({ color: p.color, width: p.isArcing ? 3.2 : p.weaponKind === 'medium_tank' ? 2.8 : 2, alpha: 0.9 });
+        .stroke({ color: p.color, width: p.isArcing ? 3.2 : p.weaponKind === 'medium_tank' || p.weaponKind === 'monitor' ? 2.8 : 2, alpha: 0.9 });
       this.fxLayer.circle(cur.x, cur.y - 12 - arcLift, p.isArcing ? 3.6 : 2.2).fill(0xffffff);
     }
 
     for (const pt of state.particles) {
+      if (!inView(pt.x, pt.y)) continue;
       const iso = gridToIso(pt.x, pt.y);
       const alpha = Math.max(0, pt.life / pt.maxLife);
       const r = Math.max(4, pt.radius * 22);
@@ -2355,8 +2863,7 @@ export class IsometricBattleRenderer {
     this.calloutNodes.clear();
 
     try {
-      this.terrainTexture?.destroy(true);
-      this.terrainTexture = null;
+      this.clearTerrainCaches();
       this.fogTexture?.destroy(true);
       this.fogTexture = null;
       this.fogCanvas = null;

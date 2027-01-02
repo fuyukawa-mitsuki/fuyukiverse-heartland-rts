@@ -6,6 +6,8 @@ import {
   BRIGADES_PER_DIVISION,
   autoAssignTheaters,
   buildInProvince,
+  buildStrategicAirWing,
+  buildStrategicFleet,
   computeFactionUpkeep,
   consolidateProvinceArmies,
   declareWarWithBlocCallToArms,
@@ -16,13 +18,17 @@ import {
   getRelation,
   isProvinceCore,
   orderArmyMove,
+  orderFleetMove,
   pacifyProvince,
   performDiplomacyAction,
   recruitBrigade,
   recruitDivision,
   reinforceArmy,
+  setAirWingMission,
+  setFleetMission,
   startResearch,
 } from './strategicEngine';
+import { getProvincesWithinHops, isCoastalProvince } from './autoResolve';
 
 export type StrategicAiDifficulty = 'recruit' | 'commander' | 'marshal';
 
@@ -586,6 +592,101 @@ export function runStrategicAI(
         if (unrestTarget && unrestTarget.id !== army.provinceId) {
           orderArmyMove(state, army.id, unrestTarget.id);
         }
+      }
+    }
+  }
+
+  // Autonomous Strategic Naval Fleet & Air Wing operations (every 4 campaign days)
+  if (Math.floor(state.day) % 4 === 0) {
+    runAiNavalAndAirOperations(state, ownedByFaction);
+  }
+}
+
+function runAiNavalAndAirOperations(
+  state: StrategicState,
+  ownedByFaction: Map<FactionId, ProvinceState[]>
+): void {
+  // 1. Naval Fleet Blockade / Shore Bombardment deployment
+  if (state.fleets) {
+    for (const fl of state.fleets) {
+      if (fl.factionId === state.playerFaction || fl.vessels <= 0 || fl.targetProvinceId) continue;
+      const tpl = PROVINCE_BY_ID.get(fl.provinceId);
+      if (!tpl) continue;
+      // Check if an adjacent sea-link leads to a hostile coastal province -> blockade or bombard it!
+      const hostileSeaTarget = tpl.seaLinks.find((sid) => {
+        const sp = state.provinces[sid];
+        return sp && getRelation(state, fl.factionId, sp.owner) === 'war';
+      });
+      if (hostileSeaTarget) {
+        setFleetMission(state, fl.id, fl.vessels >= 25 ? 'blockade' : 'shore_bombardment', true);
+        if (fl.vessels >= 20 && fl.hp >= 55) {
+          orderFleetMove(state, fl.id, hostileSeaTarget);
+        }
+      } else {
+        const curOwner = state.provinces[fl.provinceId]?.owner;
+        if (curOwner && getRelation(state, fl.factionId, curOwner) === 'war') {
+          setFleetMission(state, fl.id, 'blockade', true);
+        } else {
+          setFleetMission(state, fl.id, 'patrol', true);
+        }
+      }
+    }
+  }
+
+  // 2. Strategic Air Wing mission assignment (CAS / Air Superiority / Strategic Bombing)
+  if (state.airWings) {
+    for (const w of state.airWings) {
+      if (w.factionId === state.playerFaction || w.strength <= 15) continue;
+      const reach = getProvincesWithinHops(w.baseProvinceId, w.rangeHops || 3);
+      let hostileTarget: string | null = null;
+      for (const pid of reach) {
+        const p = state.provinces[pid];
+        if (p && getRelation(state, w.factionId, p.owner) === 'war') {
+          hostileTarget = pid;
+          break;
+        }
+      }
+      if (hostileTarget) {
+        const desired =
+          w.bombers >= w.fighters && w.strength >= 55
+            ? Math.floor(state.day) % 8 === 0
+              ? 'strategic_bombing'
+              : 'cas'
+            : 'air_superiority';
+        setAirWingMission(state, w.id, desired, desired === 'strategic_bombing' ? hostileTarget : null);
+      } else if (w.strength < 85) {
+        setAirWingMission(state, w.id, 'standby');
+      } else {
+        setAirWingMission(state, w.id, 'air_superiority');
+      }
+    }
+  }
+
+  // 3. Commission replacement vessels or squadrons when economy is healthy (max 1 per pulse globally)
+  let builtThisPulse = 0;
+  for (const fid of ALL_FACTION_IDS) {
+    if (builtThisPulse >= 1) break;
+    if (fid === state.playerFaction) continue;
+    const fac = state.factions[fid];
+    if (!fac || fac.lastUpkeep?.inDeficit || fac.lastUpkeep?.oilDeficit) continue;
+    if (fac.resources.industry < 340 || fac.resources.oil < 160) continue;
+
+    const owned = ownedByFaction.get(fid) ?? [];
+    const myFleets = (state.fleets ?? []).filter((fl) => fl.factionId === fid);
+    const totalShips = myFleets.reduce((s, fl) => s + fl.vessels, 0);
+    const myWings = (state.airWings ?? []).filter((w) => w.factionId === fid);
+
+    if (myWings.length < 2) {
+      const airProv = owned.find((p) => p.hasAirbase || p.id === FACTIONS[fid]?.capitalId);
+      if (airProv && buildStrategicAirWing(state, fid, airProv.id, 'mixed')) {
+        builtThisPulse++;
+        continue;
+      }
+    }
+    if (totalShips < 30 && (FACTIONS[fid]?.military.navyVessels ?? 0) >= 8) {
+      const port = owned.find((p) => isCoastalProvince(p.id));
+      if (port && buildStrategicFleet(state, fid, port.id)) {
+        builtThisPulse++;
       }
     }
   }

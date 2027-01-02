@@ -67,28 +67,28 @@ describe('Annihilation Mode — Victory Conditions Engine', () => {
     expect(state.playerTickets).toBe(1000);
     expect(state.enemyTickets).toBe(1000);
 
-    // 2-1 majority (diff = 1) => 2.0 VP/s drain on enemy
+    // 2-1 majority (diff = 1) => 1.2 VP/s CoH deliberate drain on enemy
     state.victoryPoints[2].owner = 'player';
     state.victoryPoints[2].captureProgress = 100;
     tickTactical(state, 0.1);
-    expect(state.vpBleedRateEnemy).toBeCloseTo(2.0, 5);
-    expect(state.enemyTickets).toBeCloseTo(999.8, 3);
+    expect(state.vpBleedRateEnemy).toBeCloseTo(1.2, 5);
+    expect(state.enemyTickets).toBeCloseTo(999.88, 3);
 
-    // 2-0 (diff = 2) => 4.2 VP/s
+    // 2-0 (diff = 2) => 2.5 VP/s
     state.victoryPoints[1].owner = null;
     state.victoryPoints[1].captureProgress = 0;
     const before2 = state.enemyTickets;
     tickTactical(state, 0.1);
-    expect(state.vpBleedRateEnemy).toBeCloseTo(4.2, 5);
-    expect(before2 - state.enemyTickets).toBeCloseTo(0.42, 3);
+    expect(state.vpBleedRateEnemy).toBeCloseTo(2.5, 5);
+    expect(before2 - state.enemyTickets).toBeCloseTo(0.25, 3);
 
-    // 3-0 (all 3 towers) => 7.5 VP/s faster bleed, NOT an instant win!
+    // 3-0 (all 3 towers) => 4.5 VP/s faster bleed, NOT an instant win!
     state.victoryPoints[1].owner = 'player';
     state.victoryPoints[1].captureProgress = 100;
     const before3 = state.enemyTickets;
     tickTactical(state, 0.1);
-    expect(state.vpBleedRateEnemy).toBeCloseTo(7.5, 5);
-    expect(before3 - state.enemyTickets).toBeCloseTo(0.75, 3);
+    expect(state.vpBleedRateEnemy).toBeCloseTo(4.5, 5);
+    expect(before3 - state.enemyTickets).toBeCloseTo(0.45, 3);
     expect(state.winner).toBeNull();
 
     // Destroying enemy HQ alone while enemy barracks/units survive does NOT end Victory Tower mode

@@ -1,6 +1,11 @@
 import { BilingualText } from './i18n';
 import { BlocId, FACTIONS, FactionId } from './factions';
-import { BuildingKind, UnitKind } from '../engine/tactical/tacticalTypes';
+import {
+  BuildingKind,
+  CoreBuildingKind,
+  CoreUnitKind,
+  UnitKind,
+} from '../engine/tactical/tacticalTypes';
 
 export const MAJOR_ART_FACTIONS = [
   'DEU',
@@ -17,7 +22,7 @@ export type MajorArtFactionId = (typeof MAJOR_ART_FACTIONS)[number];
 export type FactionArtSetId = MajorArtFactionId | 'universal';
 export type FactionArtStage = 'stage1_stylized' | 'stage2_bespoke_2k';
 
-export const BUILDING_SPRITE_SLUGS: Record<BuildingKind, string> = {
+export const BUILDING_SPRITE_SLUGS: Record<CoreBuildingKind, string> = {
   hq: 'hq',
   barracks: 'barracks',
   armor_foundry: 'foundry',
@@ -26,13 +31,25 @@ export const BUILDING_SPRITE_SLUGS: Record<BuildingKind, string> = {
   supply_depot: 'depot',
 };
 
-export const UNIT_SPRITE_SLUGS: Record<UnitKind, string> = {
+export const UNIT_SPRITE_SLUGS: Record<CoreUnitKind, string> = {
   infantry: 'infantry',
   anti_tank: 'anti_tank',
   mechanized: 'mechanized',
   medium_tank: 'tank',
   artillery: 'artillery',
   air_recon: 'air',
+};
+
+export const NAVAL_AIR_BUILDING_SLUGS: Partial<Record<BuildingKind, string>> = {
+  naval_pier: 'naval_pier',
+  airfield: 'airfield',
+};
+
+export const NAVAL_AIR_UNIT_SLUGS: Partial<Record<UnitKind, string>> = {
+  gunboat: 'gunboat',
+  monitor: 'monitor',
+  fighter: 'fighter',
+  dive_bomber: 'dive_bomber',
 };
 
 export interface FactionArtMetadata {
@@ -42,8 +59,8 @@ export interface FactionArtMetadata {
   kitBadge: BilingualText;
   paletteHex: string;
   accentHex: string;
-  unitLabels: Record<UnitKind, BilingualText>;
-  buildingLabels: Record<BuildingKind, BilingualText>;
+  unitLabels: Record<CoreUnitKind, BilingualText>;
+  buildingLabels: Record<CoreBuildingKind, BilingualText>;
 }
 
 /**
@@ -349,23 +366,31 @@ export function resolveFactionArtSet(factionId: FactionId): FactionArtSetId {
 }
 
 export function getUniversalBuildingSpriteUrl(kind: BuildingKind): string {
-  return `./sprites/bld_${BUILDING_SPRITE_SLUGS[kind]}.png`;
+  const navalAirSlug = NAVAL_AIR_BUILDING_SLUGS[kind];
+  if (navalAirSlug) return `./sprites/bld_${navalAirSlug}.png`;
+  return `./sprites/bld_${BUILDING_SPRITE_SLUGS[kind as CoreBuildingKind]}.png`;
 }
 
 export function getUniversalUnitSpriteUrl(kind: UnitKind): string {
-  return `./sprites/unit_${UNIT_SPRITE_SLUGS[kind]}.png`;
+  const navalAirSlug = NAVAL_AIR_UNIT_SLUGS[kind];
+  if (navalAirSlug) return `./sprites/unit_${navalAirSlug}.png`;
+  return `./sprites/unit_${UNIT_SPRITE_SLUGS[kind as CoreUnitKind]}.png`;
 }
 
 export function getBuildingSpriteUrl(factionId: FactionId, kind: BuildingKind): string {
+  const navalAirSlug = NAVAL_AIR_BUILDING_SLUGS[kind];
+  if (navalAirSlug) return `./sprites/bld_${navalAirSlug}.webp`;
   const artSet = resolveFactionArtSet(factionId);
   if (artSet === 'universal') return getUniversalBuildingSpriteUrl(kind);
-  return `./sprites/factions/${artSet.toLowerCase()}/bld_${BUILDING_SPRITE_SLUGS[kind]}.webp`;
+  return `./sprites/factions/${artSet.toLowerCase()}/bld_${BUILDING_SPRITE_SLUGS[kind as CoreBuildingKind]}.webp`;
 }
 
 export function getUnitSpriteUrl(factionId: FactionId, kind: UnitKind): string {
+  const navalAirSlug = NAVAL_AIR_UNIT_SLUGS[kind];
+  if (navalAirSlug) return `./sprites/unit_${navalAirSlug}.webp`;
   const artSet = resolveFactionArtSet(factionId);
   if (artSet === 'universal') return getUniversalUnitSpriteUrl(kind);
-  return `./sprites/factions/${artSet.toLowerCase()}/unit_${UNIT_SPRITE_SLUGS[kind]}.webp`;
+  return `./sprites/factions/${artSet.toLowerCase()}/unit_${UNIT_SPRITE_SLUGS[kind as CoreUnitKind]}.webp`;
 }
 
 export function getFactionArtMeta(factionId: FactionId): FactionArtMetadata | null {
@@ -376,12 +401,14 @@ export function getFactionArtMeta(factionId: FactionId): FactionArtMetadata | nu
 
 export function getFactionUnitLabel(factionId: FactionId, kind: UnitKind): BilingualText | null {
   const meta = getFactionArtMeta(factionId);
-  return meta ? meta.unitLabels[kind] : null;
+  if (!meta) return null;
+  return (meta.unitLabels as Partial<Record<UnitKind, BilingualText>>)[kind] ?? null;
 }
 
 export function getFactionBuildingLabel(factionId: FactionId, kind: BuildingKind): BilingualText | null {
   const meta = getFactionArtMeta(factionId);
-  return meta ? meta.buildingLabels[kind] : null;
+  if (!meta) return null;
+  return (meta.buildingLabels as Partial<Record<BuildingKind, BilingualText>>)[kind] ?? null;
 }
 
 export function getAllFactionSpritePaths(): string[] {

@@ -28,11 +28,13 @@ import { PROVINCE_BY_ID } from '../data/worldMap';
 import { UI_STRINGS, tText } from '../data/i18n';
 import { sText } from '../data/strategicI18n';
 import { useGameStore } from '../store/gameStore';
-import { TheaterStance, formatCampaignDate } from '../engine/strategic/types';
+import { AirMissionKind, FleetMissionKind, TheaterStance, formatCampaignDate } from '../engine/strategic/types';
 import {
+  AIR_WING_BUILD_COST,
   BRIGADES_PER_DIVISION,
   BRIGADE_RECRUIT_COSTS,
   BUILD_COSTS,
+  FLEET_BUILD_COST,
   MAX_ARMIES_PER_GROUP,
   MAX_DIVISIONS_PER_ARMY,
   RECRUIT_COSTS,
@@ -41,6 +43,8 @@ import {
   assignArmyToGroup,
   assignGroupToTheater,
   buildInProvince,
+  buildStrategicAirWing,
+  buildStrategicFleet,
   cancelArmyMove,
   createCommandArmyGroup,
   createOrUpdateTheater,
@@ -56,20 +60,24 @@ import {
   isProvinceCore,
   mergeArmies,
   orderArmyMove,
+  orderFleetMove,
   pacifyProvince,
   performDiplomacyAction,
+  rebaseAirWing,
   recruitBrigade,
   recruitDivision,
   reinforceArmy,
   resolveEventChoice,
   returnCoreProvince,
   sanitizeAndMigrateStrategicState,
+  setAirWingMission,
+  setFleetMission,
   splitArmy,
   startResearch,
   tickStrategic,
 } from '../engine/strategic/strategicEngine';
 import { runStrategicAI } from '../engine/strategic/strategicAI';
-import { UNSUPPLIED_COMBAT_MULT, calculateAutoResolve } from '../engine/strategic/autoResolve';
+import { UNSUPPLIED_COMBAT_MULT, calculateAutoResolve, isCoastalProvince } from '../engine/strategic/autoResolve';
 import { StrategicMapMode, StrategicMapRenderer } from '../renderers/StrategicMapRenderer';
 import { audioService } from '../services/audioService';
 import { exportCampaignJsonFile, saveCampaignToSlot } from '../services/saveService';
@@ -77,7 +85,7 @@ import { EventModal } from './EventModal';
 import { BattlePromptModal } from './BattlePromptModal';
 import { CampaignChronicleModal } from './CampaignChronicleModal';
 
-type LeftPanel = null | 'tech' | 'diplomacy' | 'characters' | 'save' | 'oob';
+type LeftPanel = null | 'tech' | 'diplomacy' | 'characters' | 'save' | 'oob' | 'air_naval';
 type DipFilter = 'all' | 'war' | BlocId;
 type NewsFilter = 'all' | 'mine';
 
@@ -102,10 +110,12 @@ export const StrategicView: React.FC = () => {
     setSettingsOpen,
     selectedProvinceId,
     selectedArmyId,
+    selectedAirWingId,
     mapMode,
     rev,
     setSelectedProvince,
     setSelectedArmy,
+    setSelectedAirWing,
     setMapMode,
     bumpRev,
     enterPendingIsometricBattle,
@@ -173,7 +183,8 @@ export const StrategicView: React.FC = () => {
           store.selectedProvinceId,
           store.selectedArmyId,
           store.mapMode,
-          store.lang
+          store.lang,
+          store.selectedAirWingId
         );
       }
     });
@@ -186,9 +197,16 @@ export const StrategicView: React.FC = () => {
 
   useEffect(() => {
     if (rendererRef.current && strategic) {
-      rendererRef.current.syncState(strategic, selectedProvinceId, selectedArmyId, mapMode, lang);
+      rendererRef.current.syncState(
+        strategic,
+        selectedProvinceId,
+        selectedArmyId,
+        mapMode,
+        lang,
+        selectedAirWingId
+      );
     }
-  }, [strategic, selectedProvinceId, selectedArmyId, mapMode, lang, rev]);
+  }, [strategic, selectedProvinceId, selectedArmyId, selectedAirWingId, mapMode, lang, rev]);
 
   useEffect(() => {
     let rafId = 0;
@@ -695,6 +713,7 @@ export const StrategicView: React.FC = () => {
             { id: 'characters', num: '03', label: UI_STRINGS.panels.characters },
             { id: 'save', num: '04', label: UI_STRINGS.panels.saveLoad },
             { id: 'oob', num: '05', label: { en: 'OOB & Theaters', th: 'จัดทัพและแนวรบ' } },
+            { id: 'air_naval', num: '06', label: { en: 'Air & Naval', th: 'ทัพเรือและอากาศ' } },
           ] as const
         ).map((item) => {
           const active = leftPanel === item.id;
@@ -722,7 +741,11 @@ export const StrategicView: React.FC = () => {
         <aside className="absolute top-22 lg:top-16 left-3 right-3 sm:right-auto lg:left-52 z-30 sm:w-96 max-h-[calc(100dvh-140px)] overflow-y-auto border-2 border-[#111111] bg-[#FAFAF7]">
           <div className="sticky top-0 z-10 px-4 py-2.5 bg-[#111111] text-[#FAFAF7] flex items-center justify-between">
             <span className="font-mono-num text-[11px] font-bold uppercase tracking-[0.14em]">
-              {leftPanel.toUpperCase()}
+              {leftPanel === 'air_naval'
+                ? lang === 'th'
+                  ? '06 // ทัพเรือและอากาศ'
+                  : '06 // AIR & NAVAL'
+                : leftPanel.toUpperCase()}
               {leftPanel === 'tech' && ` • ${Math.round(income.researchSpeed * 100)}% SPD`}
             </span>
             <button onClick={() => setLeftPanel(null)} className="p-1 cursor-pointer hover:text-[#D92B2B]">
@@ -1224,6 +1247,283 @@ export const StrategicView: React.FC = () => {
                 </div>
               </div>
             )}
+
+            {leftPanel === 'air_naval' && (() => {
+              const myFleets = (strategic.fleets ?? []).filter((f) => f.factionId === strategic.playerFaction);
+              const myWings = (strategic.airWings ?? []).filter((w) => w.factionId === strategic.playerFaction);
+              const myCoastalProvs = Object.values(strategic.provinces)
+                .filter((p) => p.owner === strategic.playerFaction && isCoastalProvince(p.id))
+                .slice(0, 18);
+              const myAirbases = Object.values(strategic.provinces)
+                .filter(
+                  (p) =>
+                    p.owner === strategic.playerFaction &&
+                    (p.hasAirbase || p.id === FACTIONS[strategic.playerFaction]?.capitalId)
+                )
+                .slice(0, 18);
+              const canBuildFleet =
+                myCoastalProvs.length > 0 &&
+                playerFac.resources.industry >= FLEET_BUILD_COST.ic &&
+                playerFac.resources.manpower >= FLEET_BUILD_COST.mp &&
+                playerFac.resources.oil >= FLEET_BUILD_COST.oil;
+              const canBuildWing =
+                myAirbases.length > 0 &&
+                playerFac.resources.industry >= AIR_WING_BUILD_COST.ic &&
+                playerFac.resources.manpower >= AIR_WING_BUILD_COST.mp &&
+                playerFac.resources.oil >= AIR_WING_BUILD_COST.oil;
+
+              const defaultPortId =
+                selectedProvinceId &&
+                strategic.provinces[selectedProvinceId]?.owner === strategic.playerFaction &&
+                isCoastalProvince(selectedProvinceId)
+                  ? selectedProvinceId
+                  : myCoastalProvs[0]?.id;
+              const defaultAirbaseId =
+                selectedProvinceId &&
+                strategic.provinces[selectedProvinceId]?.owner === strategic.playerFaction &&
+                (strategic.provinces[selectedProvinceId].hasAirbase ||
+                  selectedProvinceId === FACTIONS[strategic.playerFaction]?.capitalId)
+                  ? selectedProvinceId
+                  : myAirbases[0]?.id;
+
+              return (
+                <div className="space-y-4">
+                  {/* NAVAL FLEETS COMMAND */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between border-b border-[#111111] pb-1">
+                      <span className="font-mono-num text-[10px] font-bold uppercase tracking-[0.12em]">
+                        {lang === 'th' ? `กองเรือรบ (${myFleets.length})` : `NAVAL FLEETS (${myFleets.length})`}
+                      </span>
+                      <button
+                        disabled={!canBuildFleet || !defaultPortId}
+                        onClick={() => {
+                          if (defaultPortId && buildStrategicFleet(strategic, strategic.playerFaction, defaultPortId)) {
+                            audioService.playClick();
+                            bumpRev();
+                          }
+                        }}
+                        className={`px-2 py-0.5 border border-[#111111] font-mono-num text-[9px] font-bold uppercase ${
+                          canBuildFleet
+                            ? 'bg-[#0F766E] text-[#FAFAF7] cursor-pointer hover:bg-[#111111]'
+                            : 'bg-[#E6E2D8] text-[#777777] cursor-not-allowed'
+                        }`}
+                      >
+                        +{FLEET_BUILD_COST.vessels} SHIPS ({FLEET_BUILD_COST.ic} IC / {FLEET_BUILD_COST.oil} OIL)
+                      </button>
+                    </div>
+                    {myFleets.length === 0 ? (
+                      <div className="font-mono-num text-[10px] text-[#525252] p-2 border border-[#111111]/40 bg-[#F4F2EC]">
+                        {lang === 'th'
+                          ? 'ยังไม่มีกองเรือประจำการ (ต้องมีจังหวัดชายฝั่ง)'
+                          : 'No active fleets. Control a coastal province to commission warships.'}
+                      </div>
+                    ) : (
+                      myFleets.map((fl) => {
+                        const provTpl = PROVINCE_BY_ID.get(fl.provinceId);
+                        const reachablePorts = Array.from(
+                          new Set([
+                            ...(provTpl?.seaLinks ?? []),
+                            ...(provTpl?.neighbors.filter((n) => isCoastalProvince(n)) ?? []),
+                          ])
+                        ).filter((pid) => {
+                          const p = strategic.provinces[pid];
+                          return p && (p.owner === strategic.playerFaction || getRelation(strategic, strategic.playerFaction, p.owner) !== 'neutral');
+                        });
+
+                        return (
+                          <div key={fl.id} className="p-2 border border-[#111111] bg-[#F4F2EC] space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                onClick={() => {
+                                  audioService.playClick();
+                                  setSelectedProvince(fl.provinceId);
+                                }}
+                                className="text-left cursor-pointer hover:text-[#D92B2B]"
+                              >
+                                <div className="font-bold text-[11px] uppercase">⚓ {fl.name}</div>
+                                <div className="font-mono-num text-[9px] text-[#525252]">
+                                  {provTpl ? tText(provTpl.name, lang) : fl.provinceId}
+                                  {fl.targetProvinceId ? ` → ${PROVINCE_BY_ID.get(fl.targetProvinceId)?.name.en ?? fl.targetProvinceId}` : ''}
+                                </div>
+                              </button>
+                              <div className="text-right font-mono-num text-[10px] font-bold">
+                                <div className="text-[#0F766E]">{fl.vessels} SHIPS</div>
+                                <div className="text-[9px] text-[#525252]">HP {Math.round(fl.hp)}%</div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1">
+                              {(['patrol', 'blockade', 'shore_bombardment'] as FleetMissionKind[]).map((m) => (
+                                <button
+                                  key={m}
+                                  onClick={() => {
+                                    setFleetMission(strategic, fl.id, m);
+                                    audioService.playClick();
+                                    bumpRev();
+                                  }}
+                                  className={`px-1.5 py-0.5 border border-[#111111] font-mono-num text-[8px] font-bold uppercase cursor-pointer ${
+                                    fl.mission === m
+                                      ? m === 'blockade'
+                                        ? 'bg-[#D92B2B] text-[#FAFAF7]'
+                                        : 'bg-[#111111] text-[#FAFAF7]'
+                                      : 'bg-[#FAFAF7] hover:bg-[#E6E2D8]'
+                                  }`}
+                                >
+                                  {m === 'shore_bombardment' ? 'BOMBARD +20%' : m.toUpperCase()}
+                                </button>
+                              ))}
+                            </div>
+
+                            {reachablePorts.length > 0 && (
+                              <select
+                                value=""
+                                onChange={(e) => {
+                                  if (e.target.value && orderFleetMove(strategic, fl.id, e.target.value)) {
+                                    audioService.playClick();
+                                    bumpRev();
+                                  }
+                                }}
+                                aria-label={`Sail ${fl.name}`}
+                                className="w-full border border-[#111111] bg-[#FAFAF7] px-1.5 py-1 font-mono-num text-[9px] font-bold"
+                              >
+                                <option value="">
+                                  {lang === 'th' ? 'สั่งเดินเรือไปยังน่านน้ำ...' : 'SAIL TO COASTAL ZONE...'}
+                                </option>
+                                {reachablePorts.map((pid) => {
+                                  const pt = PROVINCE_BY_ID.get(pid);
+                                  const owner = strategic.provinces[pid]?.owner ?? '';
+                                  return (
+                                    <option key={pid} value={pid}>
+                                      {pt ? tText(pt.name, lang) : pid} ({owner})
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* STRATEGIC AIR WINGS COMMAND */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between border-b border-[#111111] pb-1">
+                      <span className="font-mono-num text-[10px] font-bold uppercase tracking-[0.12em]">
+                        {lang === 'th' ? `กองบินยุทธศาสตร์ (${myWings.length})` : `AIR WINGS (${myWings.length})`}
+                      </span>
+                      <button
+                        disabled={!canBuildWing || !defaultAirbaseId}
+                        onClick={() => {
+                          if (defaultAirbaseId && buildStrategicAirWing(strategic, strategic.playerFaction, defaultAirbaseId, 'mixed')) {
+                            audioService.playClick();
+                            bumpRev();
+                          }
+                        }}
+                        className={`px-2 py-0.5 border border-[#111111] font-mono-num text-[9px] font-bold uppercase ${
+                          canBuildWing
+                            ? 'bg-[#1B3B6F] text-[#FAFAF7] cursor-pointer hover:bg-[#111111]'
+                            : 'bg-[#E6E2D8] text-[#777777] cursor-not-allowed'
+                        }`}
+                      >
+                        +AIR WING ({AIR_WING_BUILD_COST.ic} IC / {AIR_WING_BUILD_COST.oil} OIL)
+                      </button>
+                    </div>
+                    {myWings.length === 0 ? (
+                      <div className="font-mono-num text-[10px] text-[#525252] p-2 border border-[#111111]/40 bg-[#F4F2EC]">
+                        {lang === 'th'
+                          ? 'ยังไม่มีกองบินยุทธศาสตร์ สร้างฐานทัพอากาศเพื่อประจำการ'
+                          : 'No active Air Wings. Commission one at your capital or any Airbase.'}
+                      </div>
+                    ) : (
+                      myWings.map((w) => {
+                        const baseTpl = PROVINCE_BY_ID.get(w.baseProvinceId);
+                        const isSel = selectedAirWingId === w.id;
+                        return (
+                          <div
+                            key={w.id}
+                            className={`p-2 border space-y-1.5 ${
+                              isSel ? 'border-2 border-[#D92B2B] bg-[#FAFAF7]' : 'border-[#111111] bg-[#F4F2EC]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                onClick={() => {
+                                  audioService.playClick();
+                                  setSelectedAirWing(isSel ? null : w.id);
+                                  setSelectedProvince(w.baseProvinceId);
+                                }}
+                                className="text-left cursor-pointer hover:text-[#D92B2B]"
+                              >
+                                <div className="font-bold text-[11px] uppercase">✈ {w.name}</div>
+                                <div className="font-mono-num text-[9px] text-[#525252]">
+                                  {baseTpl ? tText(baseTpl.name, lang) : w.baseProvinceId} • {w.rangeHops}-HOP RANGE
+                                </div>
+                              </button>
+                              <div className="text-right font-mono-num text-[10px] font-bold">
+                                <div className="text-[#1B3B6F]">
+                                  {w.fighters}F / {w.bombers}B
+                                </div>
+                                <div className="text-[9px] text-[#525252]">STR {Math.round(w.strength)}%</div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1">
+                              {(['air_superiority', 'cas', 'strategic_bombing', 'standby'] as AirMissionKind[]).map((m) => (
+                                <button
+                                  key={m}
+                                  onClick={() => {
+                                    setAirWingMission(strategic, w.id, m);
+                                    audioService.playClick();
+                                    bumpRev();
+                                  }}
+                                  className={`px-1.5 py-0.5 border border-[#111111] font-mono-num text-[8px] font-bold uppercase cursor-pointer ${
+                                    w.mission === m
+                                      ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                                      : 'bg-[#FAFAF7] hover:bg-[#E6E2D8]'
+                                  }`}
+                                >
+                                  {m === 'air_superiority'
+                                    ? 'AIR SUP +12%'
+                                    : m === 'cas'
+                                      ? 'CAS +18%'
+                                      : m === 'strategic_bombing'
+                                        ? 'STRAT BOMB'
+                                        : 'STANDBY'}
+                                </button>
+                              ))}
+                            </div>
+
+                            {myAirbases.length > 1 && (
+                              <select
+                                value={w.baseProvinceId}
+                                onChange={(e) => {
+                                  if (rebaseAirWing(strategic, w.id, e.target.value)) {
+                                    audioService.playClick();
+                                    bumpRev();
+                                  }
+                                }}
+                                aria-label={`Rebase ${w.name}`}
+                                className="w-full border border-[#111111] bg-[#FAFAF7] px-1.5 py-1 font-mono-num text-[9px] font-bold"
+                              >
+                                {myAirbases.map((ab) => {
+                                  const at = PROVINCE_BY_ID.get(ab.id);
+                                  return (
+                                    <option key={ab.id} value={ab.id}>
+                                      REBASE: {at ? tText(at.name, lang) : ab.id}
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </aside>
       )}

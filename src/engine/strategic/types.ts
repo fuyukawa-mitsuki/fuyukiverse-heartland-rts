@@ -83,6 +83,35 @@ export interface StrategicTheater {
   priorityProvinceIds: string[];
 }
 
+export type FleetMissionKind = 'patrol' | 'blockade' | 'shore_bombardment' | 'intercept';
+export type AirMissionKind = 'air_superiority' | 'cas' | 'strategic_bombing' | 'standby';
+
+export interface StrategicFleet {
+  id: string;
+  name: string;
+  factionId: FactionId;
+  provinceId: string;
+  targetProvinceId: string | null;
+  moveProgress: number; // 0..1
+  vessels: number; // warships in fleet
+  hp: number; // 0..100 readiness/hull integrity
+  maxHp: number;
+  mission: FleetMissionKind;
+}
+
+export interface StrategicAirWing {
+  id: string;
+  name: string;
+  factionId: FactionId;
+  baseProvinceId: string;
+  targetProvinceId: string | null;
+  fighters: number; // fighter squadrons (1 = ~25 aircraft)
+  bombers: number; // bomber squadrons (1 = ~25 aircraft)
+  strength: number; // 0..100 readiness
+  mission: AirMissionKind;
+  rangeHops: number; // default 3
+}
+
 export interface FactionUpkeepReport {
   ic: number;
   mp: number;
@@ -98,6 +127,9 @@ export interface FactionUpkeepReport {
   garrisonMp?: number;
   occupiedNonCoreCount?: number;
   avgResistance?: number;
+  /** Daily IC/Oil spent maintaining strategic Naval Fleets & Air Wings */
+  navalAirIc?: number;
+  navalAirOil?: number;
 }
 
 export interface FactionNetIncome {
@@ -176,6 +208,10 @@ export interface StrategicState {
   provinces: Record<string, ProvinceState>;
   factions: Record<FactionId, FactionRuntimeState>;
   armies: ArmyGroup[];
+  /** Independent Grand Strategy Naval Fleets operating on coastal ports & sea-lanes */
+  fleets?: StrategicFleet[];
+  /** Independent Grand Strategy Air Wings projecting Air Superiority, CAS & Strategic Bombing (3-hop range) */
+  airWings?: StrategicAirWing[];
   /** Sorted key `${a}|${b}` -> 'war' | 'ally' | 'neutral' */
   relations: Record<string, 'war' | 'ally' | 'neutral'>;
   triggeredEventIds: string[];

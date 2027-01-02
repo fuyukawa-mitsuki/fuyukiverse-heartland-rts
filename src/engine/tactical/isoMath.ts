@@ -262,3 +262,413 @@ export function findGridPath(
   path.reverse();
   return path;
 }
+
+export const MACRO_CELL_SIZE = 16;
+
+// Separate tiny scratch buffers for coarse macro A* (max 32x32 = 1024 cells on 512x512)
+let _mBufSize = 0;
+let _mGen = 1;
+let _mOpen = new Uint32Array(0);
+let _mClosed = new Uint32Array(0);
+let _mGStamp = new Uint32Array(0);
+let _mG = new Float32Array(0);
+let _mF = new Float32Array(0);
+let _mCame = new Int32Array(0);
+let _mHeap = new Int32Array(0);
+let _mHeapPos = new Int32Array(0);
+
+function ensureMacroBuffers(total: number): void {
+  if (_mBufSize < total) {
+    _mBufSize = total;
+    _mOpen = new Uint32Array(total);
+    _mClosed = new Uint32Array(total);
+    _mGStamp = new Uint32Array(total);
+    _mG = new Float32Array(total);
+    _mF = new Float32Array(total);
+    _mCame = new Int32Array(total);
+    _mHeap = new Int32Array(total);
+    _mHeapPos = new Int32Array(total);
+    _mGen = 1;
+  } else {
+    _mGen++;
+    if (_mGen >= 0xfffffffe) {
+      _mOpen.fill(0);
+      _mClosed.fill(0);
+      _mGStamp.fill(0);
+      _mGen = 1;
+    }
+  }
+}
+
+/**
+ * Builds a coarse 16x16 macro walkability grid from a tile-level walkability bitmask.
+ * Each macro cell stores bitflags:
+ *   bit 0 (1): cell has at least one walkable tile
+ *   bit 1 (2): east border (+x) has a passable crossing into (mx+1, my)
+ *   bit 2 (4): west border (-x) has a passable crossing into (mx-1, my)
+ *   bit 3 (8): south border (+y) has a passable crossing into (mx, my+1)
+ *   bit 4 (16): north border (-y) has a passable crossing into (mx, my-1)
+ */
+export function buildMacroGrid(
+  walkability: Uint8Array,
+  width: number,
+  height: number
+): { grid: Uint8Array; macroW: number; macroH: number } {
+  const macroW = Math.ceil(width / MACRO_CELL_SIZE);
+  const macroH = Math.ceil(height / MACRO_CELL_SIZE);
+  const grid = new Uint8Array(macroW * macroH);
+
+  for (let my = 0; my < macroH; my++) {
+    const y0 = my * MACRO_CELL_SIZE;
+    const y1 = Math.min(height, y0 + MACRO_CELL_SIZE);
+    for (let mx = 0; mx < macroW; mx++) {
+      const x0 = mx * MACRO_CELL_SIZE;
+      const x1 = Math.min(width, x0 + MACRO_CELL_SIZE);
+      let flags = 0;
+
+      // Check interior walkability
+      outer: for (let y = y0; y < y1; y++) {
+        const row = y * width;
+        for (let x = x0; x < x1; x++) {
+          if (walkability[row + x] === 1) {
+            flags |= 1;
+            break outer;
+          }
+        }
+      }
+
+      if (flags & 1) {
+        // East border (+x)
+        if (x1 < width) {
+          for (let y = y0; y < y1; y++) {
+            const row = y * width;
+            if (walkability[row + (x1 - 1)] === 1 && walkability[row + x1] === 1) {
+              flags |= 2;
+              break;
+            }
+          }
+        }
+        // West border (-x)
+        if (x0 > 0) {
+          for (let y = y0; y < y1; y++) {
+            const row = y * width;
+            if (walkability[row + x0] === 1 && walkability[row + (x0 - 1)] === 1) {
+              flags |= 4;
+              break;
+            }
+          }
+        }
+        // South border (+y)
+        if (y1 < height) {
+          const rA = (y1 - 1) * width;
+          const rB = y1 * width;
+          for (let x = x0; x < x1; x++) {
+            if (walkability[rA + x] === 1 && walkability[rB + x] === 1) {
+              flags |= 8;
+              break;
+            }
+          }
+        }
+        // North border (-y)
+        if (y0 > 0) {
+          const rA = y0 * width;
+          const rB = (y0 - 1) * width;
+          for (let x = x0; x < x1; x++) {
+            if (walkability[rA + x] === 1 && walkability[rB + x] === 1) {
+              flags |= 16;
+              break;
+            }
+          }
+        }
+      }
+
+      grid[my * macroW + mx] = flags;
+    }
+  }
+
+  return { grid, macroW, macroH };
+}
+
+function findBorderCrossingPoint(
+  mxA: number,
+  myA: number,
+  mxB: number,
+  myB: number,
+  walkability: Uint8Array,
+  width: number,
+  height: number
+): Point2D {
+  const x0 = mxA * MACRO_CELL_SIZE;
+  const y0 = myA * MACRO_CELL_SIZE;
+  const x1 = Math.min(width, x0 + MACRO_CELL_SIZE);
+  const y1 = Math.min(height, y0 + MACRO_CELL_SIZE);
+
+  if (mxB === mxA + 1 && myB === myA && x1 < width) {
+    let sum = 0;
+    let cnt = 0;
+    for (let y = y0; y < y1; y++) {
+      if (walkability[y * width + (x1 - 1)] === 1 && walkability[y * width + x1] === 1) {
+        sum += y;
+        cnt++;
+      }
+    }
+    if (cnt > 0) return { x: x1, y: Math.round(sum / cnt) };
+  } else if (mxB === mxA - 1 && myB === myA && x0 > 0) {
+    let sum = 0;
+    let cnt = 0;
+    for (let y = y0; y < y1; y++) {
+      if (walkability[y * width + x0] === 1 && walkability[y * width + (x0 - 1)] === 1) {
+        sum += y;
+        cnt++;
+      }
+    }
+    if (cnt > 0) return { x: x0 - 1, y: Math.round(sum / cnt) };
+  } else if (myB === myA + 1 && mxB === mxA && y1 < height) {
+    let sum = 0;
+    let cnt = 0;
+    for (let x = x0; x < x1; x++) {
+      if (walkability[(y1 - 1) * width + x] === 1 && walkability[y1 * width + x] === 1) {
+        sum += x;
+        cnt++;
+      }
+    }
+    if (cnt > 0) return { x: Math.round(sum / cnt), y: y1 };
+  } else if (myB === myA - 1 && mxB === mxA && y0 > 0) {
+    let sum = 0;
+    let cnt = 0;
+    for (let x = x0; x < x1; x++) {
+      if (walkability[y0 * width + x] === 1 && walkability[(y0 - 1) * width + x] === 1) {
+        sum += x;
+        cnt++;
+      }
+    }
+    if (cnt > 0) return { x: Math.round(sum / cnt), y: y0 - 1 };
+  }
+
+  return {
+    x: Math.min(width - 1, Math.max(0, mxB * MACRO_CELL_SIZE + (MACRO_CELL_SIZE >> 1))),
+    y: Math.min(height - 1, Math.max(0, myB * MACRO_CELL_SIZE + (MACRO_CELL_SIZE >> 1))),
+  };
+}
+
+const MACRO_CARDINALS: ReadonlyArray<readonly [number, number, number]> = [
+  [1, 0, 2],  // east
+  [-1, 0, 4], // west
+  [0, 1, 8],  // south
+  [0, -1, 16], // north
+];
+
+/**
+ * 2-Level Hierarchical A* pathfinder built for 128x128..512x512 maps.
+ * Short distances (<= 48 tiles) run exact binary-heap A* directly.
+ * Long cross-map routes search the 16x16 macro grid in <0.1ms using true border-crossing
+ * connectivity (so rivers and blown bridges are respected!) and refine the immediate
+ * approach segment with local exact A*.
+ */
+export function findHierarchicalPath(
+  startX: number,
+  startY: number,
+  goalX: number,
+  goalY: number,
+  width: number,
+  height: number,
+  walkability: Uint8Array,
+  macroGrid?: Uint8Array,
+  macroW?: number,
+  macroH?: number
+): Point2D[] {
+  const isWalk = (x: number, y: number) => walkability[y * width + x] === 1;
+  const dist = Math.hypot(goalX - startX, goalY - startY);
+
+  if (width <= 64 || dist <= 48 || !macroGrid || !macroW || !macroH) {
+    return findGridPath(startX, startY, goalX, goalY, width, height, isWalk, dist <= 30 ? 900 : 1600);
+  }
+
+  const sx = Math.max(0, Math.min(width - 1, Math.round(startX)));
+  const sy = Math.max(0, Math.min(height - 1, Math.round(startY)));
+  let gx = Math.max(0, Math.min(width - 1, Math.round(goalX)));
+  let gy = Math.max(0, Math.min(height - 1, Math.round(goalY)));
+
+  if (!isWalk(gx, gy)) {
+    let found = false;
+    for (let r = 1; r <= 6 && !found; r++) {
+      for (let dy = -r; dy <= r && !found; dy++) {
+        for (let dx = -r; dx <= r && !found; dx++) {
+          if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+          const nx = gx + dx;
+          const ny = gy + dy;
+          if (nx >= 0 && nx < width && ny >= 0 && ny < height && isWalk(nx, ny)) {
+            gx = nx;
+            gy = ny;
+            found = true;
+          }
+        }
+      }
+    }
+    if (!found) return [];
+  }
+
+  const smx = Math.floor(sx / MACRO_CELL_SIZE);
+  const smy = Math.floor(sy / MACRO_CELL_SIZE);
+  const gmx = Math.floor(gx / MACRO_CELL_SIZE);
+  const gmy = Math.floor(gy / MACRO_CELL_SIZE);
+
+  if (smx === gmx && smy === gmy) {
+    return findGridPath(sx, sy, gx, gy, width, height, isWalk, 1200);
+  }
+
+  const totalMacro = macroW * macroH;
+  ensureMacroBuffers(totalMacro);
+  const gen = _mGen;
+  const startKey = smy * macroW + smx;
+  const goalKey = gmy * macroW + gmx;
+
+  let heapLen = 0;
+  const siftUp = (idx: number) => {
+    const node = _mHeap[idx];
+    const nodeF = _mF[node];
+    while (idx > 0) {
+      const pIdx = (idx - 1) >> 1;
+      const pNode = _mHeap[pIdx];
+      if (_mF[pNode] <= nodeF) break;
+      _mHeap[idx] = pNode;
+      _mHeapPos[pNode] = idx;
+      idx = pIdx;
+    }
+    _mHeap[idx] = node;
+    _mHeapPos[node] = idx;
+  };
+  const siftDown = (idx: number) => {
+    const node = _mHeap[idx];
+    const nodeF = _mF[node];
+    const half = heapLen >> 1;
+    while (idx < half) {
+      let cIdx = (idx << 1) + 1;
+      let cNode = _mHeap[cIdx];
+      let cF = _mF[cNode];
+      const rIdx = cIdx + 1;
+      if (rIdx < heapLen) {
+        const rNode = _mHeap[rIdx];
+        const rF = _mF[rNode];
+        if (rF < cF) {
+          cIdx = rIdx;
+          cNode = rNode;
+          cF = rF;
+        }
+      }
+      if (nodeF <= cF) break;
+      _mHeap[idx] = cNode;
+      _mHeapPos[cNode] = idx;
+      idx = cIdx;
+    }
+    _mHeap[idx] = node;
+    _mHeapPos[node] = idx;
+  };
+  const push = (node: number) => {
+    const i = heapLen++;
+    _mHeap[i] = node;
+    _mHeapPos[node] = i;
+    siftUp(i);
+  };
+  const pop = (): number => {
+    const top = _mHeap[0];
+    heapLen--;
+    if (heapLen > 0) {
+      const last = _mHeap[heapLen];
+      _mHeap[0] = last;
+      _mHeapPos[last] = 0;
+      siftDown(0);
+    }
+    return top;
+  };
+
+  _mGStamp[startKey] = gen;
+  _mG[startKey] = 0;
+  _mF[startKey] = Math.hypot(gmx - smx, gmy - smy);
+  _mCame[startKey] = -1;
+  _mOpen[startKey] = gen;
+  push(startKey);
+
+  let bestNode = startKey;
+  let bestDist = Math.hypot(gmx - smx, gmy - smy);
+  let iter = 0;
+
+  while (heapLen > 0 && iter++ < totalMacro + 64) {
+    const cur = pop();
+    _mOpen[cur] = 0;
+    _mClosed[cur] = gen;
+    if (cur === goalKey) {
+      bestNode = cur;
+      break;
+    }
+    const cx = cur % macroW;
+    const cy = (cur - cx) / macroW;
+    const dGoal = Math.hypot(gmx - cx, gmy - cy);
+    if (dGoal < bestDist) {
+      bestDist = dGoal;
+      bestNode = cur;
+    }
+    const flags = macroGrid[cur];
+    const curG = _mG[cur];
+
+    for (let i = 0; i < 4; i++) {
+      const dir = MACRO_CARDINALS[i];
+      if ((flags & dir[2]) === 0) continue;
+      const nx = cx + dir[0];
+      const ny = cy + dir[1];
+      if (nx < 0 || nx >= macroW || ny < 0 || ny >= macroH) continue;
+      const nk = ny * macroW + nx;
+      if (_mClosed[nk] === gen || (macroGrid[nk] & 1) === 0) continue;
+      const tg = curG + 1;
+      const eg = _mGStamp[nk] === gen ? _mG[nk] : Infinity;
+      if (tg < eg) {
+        _mCame[nk] = cur;
+        _mGStamp[nk] = gen;
+        _mG[nk] = tg;
+        _mF[nk] = tg + Math.hypot(gmx - nx, gmy - ny);
+        if (_mOpen[nk] !== gen) {
+          _mOpen[nk] = gen;
+          push(nk);
+        } else {
+          siftUp(_mHeapPos[nk]);
+        }
+      }
+    }
+  }
+
+  // Reconstruct macro cell sequence
+  const macroCells: Array<{ mx: number; my: number }> = [];
+  let c = bestNode;
+  while (c !== -1) {
+    const mx = c % macroW;
+    macroCells.push({ mx, my: (c - mx) / macroW });
+    c = _mCame[c];
+  }
+  macroCells.reverse();
+
+  if (macroCells.length <= 1) {
+    return findGridPath(sx, sy, gx, gy, width, height, isWalk, 1400);
+  }
+
+  // Convert macro transitions into real walkable border-crossing waypoints
+  const coarseWaypoints: Point2D[] = [];
+  for (let i = 0; i < macroCells.length - 1; i++) {
+    const a = macroCells[i];
+    const b = macroCells[i + 1];
+    coarseWaypoints.push(findBorderCrossingPoint(a.mx, a.my, b.mx, b.my, walkability, width, height));
+  }
+  if (bestNode === goalKey) {
+    coarseWaypoints.push({ x: gx, y: gy });
+  }
+
+  // Refine the first 1..2 macro hops with exact tile A* so units steer cleanly around immediate obstacles,
+  // then attach remaining coarse waypoints (which are refined incrementally as the unit advances).
+  const refineIdx = Math.min(1, coarseWaypoints.length - 1);
+  const firstTarget = coarseWaypoints[refineIdx];
+  const localLeg = findGridPath(sx, sy, firstTarget.x, firstTarget.y, width, height, isWalk, 1100);
+  const result = localLeg.length > 0 ? localLeg : [firstTarget];
+  for (let i = refineIdx + 1; i < coarseWaypoints.length; i++) {
+    result.push(coarseWaypoints[i]);
+  }
+  return result;
+}

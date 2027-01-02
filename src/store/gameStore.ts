@@ -8,11 +8,15 @@ import type { ArmyGroup, StrategicState } from '../engine/strategic/types';
 import {
   applyBattleOutcomeToStrategic,
   createInitialStrategicState,
+  getSupportingNavalAndAirForProvince,
   sanitizeAndMigrateStrategicState,
 } from '../engine/strategic/strategicEngine';
 import { getFactionCombatModifiers } from '../engine/strategic/autoResolve';
 import type {
   TacticalBattleConfig as BaseTacticalBattleConfig,
+  TacticalMapPresetKind,
+  TacticalMapSize,
+  TacticalSlotConfig,
   TacticalState,
   UnitKind,
 } from '../engine/tactical/tacticalTypes';
@@ -30,12 +34,7 @@ export type ScreenMode = Screen;
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type AiDifficulty = 'recruit' | 'commander' | 'marshal';
 export type HealthBarMode = 'always' | 'damaged' | 'selected';
-export type TacticalMapPreset =
-  | 'standard'
-  | 'river_crossing'
-  | 'urban_fortress'
-  | 'open_steppe'
-  | 'mountain_pass';
+export type TacticalMapPreset = TacticalMapPresetKind;
 
 export type TacticalUnlockUnitKind =
   | UnitKind
@@ -45,6 +44,8 @@ export type TacticalUnlockUnitKind =
 export interface TacticalBattleConfig extends BaseTacticalBattleConfig {
   aiDifficulty?: AiDifficulty;
   mapPreset?: TacticalMapPreset;
+  mapSize?: TacticalMapSize;
+  slots?: TacticalSlotConfig[];
   unlockedUnits?: TacticalUnlockUnitKind[];
   playerVisionBonus?: number;
   enemyVisionBonus?: number;
@@ -62,6 +63,8 @@ export type AnnihilationHubTab = 'campaign' | 'skirmish';
 export interface SkirmishOptions {
   aiDifficulty?: AiDifficulty;
   mapPreset?: TacticalMapPreset;
+  mapSize?: TacticalMapSize;
+  slots?: TacticalSlotConfig[];
   victoryMode?: 'victory_tower' | 'annihilation';
   startingReqBonus?: number;
   startingTickets?: number;
@@ -76,14 +79,15 @@ export interface QuickFlashpointPreset {
   enemyFaction: FactionId;
   biome: BiomeType;
   mapPreset?: TacticalMapPreset;
+  mapSize?: TacticalMapSize;
   victoryMode?: 'victory_tower' | 'annihilation';
   aiDifficulty?: AiDifficulty;
   fortLevel?: number;
   startingReqBonus?: number;
   startingTickets?: number;
   mapSeed?: number;
-  playerStartingForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
-  enemyStartingForce?: { infantry: number; armor: number; artillery: number; airSupport: number };
+  playerStartingForce?: { infantry: number; armor: number; artillery: number; airSupport: number; naval?: number };
+  enemyStartingForce?: { infantry: number; armor: number; artillery: number; airSupport: number; naval?: number };
 }
 
 export interface TacticalResultPayload {
@@ -194,12 +198,24 @@ const ALL_TACTICAL_UNITS: TacticalUnlockUnitKind[] = [
   'medium_tank',
   'artillery',
   'air_recon',
+  'gunboat',
+  'monitor',
+  'fighter',
+  'dive_bomber',
 ];
 
 function computeFactionTacticalTechBonuses(state: StrategicState, factionId: FactionId) {
   const runtime = state.factions[factionId];
   const unlockedTechs = runtime?.unlockedTechs ?? [];
-  const unlockedSet = new Set<TacticalUnlockUnitKind>(['infantry', 'anti_tank', 'mechanized']);
+  const unlockedSet = new Set<TacticalUnlockUnitKind>([
+    'infantry',
+    'anti_tank',
+    'mechanized',
+    'gunboat',
+    'monitor',
+    'fighter',
+    'dive_bomber',
+  ]);
   let visionBonus = 0;
   let atomicUnlocked = false;
 
@@ -253,6 +269,7 @@ export interface GameStore {
   strategic: StrategicState | null;
   selectedProvinceId: string | null;
   selectedArmyId: string | null;
+  selectedAirWingId: string | null;
   mapMode: StrategicMapMode;
   activeTacticalConfig: TacticalBattleConfig | null;
   pendingLoadedTacticalState: TacticalState | null;
@@ -279,6 +296,7 @@ export interface GameStore {
   loadCampaignState: (state: StrategicState) => void;
   setSelectedProvince: (pid: string | null) => void;
   setSelectedArmy: (aid: string | null) => void;
+  setSelectedAirWing: (wid: string | null) => void;
   setMapMode: (mode: StrategicMapMode) => void;
   bumpRev: () => void;
 
@@ -333,6 +351,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     strategic: null,
     selectedProvinceId: null,
     selectedArmyId: null,
+    selectedAirWingId: null,
     mapMode: 'political',
     activeTacticalConfig: null,
     pendingLoadedTacticalState: null,
@@ -427,6 +446,7 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     setSelectedProvince: (pid) => set({ selectedProvinceId: pid }),
     setSelectedArmy: (aid) => set({ selectedArmyId: aid }),
+    setSelectedAirWing: (wid) => set({ selectedAirWingId: wid }),
     setMapMode: (mode) => set({ mapMode: mode }),
     bumpRev: () => set((s) => ({ rev: s.rev + 1 })),
 
@@ -456,18 +476,30 @@ export const useGameStore = create<GameStore>((set, get) => {
       const pStrategic = playerIsAttacker ? atkStrategic : defStrategic;
       const eStrategic = playerIsAttacker ? defStrategic : atkStrategic;
 
+      const pSupport = getSupportingNavalAndAirForProvince(st, st.playerFaction, pb.provinceId);
+      const eSupport = getSupportingNavalAndAirForProvince(st, enemyFaction, pb.provinceId);
+
       const pMotor = FACTIONS[st.playerFaction]?.military.motorizedSupply ?? 0.3;
       const eMotor = FACTIONS[enemyFaction]?.military.motorizedSupply ?? 0.3;
 
       const toTacticalDeployment = (
         strat: { infantry: number; armor: number; artillery: number; airSupport: number },
-        motor: number
+        motor: number,
+        sup: { monitors: number; gunboats: number; fighters: number; diveBombers: number }
       ) => {
-        const wave = {
+        const navalCount = Math.max(0, Math.min(4, sup.monitors + sup.gunboats));
+        const wave: {
+          infantry: number;
+          armor: number;
+          artillery: number;
+          airSupport: number;
+          naval?: number;
+        } = {
           infantry: strat.infantry > 0 ? Math.min(14, Math.max(1, strat.infantry)) : 0,
           armor: Math.max(0, Math.min(8, strat.armor)),
           artillery: Math.max(0, Math.min(4, strat.artillery)),
-          airSupport: Math.max(0, Math.min(3, strat.airSupport)),
+          airSupport: Math.max(0, Math.min(3, strat.airSupport + sup.fighters + sup.diveBombers)),
+          ...(navalCount > 0 ? { naval: navalCount } : {}),
         };
         const excessInf = Math.max(0, strat.infantry - wave.infantry);
         const excessArm = Math.max(0, strat.armor - wave.armor);
@@ -479,8 +511,9 @@ export const useGameStore = create<GameStore>((set, get) => {
         return { wave, startingReq, reqIncomeMult };
       };
 
-      const pDeploy = toTacticalDeployment(pStrategic, pMotor);
-      const eDeploy = toTacticalDeployment(eStrategic, eMotor);
+      const pDeploy = toTacticalDeployment(pStrategic, pMotor, pSupport);
+      const eDeploy = toTacticalDeployment(eStrategic, eMotor, eSupport);
+      const hasCoastalFleetAction = (pDeploy.wave.naval ?? 0) > 0 || (eDeploy.wave.naval ?? 0) > 0;
 
       const seed = Math.floor(st.day * 97 + pb.provinceId.length * 31) || 1935;
       const cfg: TacticalBattleConfig = {
@@ -509,7 +542,13 @@ export const useGameStore = create<GameStore>((set, get) => {
         seed,
         mapSeed: seed,
         aiDifficulty: get().aiDifficulty,
-        mapPreset: pb.biome === 'urban' ? 'urban_fortress' : pb.biome === 'mountain' ? 'mountain_pass' : 'standard',
+        mapPreset: hasCoastalFleetAction
+          ? 'river_crossing'
+          : pb.biome === 'urban'
+            ? 'urban_fortress'
+            : pb.biome === 'mountain'
+              ? 'mountain_pass'
+              : 'standard',
         unlockedUnits: pTech.unlockedUnits,
         playerVisionBonus: pTech.visionBonus,
         enemyVisionBonus: eTech.visionBonus,
@@ -535,8 +574,11 @@ export const useGameStore = create<GameStore>((set, get) => {
     startSkirmishBattle: (playerFaction, enemyFaction, biome, options) => {
       const difficulty = options?.aiDifficulty ?? get().aiDifficulty;
       const mapPreset = options?.mapPreset ?? 'standard';
+      const mapSize = options?.mapSize ?? 128;
       const victoryMode = options?.victoryMode ?? 'victory_tower';
       const seed = options?.mapSeed ?? (Date.now() % 100000);
+      const slots = options?.slots;
+      const slotCount = slots?.length ?? 2;
       const modeTagEn = victoryMode === 'annihilation' ? 'TOTAL ANNIHILATION' : 'VICTORY TOWER (1,000 VP)';
       const modeTagTh = victoryMode === 'annihilation' ? 'ทำลายล้างทั้งหมด' : 'ยึดหอคอยชัยชนะ (1,000 VP)';
       const cfg: TacticalBattleConfig = {
@@ -566,6 +608,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         mapSeed: seed,
         aiDifficulty: difficulty,
         mapPreset,
+        mapSize,
+        slots,
         unlockedUnits: [...ALL_TACTICAL_UNITS],
         startingReqBonus: options?.startingReqBonus ?? 0,
         startingTickets: options?.startingTickets ?? (victoryMode === 'victory_tower' ? 1000 : undefined),
@@ -577,8 +621,8 @@ export const useGameStore = create<GameStore>((set, get) => {
         dispatchTransition: {
           titleEn: cfg.provinceNameEn.toUpperCase(),
           titleTh: cfg.provinceNameTh,
-          subtitleEn: `${playerFaction} VS ${enemyFaction} // ${modeTagEn}`,
-          subtitleTh: `${playerFaction} ปะทะ ${enemyFaction} // ${modeTagTh}`,
+          subtitleEn: `${playerFaction} VS ${slotCount > 2 ? `${slotCount - 1} POWERS` : enemyFaction} // ${mapSize}×${mapSize} ${modeTagEn}`,
+          subtitleTh: `${playerFaction} ปะทะ ${slotCount > 2 ? `${slotCount - 1} ชาติ` : enemyFaction} // ${mapSize}×${mapSize} ${modeTagTh}`,
           code: 'ANNIHILATION SKIRMISH // 1935',
         },
       });
@@ -602,6 +646,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     startQuickFlashpoint: (preset) => {
       const difficulty = preset.aiDifficulty ?? get().aiDifficulty;
       const mapPreset = preset.mapPreset ?? 'standard';
+      const mapSize = preset.mapSize ?? 128;
       const victoryMode = preset.victoryMode ?? 'victory_tower';
       const seed = preset.mapSeed ?? (Date.now() % 100000);
       const titleEn = preset.titleEn ?? `${preset.playerFaction} vs ${preset.enemyFaction} Flashpoint`;
@@ -628,6 +673,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         mapSeed: seed,
         aiDifficulty: difficulty,
         mapPreset,
+        mapSize,
         unlockedUnits: [...ALL_TACTICAL_UNITS],
         startingReqBonus: preset.startingReqBonus ?? 120,
         startingTickets: preset.startingTickets ?? (victoryMode === 'victory_tower' ? 1000 : 250),

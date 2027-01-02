@@ -135,4 +135,44 @@ describe('Tactical Engine Performance Benchmarks (Small 20 / Medium 60 / Large 1
     expect(medium.p95).toBeLessThan(12);
     expect(large.p95).toBeLessThan(16.67);
   });
+
+  it('maintains sub-16.67ms p95 tick budget on a 512x512 8-player multi-faction bridge battle', () => {
+    const slots = (['GBR', 'FRA', 'USA', 'CAN', 'DEU', 'ITA', 'RUS', 'JPN'] as const).map(
+      (factionId, i) => ({
+        slotId: i,
+        factionId,
+        allianceTeam: i < 4 ? 1 : 2,
+        isHuman: i === 0,
+        aiDifficulty: 'commander' as const,
+        color: '#1B3B6F',
+      })
+    );
+    const st = createInitialTacticalState({
+      ...BENCH_CFG,
+      mapSize: 512,
+      mapPreset: 'bridge_twin_spans',
+      slots,
+    });
+
+    const timesMs: number[] = [];
+    for (let i = 0; i < 160; i++) {
+      const t0 = performance.now();
+      tickTactical(st, 0.05);
+      timesMs.push(performance.now() - t0);
+      if (st.winner) break;
+    }
+
+    timesMs.sort((a, b) => a - b);
+    const p50 = timesMs[Math.floor(timesMs.length * 0.5)] ?? 0;
+    const p95 = timesMs[Math.floor(timesMs.length * 0.95)] ?? 0;
+    const max = timesMs[timesMs.length - 1] ?? 0;
+
+    console.info(
+      `[BENCHMARK] 512x512 8P (${st.units.length}u, ${st.bridges?.length ?? 0} bridges): p50=${p50.toFixed(3)}ms p95=${p95.toFixed(3)}ms max=${max.toFixed(3)}ms`
+    );
+
+    expect(st.width).toBe(512);
+    expect(st.slots?.length).toBe(8);
+    expect(p95).toBeLessThan(16.67);
+  });
 });

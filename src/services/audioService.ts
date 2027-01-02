@@ -1,7 +1,14 @@
 import type { UnitKind } from '../engine/tactical/tacticalTypes';
 import { registerAppStateListener } from './platformService';
 
-export type MusicMode = 'homepage' | 'title' | 'strategic' | 'tactical';
+export type MusicMode =
+  | 'homepage'
+  | 'title'
+  | 'strategic'
+  | 'tactical'
+  | 'briefing_imperial'
+  | 'briefing_eurasian'
+  | 'briefing_japanese';
 export type WeaponSfxKind = UnitKind | 'bunker';
 
 export interface AudioVolumes {
@@ -10,7 +17,31 @@ export interface AudioVolumes {
   sfx: number; // 0..1
 }
 
-type CanonicalMusicTheme = 'homepage' | 'strategic' | 'tactical';
+type CanonicalMusicTheme =
+  | 'homepage'
+  | 'strategic'
+  | 'tactical'
+  | 'briefing_imperial'
+  | 'briefing_eurasian'
+  | 'briefing_japanese';
+
+const BRIEFING_IMPERIAL_BASS = [87.31, 87.31, 73.42, 65.41, 58.27, 65.41, 87.31, 65.41]; // F - Dm - C - Bb - C - F
+const BRIEFING_IMPERIAL_MELODY: (number | null)[] = [
+  349.23, null, 392.0, 440.0, 349.23, null, 293.66, null,
+  261.63, null, 293.66, 349.23, 392.0, null, 349.23, null,
+];
+
+const BRIEFING_EURASIAN_BASS = [65.41, 65.41, 51.91, 58.27, 61.74, 51.91, 49.0, 65.41]; // Cm - Ab - Bb - Bdim - G - Cm
+const BRIEFING_EURASIAN_MELODY: (number | null)[] = [
+  261.63, null, 311.13, 293.66, 261.63, null, 233.08, null,
+  207.65, null, 233.08, 246.94, 293.66, null, 261.63, null,
+];
+
+const BRIEFING_JAPANESE_BASS = [73.42, 73.42, 82.41, 98.0, 110.0, 98.0, 82.41, 73.42]; // D Yo/In pentatonic pedal
+const BRIEFING_JAPANESE_MELODY: (number | null)[] = [
+  293.66, null, 329.63, 440.0, 392.0, null, 329.63, null,
+  440.0, null, 587.33, 440.0, 392.0, 329.63, 293.66, null,
+];
 
 interface ActiveAmbienceNodes {
   source: AudioBufferSourceNode;
@@ -452,6 +483,12 @@ export class AudioService {
         this.scheduleHomepageBarStep(ctx, now, step);
       } else if (theme === 'strategic') {
         this.scheduleStrategicBarStep(ctx, now, step);
+      } else if (
+        theme === 'briefing_imperial' ||
+        theme === 'briefing_eurasian' ||
+        theme === 'briefing_japanese'
+      ) {
+        this.scheduleBriefingThemeStep(ctx, now, step, theme);
       } else {
         this.scheduleTacticalBarStep(ctx, now, step);
       }
@@ -1105,6 +1142,156 @@ export class AudioService {
       src.start(now);
       src.stop(now + dur + 0.02);
     }
+  }
+
+  private scheduleBriefingThemeStep(
+    ctx: AudioContext,
+    now: number,
+    step: number,
+    theme: 'briefing_imperial' | 'briefing_eurasian' | 'briefing_japanese'
+  ): void {
+    if (!this.musicGain) return;
+    const bassBars =
+      theme === 'briefing_imperial'
+        ? BRIEFING_IMPERIAL_BASS
+        : theme === 'briefing_eurasian'
+          ? BRIEFING_EURASIAN_BASS
+          : BRIEFING_JAPANESE_BASS;
+    const melodySteps =
+      theme === 'briefing_imperial'
+        ? BRIEFING_IMPERIAL_MELODY
+        : theme === 'briefing_eurasian'
+          ? BRIEFING_EURASIAN_MELODY
+          : BRIEFING_JAPANESE_MELODY;
+
+    const barIdx = Math.floor(step / 2) % bassBars.length;
+    const rootHz = bassBars[barIdx];
+
+    if (step % 2 === 0) {
+      // Resonant chamber pad + subtle march percussion
+      const osc = ctx.createOscillator();
+      const flt = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = theme === 'briefing_japanese' ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(rootHz, now);
+      flt.type = 'lowpass';
+      flt.frequency.setValueAtTime(theme === 'briefing_imperial' ? 520 : 420, now);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.065, now + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+      osc.connect(flt).connect(g).connect(this.musicGain);
+      osc.start(now);
+      osc.stop(now + 0.88);
+
+      // Ceremonial timpani / taiko pulse on bar 1 & 5
+      if (barIdx % 4 === 0) {
+        const drum = ctx.createOscillator();
+        const dg = ctx.createGain();
+        drum.type = 'sine';
+        drum.frequency.setValueAtTime(theme === 'briefing_japanese' ? 98 : 84, now);
+        drum.frequency.exponentialRampToValueAtTime(42, now + 0.24);
+        dg.gain.setValueAtTime(0.055, now);
+        dg.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+        drum.connect(dg).connect(this.musicGain);
+        drum.start(now);
+        drum.stop(now + 0.28);
+      }
+    }
+
+    const note = melodySteps[step % melodySteps.length];
+    if (note) {
+      const lead = ctx.createOscillator();
+      const lflt = ctx.createBiquadFilter();
+      const lg = ctx.createGain();
+      lead.type =
+        theme === 'briefing_imperial'
+          ? 'sawtooth'
+          : theme === 'briefing_eurasian'
+            ? 'triangle'
+            : 'sine';
+      lead.frequency.setValueAtTime(note, now);
+      lflt.type = 'lowpass';
+      lflt.frequency.setValueAtTime(theme === 'briefing_imperial' ? 1150 : 920, now);
+      lg.gain.setValueAtTime(0.001, now);
+      lg.gain.linearRampToValueAtTime(theme === 'briefing_imperial' ? 0.042 : 0.052, now + 0.04);
+      lg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      lead.connect(lflt).connect(lg).connect(this.musicGain);
+      lead.start(now);
+      lead.stop(now + 0.45);
+    }
+  }
+
+  /** Crisp 1935 field radio squelch + double Morse pip when a campaign character transmits. */
+  public playRadioChirp(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    for (const [offset, freq] of [
+      [0, 1280],
+      [0.065, 1620],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(0.075, now + offset + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.055);
+      osc.connect(g).connect(this.sfxGain);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.06);
+    }
+  }
+
+  /** Dramatic steel girder snap + low demolition rumble + river splash when a bridge collapses. */
+  public playBridgeCollapse(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const boom = ctx.createOscillator();
+    const bg = ctx.createGain();
+    boom.type = 'sawtooth';
+    boom.frequency.setValueAtTime(92, now);
+    boom.frequency.exponentialRampToValueAtTime(22, now + 0.72);
+    bg.gain.setValueAtTime(0.24, now);
+    bg.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+    boom.connect(bg).connect(this.sfxGain);
+    boom.start(now);
+    boom.stop(now + 0.78);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(640, now + 0.12);
+      bp.frequency.exponentialRampToValueAtTime(180, now + 0.8);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.18, now + 0.12);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.82);
+      src.connect(bp).connect(ng).connect(this.sfxGain);
+      src.start(now + 0.12);
+      src.stop(now + 0.85);
+    }
+  }
+
+  /** Brief 1935 air-raid warning sweep when bombers enter combat. */
+  public playAirSiren(): void {
+    const ctx = this.ensureCtx();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(420, now);
+    osc.frequency.linearRampToValueAtTime(740, now + 0.35);
+    osc.frequency.linearRampToValueAtTime(380, now + 0.75);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.09, now + 0.1);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+    osc.connect(g).connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.8);
   }
 
   /** Tears down music scheduler, ambience nodes, and lifecycle listeners (useful for tests/cleanup). */

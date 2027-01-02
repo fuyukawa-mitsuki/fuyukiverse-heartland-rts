@@ -1,5 +1,6 @@
 import type { FactionId } from '../data/factions';
-import type { TacticalState, TacticalVictoryMode } from '../engine/tactical/tacticalTypes';
+import type { TacticalMapSize, TacticalState, TacticalVictoryMode } from '../engine/tactical/tacticalTypes';
+import { generateIsometricMap, TILE_TO_CODE } from '../engine/tactical/mapGenerator';
 
 const STORAGE_KEY = 'fv_tactical_saves_v1';
 const SAVE_FORMAT = 'fuyukiverse-tactical-save-v1';
@@ -29,6 +30,23 @@ export interface TacticalSaveResult {
   quotaExceeded?: boolean;
 }
 
+type StrippedStateFields =
+  | 'fog'
+  | 'tileCodes'
+  | 'visibleTileIndices'
+  | 'visibleTileCount'
+  | 'walkabilityCache'
+  | 'navalWalkabilityCache'
+  | 'macroWalkability'
+  | 'macroNavalWalkability'
+  | 'macroWidth'
+  | 'macroHeight'
+  | 'walkabilityDirty';
+
+type SerializedStateBody = Omit<TacticalState, StrippedStateFields | 'tiles'> & {
+  tiles?: TacticalState['tiles'];
+};
+
 interface SerializedTacticalEnvelope {
   format: string;
   id: string;
@@ -41,8 +59,9 @@ interface SerializedTacticalEnvelope {
   provinceNameEn: string;
   provinceNameTh: string;
   isQuickSave: boolean;
+  proceduralTerrain?: boolean;
   fogRle: string;
-  stateBody: Omit<TacticalState, 'fog' | 'walkabilityCache' | 'walkabilityDirty'>;
+  stateBody: SerializedStateBody;
 }
 
 function encodeFogRle(fog: Uint8Array): string {
@@ -116,10 +135,11 @@ function validateAndHydrateEnvelope(raw: unknown): TacticalSaveSlot | null {
     typeof body.width !== 'number' ||
     typeof body.height !== 'number' ||
     body.width <= 0 ||
-    body.height <= 0 ||
-    !Array.isArray(body.tiles) ||
-    body.tiles.length !== body.width * body.height
+    body.height <= 0
   ) {
+    return null;
+  }
+  if (!env.proceduralTerrain && (!Array.isArray(body.tiles) || body.tiles.length !== body.width * body.height)) {
     return null;
   }
   if (!Array.isArray(body.units) || !Array.isArray(body.buildings) || !Array.isArray(body.resourceSectors)) {
@@ -133,13 +153,62 @@ function validateAndHydrateEnvelope(raw: unknown): TacticalSaveSlot | null {
   if (!fog) return null;
 
   // Deep-clone body so mutations during live gameplay never corrupt cached copies
-  const clonedBody = JSON.parse(JSON.stringify(body)) as Omit<
-    TacticalState,
-    'fog' | 'walkabilityCache' | 'walkabilityDirty'
-  >;
+  const clonedBody = JSON.parse(JSON.stringify(body)) as SerializedStateBody;
+
+  let tiles: TacticalState['tiles'];
+  let tileCodes: Uint8Array;
+  if (env.proceduralTerrain || !Array.isArray(clonedBody.tiles)) {
+    const mapSize = (
+      clonedBody.width === 128 ||
+      clonedBody.width === 256 ||
+      clonedBody.width === 384 ||
+      clonedBody.width === 512
+        ? clonedBody.width
+        : 40
+    ) as TacticalMapSize;
+    const slotCount = clonedBody.slots?.length ?? clonedBody.config.slots?.length ?? 2;
+    const regen = generateIsometricMap(
+      clonedBody.config.biome,
+      clonedBody.config.mapSeed ?? clonedBody.config.seed,
+      clonedBody.config.mapPreset ?? 'standard',
+      mapSize,
+      slotCount
+    );
+    tiles = regen.tiles;
+    tileCodes = regen.tileCodes;
+    // Apply saved bridge destruction/intact states directly onto regenerated terrain
+    // and re-attach deterministic bridge tiles/bankTiles stripped for compact storage
+    if (Array.isArray(clonedBody.bridges)) {
+      const regenById = new Map(regen.bridges.map((rb) => [rb.id, rb]));
+      for (const br of clonedBody.bridges) {
+        const ref = regenById.get(br.id);
+        if (ref) {
+          if (!Array.isArray(br.tiles) || br.tiles.length === 0) br.tiles = ref.tiles;
+          if (!Array.isArray(br.bankTiles) || br.bankTiles.length === 0) br.bankTiles = ref.bankTiles;
+        }
+        const nextKind = br.state === 'destroyed' || br.state === 'repairing' ? 'water' : 'bridge';
+        const code = TILE_TO_CODE[nextKind];
+        for (const pt of br.tiles ?? []) {
+          const idx = pt.y * clonedBody.width + pt.x;
+          if (idx >= 0 && idx < tiles.length) {
+            tiles[idx] = nextKind;
+            tileCodes[idx] = code;
+          }
+        }
+      }
+    }
+  } else {
+    tiles = clonedBody.tiles;
+    tileCodes = new Uint8Array(tiles.length);
+    for (let i = 0; i < tiles.length; i++) {
+      tileCodes[i] = TILE_TO_CODE[tiles[i]] ?? 0;
+    }
+  }
 
   const hydrated: TacticalState = {
     ...clonedBody,
+    tiles,
+    tileCodes,
     fog,
     gameSpeed: clonedBody.gameSpeed ?? 1,
     formation: clonedBody.formation ?? 'line',
@@ -151,7 +220,18 @@ function validateAndHydrateEnvelope(raw: unknown): TacticalSaveSlot | null {
     enemyBlitzTimer: typeof clonedBody.enemyBlitzTimer === 'number' ? clonedBody.enemyBlitzTimer : 0,
     enemyMemory: clonedBody.enemyMemory ?? {
       lastSeenPlayerPos: null,
-      observedPlayerKinds: { infantry: 0, anti_tank: 0, mechanized: 0, medium_tank: 0, artillery: 0, air_recon: 0 },
+      observedPlayerKinds: {
+        infantry: 0,
+        anti_tank: 0,
+        mechanized: 0,
+        medium_tank: 0,
+        artillery: 0,
+        air_recon: 0,
+        gunboat: 0,
+        monitor: 0,
+        fighter: 0,
+        dive_bomber: 0,
+      },
       underAttackPos: null,
       underAttackTimer: 0,
       scoutCursor: 0,
@@ -161,6 +241,7 @@ function validateAndHydrateEnvelope(raw: unknown): TacticalSaveSlot | null {
     abilityTargeting: false,
     atomicTargeting: false,
     walkabilityDirty: true,
+    terrainVersion: (clonedBody.terrainVersion ?? 0) + 1,
   };
 
   return {
@@ -215,11 +296,33 @@ export function serializeTacticalStateToEnvelope(
   name: string,
   isQuickSave = false
 ): SerializedTacticalEnvelope {
-  const { fog, walkabilityCache: _wc, walkabilityDirty: _wd, ...rest } = state;
-  const cleanBody = JSON.parse(JSON.stringify(rest)) as Omit<
-    TacticalState,
-    'fog' | 'walkabilityCache' | 'walkabilityDirty'
-  >;
+  const {
+    fog,
+    tileCodes: _tc,
+    visibleTileIndices: _vti,
+    visibleTileCount: _vtc,
+    walkabilityCache: _wc,
+    navalWalkabilityCache: _nwc,
+    macroWalkability: _mw,
+    macroNavalWalkability: _mnw,
+    macroWidth: _mW,
+    macroHeight: _mH,
+    walkabilityDirty: _wd,
+    tiles,
+    ...rest
+  } = state;
+  const proceduralTerrain = state.width > 40 || state.height > 40;
+  const bodySrc = proceduralTerrain
+    ? {
+        ...rest,
+        bridges: rest.bridges?.map((br) => ({
+          ...br,
+          tiles: [],
+          bankTiles: [],
+        })),
+      }
+    : { ...rest, tiles };
+  const cleanBody = JSON.parse(JSON.stringify(bodySrc)) as SerializedStateBody;
   cleanBody.buildPlacementKind = null;
   cleanBody.abilityTargeting = false;
   cleanBody.atomicTargeting = false;
@@ -236,6 +339,7 @@ export function serializeTacticalStateToEnvelope(
     provinceNameEn: state.config.provinceNameEn,
     provinceNameTh: state.config.provinceNameTh,
     isQuickSave,
+    proceduralTerrain,
     fogRle: encodeFogRle(fog),
     stateBody: cleanBody,
   };

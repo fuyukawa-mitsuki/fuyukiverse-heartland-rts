@@ -22,8 +22,10 @@ export interface BattleOddsPreview {
   attackerUnsupplied: boolean;
   defenderUnsupplied: boolean;
   isCoastal: boolean;
-  attackerNavalBonus: number; // 0..0.15
-  defenderNavalBonus: number; // 0..0.15
+  attackerNavalBonus: number; // 0..0.20
+  defenderNavalBonus: number; // 0..0.20
+  attackerAirBonus?: number; // 0..0.24
+  defenderAirBonus?: number; // 0..0.24
 }
 
 export const UNSUPPLIED_COMBAT_MULT = 0.65; // -35% combat effectiveness when cut off from supply
@@ -44,14 +46,47 @@ export function isCoastalProvince(provinceId?: string): boolean {
   return Boolean(tpl && tpl.seaLinks && tpl.seaLinks.length > 0);
 }
 
+const airRangeCache = new Map<string, Set<string>>();
+
+export function getProvincesWithinHops(startProvinceId: string, maxHops = 3): Set<string> {
+  const cacheKey = `${startProvinceId}:${maxHops}`;
+  const cached = airRangeCache.get(cacheKey);
+  if (cached) return cached;
+
+  const visited = new Set<string>([startProvinceId]);
+  const queue: Array<{ id: string; depth: number }> = [{ id: startProvinceId, depth: 0 }];
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur.depth >= maxHops) continue;
+    const tpl = PROVINCE_BY_ID.get(cur.id);
+    if (!tpl) continue;
+    for (const nb of tpl.neighbors) {
+      if (!visited.has(nb)) {
+        visited.add(nb);
+        queue.push({ id: nb, depth: cur.depth + 1 });
+      }
+    }
+    for (const sl of tpl.seaLinks) {
+      if (!visited.has(sl)) {
+        visited.add(sl);
+        queue.push({ id: sl, depth: cur.depth + 1 });
+      }
+    }
+  }
+  airRangeCache.set(cacheKey, visited);
+  return visited;
+}
+
 /**
- * Coastal / Sea-Lane Naval Gunfire Support bonus (0..+15%) derived from each
- * nation's canonical 1935 Navy Vessels count (0..198) in the Military Equipment sheet.
+ * Coastal / Sea-Lane Naval Gunfire Support bonus (0..+20%) combining baseline
+ * 1935 Navy strength + live stationed StrategicFleet shore bombardment.
  */
 export function computeCoastalNavalSupport(
   attackerFaction: FactionId,
   defenderFaction: FactionId,
-  provinceId?: string
+  provinceId?: string,
+  state?: StrategicState
 ): { isCoastal: boolean; attackerNavalBonus: number; defenderNavalBonus: number } {
   const coastal = isCoastalProvince(provinceId);
   if (!coastal) {
@@ -60,14 +95,14 @@ export function computeCoastalNavalSupport(
   const atkShips = FACTIONS[attackerFaction]?.military.navyVessels ?? 0;
   const defShips = FACTIONS[defenderFaction]?.military.navyVessels ?? 0;
 
-  const atkRaw =
+  let atkRaw =
     atkShips > 0
       ? Math.min(
           0.15,
           (atkShips / 200) * 0.1 + (atkShips > defShips ? ((atkShips - defShips) / 200) * 0.05 : 0)
         )
       : 0;
-  const defRaw =
+  let defRaw =
     defShips > 0
       ? Math.min(
           0.15,
@@ -75,10 +110,84 @@ export function computeCoastalNavalSupport(
         )
       : 0;
 
+  // Live StrategicFleet Shore Bombardment (+20% max when a fleet operates on the battle coast / sea-lane)
+  if (state?.fleets && state.fleets.length > 0 && provinceId) {
+    const tpl = PROVINCE_BY_ID.get(provinceId);
+    const navalReach = new Set<string>([provinceId, ...(tpl?.seaLinks ?? [])]);
+    let atkFleetPower = 0;
+    let defFleetPower = 0;
+    for (const fl of state.fleets) {
+      if (fl.vessels <= 0 || fl.hp <= 0) continue;
+      if (!navalReach.has(fl.provinceId)) continue;
+      const mult = fl.mission === 'shore_bombardment' ? 1.35 : fl.mission === 'blockade' ? 0.9 : 1.0;
+      const power = fl.vessels * (fl.hp / Math.max(1, fl.maxHp)) * mult;
+      if (fl.factionId === attackerFaction) atkFleetPower += power;
+      else if (fl.factionId === defenderFaction) defFleetPower += power;
+    }
+    if (atkFleetPower > 0) {
+      atkRaw = Math.min(0.2, Math.max(atkRaw, Math.min(0.2, 0.06 + (atkFleetPower / 60) * 0.14)));
+    }
+    if (defFleetPower > 0) {
+      defRaw = Math.min(0.2, Math.max(defRaw, Math.min(0.2, 0.06 + (defFleetPower / 60) * 0.14)));
+    }
+  }
+
   return {
     isCoastal: true,
     attackerNavalBonus: Math.round(atkRaw * 1000) / 1000,
     defenderNavalBonus: Math.round(defRaw * 1000) / 1000,
+  };
+}
+
+/**
+ * Strategic Air Wing support within 3-hop range:
+ * - Air Superiority fighters: up to +12% combat bonus (and suppresses hostile CAS)
+ * - Close Air Support (CAS) bombers: up to +18% combat bonus
+ */
+export function computeStrategicAirSupport(
+  state: StrategicState,
+  attackerFaction: FactionId,
+  defenderFaction: FactionId,
+  provinceId?: string
+): { attackerAirBonus: number; defenderAirBonus: number } {
+  if (!provinceId || !state.airWings || state.airWings.length === 0) {
+    return { attackerAirBonus: 0, defenderAirBonus: 0 };
+  }
+
+  let atkFighters = 0;
+  let atkCas = 0;
+  let defFighters = 0;
+  let defCas = 0;
+
+  for (const w of state.airWings) {
+    if (w.strength <= 10 || w.mission === 'standby') continue;
+    if (w.factionId !== attackerFaction && w.factionId !== defenderFaction) continue;
+    const reach = getProvincesWithinHops(w.baseProvinceId, w.rangeHops || 3);
+    if (!reach.has(provinceId)) continue;
+    const eff = w.strength / 100;
+    const fVal = w.fighters * eff * (w.mission === 'air_superiority' ? 1.25 : 0.6);
+    const cVal = w.bombers * eff * (w.mission === 'cas' ? 1.35 : w.mission === 'air_superiority' ? 0.35 : 0.2);
+    if (w.factionId === attackerFaction) {
+      atkFighters += fVal;
+      atkCas += cVal;
+    } else {
+      defFighters += fVal;
+      defCas += cVal;
+    }
+  }
+
+  const totalFighters = atkFighters + defFighters;
+  const atkAirSupRatio = totalFighters > 0 ? atkFighters / totalFighters : 0.5;
+  const defAirSupRatio = totalFighters > 0 ? defFighters / totalFighters : 0.5;
+
+  const atkSupBonus = atkFighters > 0 ? Math.min(0.12, (atkFighters / 8) * 0.12 * atkAirSupRatio) : 0;
+  const defSupBonus = defFighters > 0 ? Math.min(0.12, (defFighters / 8) * 0.12 * defAirSupRatio) : 0;
+  const atkCasBonus = atkCas > 0 ? Math.min(0.18, (atkCas / 6) * 0.18 * (0.4 + 0.6 * atkAirSupRatio)) : 0;
+  const defCasBonus = defCas > 0 ? Math.min(0.18, (defCas / 6) * 0.18 * (0.4 + 0.6 * defAirSupRatio)) : 0;
+
+  return {
+    attackerAirBonus: Math.round(Math.min(0.24, atkSupBonus + atkCasBonus) * 1000) / 1000,
+    defenderAirBonus: Math.round(Math.min(0.24, defSupBonus + defCasBonus) * 1000) / 1000,
   };
 }
 
@@ -161,7 +270,8 @@ export function estimateBattleOdds(
   const atkDeficitMult = atkUpkeep?.inDeficit ? 0.75 : 1.0;
   const defDeficitMult = defUpkeep?.inDeficit ? 0.75 : 1.0;
 
-  const naval = computeCoastalNavalSupport(attackerArmy.factionId, defenderFaction, provinceId);
+  const naval = computeCoastalNavalSupport(attackerArmy.factionId, defenderFaction, provinceId, state);
+  const air = computeStrategicAirSupport(state, attackerArmy.factionId, defenderFaction, provinceId);
 
   const coreOwner = provinceId ? PROVINCE_BY_ID.get(provinceId)?.owner ?? null : null;
   const provState = provinceId ? state.provinces[provinceId] : undefined;
@@ -210,7 +320,7 @@ export function estimateBattleOdds(
         atkSupplyMult *
         atkDeficitMult *
         partisanAtkMult *
-        (1 + naval.attackerNavalBonus)
+        (1 + naval.attackerNavalBonus + air.attackerAirBonus)
     )
   );
   const defenderPower = Math.max(
@@ -223,7 +333,7 @@ export function estimateBattleOdds(
         partisanDefMult *
         fortMult *
         biomeMult *
-        (1 + naval.defenderNavalBonus)
+        (1 + naval.defenderNavalBonus + air.defenderAirBonus)
     )
   );
 
@@ -242,6 +352,8 @@ export function estimateBattleOdds(
     isCoastal: naval.isCoastal,
     attackerNavalBonus: naval.attackerNavalBonus,
     defenderNavalBonus: naval.defenderNavalBonus,
+    attackerAirBonus: air.attackerAirBonus,
+    defenderAirBonus: air.defenderAirBonus,
   };
 }
 

@@ -1,9 +1,16 @@
-import React from 'react';
-import { Award, ShieldAlert, CheckCircle2, RotateCcw, ArrowRight, Flag } from 'lucide-react';
+import React, { useState } from 'react';
+import { Award, ShieldAlert, CheckCircle2, RotateCcw, ArrowRight, Flag, Scale } from 'lucide-react';
 import { FACTIONS } from '../data/factions';
 import { BilingualText, Language, tText } from '../data/i18n';
+import { getMissionById } from '../data/annihilationCampaigns';
 import { TacticalState, UNIT_BLUEPRINTS } from '../engine/tactical/tacticalTypes';
 import { computeAverageVeterancy, summarizeSurvivingForce } from '../engine/tactical/tacticalEngine';
+import {
+  getCampaignEnding,
+  loadCampaignProgress,
+  recordMissionDecision,
+} from '../services/campaignProgressService';
+import { audioService } from '../services/audioService';
 import { TACTICAL_I18N } from '../data/tacticalI18n';
 
 export interface NextMissionPreview {
@@ -40,6 +47,12 @@ export const AfterActionModal: React.FC<Props> = ({
   const playerVetAvg = computeAverageVeterancy(state, 'player');
   const m = state.metrics;
   const isMission = Boolean(state.config.missionId);
+  const missionDef = state.config.missionId ? getMissionById(state.config.missionId) : undefined;
+  const [selectedChoiceId, setSelectedChoiceId] = useState<string | null>(() => {
+    if (!missionDef) return null;
+    const prog = loadCampaignProgress();
+    return prog.decisions?.[missionDef.id]?.choiceId ?? null;
+  });
   const tTac = (key: string) => TACTICAL_I18N[lang][key] ?? TACTICAL_I18N.en[key] ?? key;
 
   const mins = Math.floor(state.elapsedSec / 60);
@@ -48,6 +61,8 @@ export const AfterActionModal: React.FC<Props> = ({
 
   const enemyBuildingsLeft = state.buildings.filter((b) => b.team === 'enemy' && b.hp > 0).length;
   const enemyUnitsLeft = state.units.filter((u) => u.team === 'enemy' && u.hp > 0 && !u.dead).length;
+  const endingPreview =
+    playerWon && missionDef ? getCampaignEnding(missionDef.campaignId) : null;
 
   return (
     <div className="fixed inset-0 z-40 bg-[#111111]/75 flex items-center justify-center p-3 md:p-6">
@@ -232,6 +247,92 @@ export const AfterActionModal: React.FC<Props> = ({
               </div>
             )}
           </div>
+
+          {/* 2-Choice Post-Mission Strategic Decision (Persisted into Campaign Consequences & Ending) */}
+          {playerWon && missionDef && (
+            <div
+              data-testid="post-mission-consequence-choices"
+              className="border-2 border-[#111111] bg-[#F4F2EC] p-3.5 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-mono-num text-[10px] font-black uppercase tracking-[0.14em] text-[#D92B2B] flex items-center gap-1.5">
+                  <Scale className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'th'
+                      ? 'การตัดสินใจยุทธศาสตร์หลังชัยชนะ (ส่งผลต่อภารกิจถัดไปและฉากจบ)'
+                      : 'POST-MISSION STRATEGIC CONSEQUENCE (AFFECTS FUTURE MISSIONS & ENDING)'}
+                  </span>
+                </div>
+                {selectedChoiceId && (
+                  <span className="font-mono-num text-[9px] font-black px-1.5 py-0.5 bg-[#15803D] text-[#FAFAF7]">
+                    {lang === 'th' ? 'บันทึกแล้ว' : 'RECORDED'}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {missionDef.consequenceChoices.map((opt) => {
+                  const active = selectedChoiceId === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`decision-choice-${opt.id}`}
+                      onClick={() => {
+                        recordMissionDecision(missionDef.id, opt.id);
+                        setSelectedChoiceId(opt.id);
+                        audioService.playRadioChirp();
+                      }}
+                      className={`p-3 border-2 border-[#111111] text-left cursor-pointer transition-colors flex flex-col justify-between gap-1.5 ${
+                        active
+                          ? opt.honorDelta >= 0
+                            ? 'bg-[#1B3B6F] text-[#FAFAF7]'
+                            : 'bg-[#D92B2B] text-[#FAFAF7]'
+                          : 'bg-[#FAFAF7] text-[#111111] hover:bg-[#E8E4DA]'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-1.5 mb-1">
+                          <span className="font-mono-num text-[9px] font-black uppercase px-1.5 py-0.5 border border-current">
+                            {opt.code}
+                          </span>
+                          <span className="font-mono-num text-[9px] font-black opacity-85">
+                            {opt.honorDelta > 0
+                              ? lang === 'th'
+                                ? 'เกียรติยศ +' + opt.honorDelta
+                                : `HONOR +${opt.honorDelta}`
+                              : lang === 'th'
+                                ? 'กำปั้นเหล็ก ' + opt.honorDelta
+                                : `IRON FIST ${opt.honorDelta}`}
+                          </span>
+                        </div>
+                        <div className="font-display text-xs font-black uppercase leading-tight">
+                          {tText(opt.title, lang)}
+                        </div>
+                        <p className="text-[11px] opacity-85 leading-snug mt-1">
+                          {tText(opt.summary, lang)}
+                        </p>
+                      </div>
+                      <div className="font-mono-num text-[10px] font-black uppercase border-t border-current/25 pt-1">
+                        {tText(opt.consequenceTag, lang)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {endingPreview && (
+                <div className="border-l-4 border-[#111111] bg-[#FAFAF7] px-3 py-1.5 text-[11px]">
+                  <span className="font-mono-num text-[9px] font-black uppercase text-[#525252] mr-2">
+                    {endingPreview.isFinalized ? endingPreview.ending.code : `TRAJECTORY · ${endingPreview.ending.code}`}
+                  </span>
+                  <span className="font-display font-black uppercase">
+                    {tText(endingPreview.ending.title, lang)}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Actions */}
           <div className="flex flex-wrap gap-2 pt-1">
